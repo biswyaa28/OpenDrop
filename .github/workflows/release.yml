@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        shell: bash
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a numeric major.minor.patch version" >&2
+            exit 1
+          fi
+          VERSION="$version" python3 -c "import json, os, tomllib; v=os.environ['VERSION']; assert json.load(open('package.json'))['version'] == v; lock=json.load(open('package-lock.json')); assert lock['version'] == lock['packages']['']['version'] == v; assert tomllib.load(open('src-tauri/Cargo.toml', 'rb'))['package']['version'] == v"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: metadata
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - run: npm ci
+      - run: npx tauri build --ci --target aarch64-apple-darwin --bundles app
+      - name: Sign and package app
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/OpenDrop.app"
+          test -d "$app"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo -verify_arch arm64 "$app/Contents/MacOS/$executable"
+          mkdir -p release/dmg-root
+          cp -R "$app" release/dmg-root/
+          hdiutil create -volname OpenDrop -srcfolder release/dmg-root -format UDZO "release/OpenDrop-$VERSION-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: release/*.dmg
+          if-no-files-found: error
+
+  android:
+    needs: metadata
+    runs-on: ubuntu-latest
+    env:
+      OPENDROP_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      OPENDROP_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install Android SDK components
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.0.12077973'
+      - run: npm ci
+      - name: Build and verify signed APK
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64" && test -n "$OPENDROP_KEYSTORE_PASSWORD" && test -n "$OPENDROP_KEYSTORE_ALIAS" || { echo 'Android signing secrets are required' >&2; exit 1; }
+          export OPENDROP_KEYSTORE_FILE="$RUNNER_TEMP/opendrop-release.keystore"
+          trap 'rm -f "$OPENDROP_KEYSTORE_FILE"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$OPENDROP_KEYSTORE_FILE"
+          export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+          npx tauri android build --ci --apk --target aarch64
+          mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk')
+          test "${#apks[@]}" -eq 1 || { echo "Expected exactly one release APK, found ${#apks[@]}" >&2; exit 1; }
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "${apks[0]}"
+          badging=$("$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "${apks[0]}")
+          [[ "$badging" == *"package: name='com.opendrop.app'"* ]]
+          [[ "$badging" == *"versionName='$VERSION'"* ]]
+          [[ "$badging" == *"application-label:'OpenDrop'"* ]]
+          [[ "$badging" == *"'arm64-v8a'"* ]]
+          mkdir -p release
+          cp "${apks[0]}" "release/OpenDrop-$VERSION-android-arm64.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: release/*.apk
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/master'
+    needs: [metadata, macos, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          mac="OpenDrop-$VERSION-macos-arm64.dmg"
+          android="OpenDrop-$VERSION-android-arm64.apk"
+          cd release
+          current_master=$(git ls-remote "https://github.com/$GH_REPO.git" refs/heads/master | cut -f1)
+          test "$current_master" = "$GITHUB_SHA" || { echo 'master changed during the build; refusing to publish an outdated release' >&2; exit 1; }
+          test -f "$mac" && test -f "$android"
+          sha256sum "$mac" "$android" > SHA256SUMS.txt
+          # Never silently replace a release or move an existing tag.
+          if gh api "repos/$GH_REPO/releases/tags/$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; bump the version before releasing again." >&2
+            exit 1
+          fi
+          existing=$(git ls-remote "https://github.com/$GH_REPO.git" "refs/tags/$tag" "refs/tags/$tag^{}")
+          if [ -n "$existing" ]; then
+            commit=$(printf '%s\n' "$existing" | tail -n 1 | cut -f1)
+            test "$commit" = "$GITHUB_SHA" || { echo "Tag $tag points to a different commit" >&2; exit 1; }
+          fi
+          cat > notes.md <<'NOTES'
+          ## Downloads
+
+          - **macOS (Apple silicon):** Download the DMG and drag OpenDrop to Applications. The app is ad-hoc signed and is not notarized; macOS may require you to open it from Privacy & Security.
+          - **Android (arm64, Android 8.0+):** Download the APK and allow installation from your browser or file manager. Notification access is optional and enables notification sync.
+          - **SHA256SUMS.txt:** Checksums for both downloads.
+
+          Both devices need OpenDrop to pair and transfer files. See the README for setup and known limits.
+          NOTES
+          gh release create "$tag" "$mac#macOS — Apple silicon (DMG)" "$android#Android — arm64 (APK)" "SHA256SUMS.txt#SHA-256 checksums" --target "$GITHUB_SHA" --title "OpenDrop $tag" --notes-file notes.md
