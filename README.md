@@ -5,27 +5,31 @@ and Android. No accounts, no custom servers, no VPN: peers find each other with
 iroh's public discovery/relay infrastructure and transfer bytes directly
 whenever the network allows it.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2ce4c76b4a97abd6568ea984d7d81f4c3bcc88ad1d10e4c3d589465b0d54d288 -->
+
 ## Download
 
-Every push to `master` builds both apps and publishes them to the
-[latest release](https://github.com/biswyaa28/opendrop/releases/latest):
+After a release is published, get the apps from the [latest release](https://github.com/biswyaa28/OpenDrop/releases/latest). Each release includes:
 
-| Platform | File | Requirements |
+| Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS | `MonoDrop-<version>-macos-arm64.dmg` | Apple silicon (M-series), macOS 11+ |
-| Android | `MonoDrop-<version>-android-arm64.apk` | Android 8.0 (API 24)+, arm64 |
+| macOS | `OpenDrop-<version>-macos-arm64.dmg` | Apple silicon (M-series) |
+| Android | `OpenDrop-<version>-android-arm64.apk` | Android 8.0 (API 24) or newer, arm64 |
+| Both | `SHA256SUMS.txt` | SHA-256 checksums for the two downloads |
 
-The macOS build is ad-hoc signed but not notarized, so the first launch needs
-right-click → **Open**, or:
+On macOS, open the DMG and drag **OpenDrop** to Applications. The app is
+ad-hoc signed and not notarized. If macOS blocks its first launch, use
+**System Settings → Privacy & Security → Open Anyway**.
 
-```sh
-xattr -cr /Applications/MonoDrop.app
-```
+On Android, open the APK and allow installation from your browser or file
+manager when prompted. Notification access is optional: enable it only if you
+want to sync phone notifications to paired devices.
 
-The Android APK is signed with the release key; allow installing from your
-browser or file manager when prompted, then open the file, and grant
-Notification Access (see Releases below) so OpenDrop can alert you to incoming
-transfers.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Stack
 
@@ -181,52 +185,39 @@ export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
 npx tauri android build --apk --target aarch64
 ```
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:dcb4d3ab51bcea0e576c6873067dc8ae6d4c7857eb24ef08a5578dd19e553007 -->
+
 ### Releases
 
-`.github/workflows/release.yml` builds and signs the macOS `.dmg` and the
-signed Android `aarch64` `.apk` on GitHub Actions runners and attaches them to
-a GitHub Release:
+`.github/workflows/release.yml` builds an Apple silicon DMG and an Android
+arm64 APK on pushes to `master`. After both builds and signature checks succeed,
+the workflow creates a GitHub Release and a `v<version>` tag for that commit.
+It can also be run from **Actions → Release → Run workflow** on `master`.
+A release or tag for an older commit is never replaced: bump the version before
+cutting another release. The workflow requires repository Actions to allow
+`contents: write` for the publish job.
 
-- push a tag matching `v*` (e.g. `v0.2.0`) → builds and publishes a release
-- **Actions → Release → Run workflow** → builds without publishing a new commit
-  (`tag_name` defaults to the version in `src-tauri/tauri.conf.json`)
-
-Runs are concurrency-grouped by `release-${{ github.ref }}` with
-`cancel-in-progress: true`, so superseded runs never waste runner minutes, and
-the job needs `contents: write` to publish to GitHub Releases.
-
-Asset names carry the `version` from `src-tauri/tauri.conf.json`
-(`MonoDrop-<version>-macos-arm64.dmg`, `MonoDrop-<version>-android-arm64.apk`),
-so bump that field when you cut a version. Only the arm64 slices are built:
-Apple silicon for macOS and `aarch64` for Android. A `SHA256SUMS.txt` covering
-both assets is generated and attached to every release.
-
-Android release signing requires three repository secrets (set once):
+Keep the versions in `src-tauri/tauri.conf.json`, `package.json`,
+`package-lock.json` and `src-tauri/Cargo.toml` in sync. Reuse the same Android
+signing key for future releases so Android can upgrade an existing install.
+Set these GitHub Actions repository secrets before running the workflow:
 
 ```sh
-gh secret set ANDROID_KEYSTORE_BASE64 < <(base64 -i ~/opendrop-release.keystore)
-gh secret set ANDROID_KEYSTORE_PASSWORD   # store/key password
-gh secret set ANDROID_KEY_ALIAS           # key alias, e.g. opendrop
+base64 < ~/opendrop-release.keystore | gh secret set ANDROID_KEYSTORE_BASE64
+gh secret set ANDROID_KEYSTORE_PASSWORD
+gh secret set ANDROID_KEY_ALIAS
 ```
 
-The keystore is decoded into `src-tauri/gen/android/release.keystore` and
-`src-tauri/gen/android/keystore.properties` at build time, and both are removed
-in an `if: always()` cleanup step. `src-tauri/gen/android/keystore.properties`,
-`*.keystore` and `*.jks` are git-ignored. Without the secrets the APK is not
-signed with the release key and may not upgrade over earlier installs.
+The keystore and key must use the same password. The workflow fails before
+publishing if signing credentials are missing or APK signature verification
+fails. The macOS DMG is ad-hoc signed, not notarized. Build and signature checks
+do not replace testing installation, pairing and transfers on actual devices.
 
-The macOS build is ad-hoc signed only; notarization needs an Apple Developer
-identity and is not wired up. On first launch, right-click **MonoDrop.app** and
-choose **Open**, or run:
 
-```sh
-xattr -cr /Applications/MonoDrop.app
-```
 
-On Android, grant Notification Access so OpenDrop can alert you to incoming
-transfers: **Settings → Apps → Special app access → Notification access →
-OpenDrop** (toggle on). On some devices this appears under **Restricted
-Settings** when you first open the app.
+<!-- /coderabbit-ai-generated:v1 -->
 
 ### Transport tuning
 
