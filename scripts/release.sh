@@ -148,6 +148,18 @@ APK_SHA="$(sha256_of "$OUT_DIR/$APK_NAME")"
 APP_SIZE="$(wc -c < "$APP_TAR" | tr -d ' ')"
 APK_SIZE="$(wc -c < "$APK" | tr -d ' ')"
 
+# A manifest with size: 0 silently disables progress reporting in both
+# updaters, so refuse to publish rather than ship a manifest nobody can use.
+require_size() {
+  local name="$1" value="$2" file="$3"
+  if [[ ! "$value" =~ ^[0-9]+$ ]] || (( 10#$value <= 0 )); then
+    echo "error: could not read the size of $file (${name}='${value}')" >&2
+    exit 1
+  fi
+}
+require_size APP_SIZE "$APP_SIZE" "$APP_TAR"
+require_size APK_SIZE "$APK_SIZE" "$APK"
+
 {
   printf '%s  %s\n' "$DMG_SHA" "$DMG_NAME"
   printf '%s  %s\n' "$APP_SHA" "OpenDrop.app.tar.gz"

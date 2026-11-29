@@ -20,6 +20,31 @@ struct AndroidUpdateProgress {
     total: Option<u64>,
 }
 
+/// Delete APKs left in the staging directory by an earlier attempt, a crashed
+/// run or an install the user abandoned. The installer is only ever pointed at
+/// the file this call just wrote, so a stale package can never be handed over.
+async fn clear_stale_apks(dir: &std::path::Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let is_apk = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("apk"));
+        if !is_apk {
+            continue;
+        }
+        if let Err(err) = tokio::fs::remove_file(&path).await {
+            eprintln!(
+                "opendrop: could not delete stale update APK {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
 /// Stream the release APK into the app cache and return its absolute path.
 ///
 /// GitHub release assets send no CORS headers and the WebView cannot write to
@@ -47,6 +72,10 @@ pub async fn download_android_update(
     tokio::fs::create_dir_all(&updates_dir)
         .await
         .map_err(|e| format!("Failed to create updates directory: {e}"))?;
+
+    // Clear leftovers before writing, so a previous release never lingers in
+    // the cache and the installer can only ever see the verified bytes below.
+    clear_stale_apks(&updates_dir).await;
 
     let apk_path = updates_dir.join("OpenDrop-update.apk");
 
