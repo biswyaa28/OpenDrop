@@ -1,0 +1,323 @@
+//! Tauri IPC surface. Every command returns `Result<T, String>` so the
+//! frontend receives a readable error instead of a panic or a silent failure.
+//!
+//! Commands resolve the P2P engine through [`Engine`], which boots it on first
+//! use. That keeps startup off the main thread and makes a failed bootstrap a
+//! retryable error rather than a launch failure.
+
+use std::sync::Arc;
+
+use iroh::EndpointId;
+use tauri::State;
+use tokio::sync::{Mutex as TokioMutex, oneshot};
+
+use crate::{
+    engine::Engine,
+    models::{AppSettings, Identity, PeerDevice, PhoneNotification, TransferRecord},
+    p2p::{self, AppState},
+};
+
+type CommandResult<T> = std::result::Result<T, String>;
+
+fn display_error(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+async fn engine(state: &State<'_, Arc<Engine>>) -> CommandResult<Arc<AppState>> {
+    state.state().await
+}
+
+#[tauri::command]
+pub async fn get_identity(state: State<'_, Arc<Engine>>) -> CommandResult<Identity> {
+    Ok(engine(&state).await?.identity().await)
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, Arc<Engine>>) -> CommandResult<AppSettings> {
+    Ok(engine(&state).await?.storage.settings().await)
+}
+
+/// Persist settings. The save and its `settings-updated` event are serialised
+/// together in [`AppState::update_settings`], so simultaneous calls cannot
+/// reorder each other's whole-object writes.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn update_settings(
+    state: State<'_, Arc<Engine>>,
+    settings: AppSettings,
+) -> CommandResult<AppSettings> {
+    engine(&state)
+        .await?
+        .update_settings(settings)
+        .await
+        .map_err(display_error)
+}
+
+#[tauri::command]
+pub async fn get_peers(state: State<'_, Arc<Engine>>) -> CommandResult<Vec<PeerDevice>> {
+    Ok(engine(&state).await?.peers().await)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pair_with_peer(
+    state: State<'_, Arc<Engine>>,
+    endpoint_id: String,
+    addrs: Option<Vec<String>>,
+    nickname: Option<String>,
+) -> CommandResult<PeerDevice> {
+    p2p::pair_with_peer(
+        engine(&state).await?,
+        endpoint_id,
+        addrs.unwrap_or_default(),
+        nickname,
+    )
+    .await
+    .map_err(display_error)
+}
+
+/// Direct `ip:port` addresses of this endpoint, embedded in pairing QR codes so
+/// a scan connects over the local network/hotspot without any discovery round
+/// trip. Empty when no usable interface address is known yet.
+#[tauri::command]
+pub async fn get_local_addrs(state: State<'_, Arc<Engine>>) -> CommandResult<Vec<String>> {
+    let state = engine(&state).await?;
+    Ok(p2p::local_dial_addrs(&state))
+}
+
+/// Answer an inbound pairing request. Approval is the only path that persists
+/// the peer; a decline sends `PairAck { accepted: false }` back to the sender.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn respond_to_pair_request(
+    state: State<'_, Arc<Engine>>,
+    request_id: String,
+    approve: bool,
+) -> CommandResult<()> {
+    engine(&state)
+        .await?
+        .resolve_pair_request(&request_id, approve)
+        .map_err(display_error)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remove_paired_peer(
+    state: State<'_, Arc<Engine>>,
+    endpoint_id: String,
+) -> CommandResult<bool> {
+    let state = engine(&state).await?;
+    let removed = state
+        .storage
+        .remove_paired_peer(&endpoint_id)
+        .await
+        .map_err(display_error)?;
+    if removed {
+        state.broadcast_peers().await;
+    }
+    Ok(removed)
+}
+
+/// Import the selection into the blob store and offer it to a peer.
+///
+/// Returns immediately with a transfer id; preparation/transfer progress is
+/// delivered on the `transfer-progress` event channel.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn send_paths(
+    state: State<'_, Arc<Engine>>,
+    paths: Vec<String>,
+    peer_id: String,
+) -> CommandResult<String> {
+    if paths.is_empty() {
+        return Err("select at least one file or folder".into());
+    }
+
+    let state = engine(&state).await?;
+    let remote: EndpointId = peer_id
+        .trim()
+        .parse()
+        .map_err(|_| "invalid peer endpoint id".to_string())?;
+    if remote == state.endpoint_id() {
+        return Err("cannot send files to this same device".into());
+    }
+
+    let transfer_id = p2p::new_transfer_id();
+    let task_state = state.clone();
+    let task_transfer_id = transfer_id.clone();
+    let staged_paths = paths.clone();
+    // The registry entry has to exist before the task can touch it, otherwise an
+    // instant cancel lands on nothing and `update_transfer_details` is lost. The
+    // task parks on this gate until the entry is visible, and never starts at all
+    // when the transfer was cancelled in that window.
+    let control: p2p::ControlStream = Arc::new(TokioMutex::new(None));
+    let task_control = control.clone();
+    let (start_tx, start_rx) = oneshot::channel::<()>();
+
+    let peer_name = state
+        .peers()
+        .await
+        .into_iter()
+        .find(|peer| peer.endpoint_id == peer_id.trim())
+        .map(|peer| peer.name)
+        .unwrap_or_else(|| {
+            let head: String = peer_id.trim().chars().take(8).collect();
+            format!("Device {head}")
+        });
+
+    // Retain the staged copies for as long as this send runs: fanning one
+    // selection out to several peers reads the same cache files, and only the
+    // last transfer to finish is allowed to delete them.
+    p2p::retain_staged_paths(&state, &paths);
+
+    let task = tokio::spawn(async move {
+        if start_rx.await.is_err() {
+            // Cancelled (and already reported) before it ever started.
+            task_state.finish_transfer(&task_transfer_id);
+            return;
+        }
+        if let Err(err) = p2p::send_transfer(
+            task_state.clone(),
+            remote,
+            paths,
+            task_transfer_id.clone(),
+            task_control,
+        )
+        .await
+        {
+            eprintln!("opendrop: transfer {task_transfer_id} failed: {err:#}");
+        }
+        task_state.finish_transfer(&task_transfer_id);
+    });
+
+    // Hand the UI a cancellable handle before the first byte moves.
+    state.register_transfer(
+        transfer_id.clone(),
+        p2p::ActiveTransfer::send(task.abort_handle(), peer_name, staged_paths, control),
+    );
+    // Release the task only now that its registry entry is visible.
+    let _ = start_tx.send(());
+
+    Ok(transfer_id)
+}
+
+/// Send a short text or clipboard payload to a peer. It travels over the same
+/// QUIC/TLS control channel as file offers, so it is encrypted in transit.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn send_text_snippet(
+    state: State<'_, Arc<Engine>>,
+    peer_id: String,
+    text: String,
+    is_secret: bool,
+) -> CommandResult<String> {
+    let remote: EndpointId = peer_id
+        .trim()
+        .parse()
+        .map_err(|_| "invalid peer endpoint id".to_string())?;
+    p2p::send_text_snippet(engine(&state).await?, remote, text, is_secret)
+        .await
+        .map_err(display_error)
+}
+
+/// Push a clipboard value captured by the Android focus/tile bridge to every
+/// paired device. The engine records the digest first, so the local watcher
+/// cannot echo the same text straight back.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn push_clipboard_text(
+    state: State<'_, Arc<Engine>>,
+    text: String,
+) -> CommandResult<usize> {
+    let state = engine(&state).await?;
+    p2p::push_clipboard_text(&state, text)
+        .await
+        .map_err(display_error)
+}
+
+/// Push one notification from Android's `NotificationListenerService` to every
+/// paired device. Respects the notification-sync and per-app mute settings.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn push_phone_notification(
+    state: State<'_, Arc<Engine>>,
+    notification: PhoneNotification,
+) -> CommandResult<usize> {
+    let state = engine(&state).await?;
+    p2p::push_phone_notification(&state, notification)
+        .await
+        .map_err(display_error)
+}
+
+/// Newest-first snapshot of the mirrored notification feed.
+#[tauri::command]
+pub async fn get_phone_notifications(
+    state: State<'_, Arc<Engine>>,
+) -> CommandResult<Vec<PhoneNotification>> {
+    Ok(engine(&state).await?.phone_notifications())
+}
+
+#[tauri::command]
+pub async fn clear_phone_notifications(state: State<'_, Arc<Engine>>) -> CommandResult<()> {
+    engine(&state).await?.clear_phone_notifications();
+    Ok(())
+}
+
+/// Abort an in-flight send or receive. The task is dropped, Android staging
+/// copies are removed, and the transfer is recorded as cancelled.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn cancel_transfer(
+    state: State<'_, Arc<Engine>>,
+    transfer_id: String,
+) -> CommandResult<()> {
+    engine(&state)
+        .await?
+        .cancel_transfer(&transfer_id)
+        .await
+        .map_err(display_error)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn respond_to_offer(
+    state: State<'_, Arc<Engine>>,
+    transfer_id: String,
+    accept: bool,
+) -> CommandResult<()> {
+    engine(&state)
+        .await?
+        .resolve_offer(&transfer_id, accept)
+        .map_err(display_error)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn decline_offer(
+    state: State<'_, Arc<Engine>>,
+    transfer_id: String,
+) -> CommandResult<()> {
+    engine(&state)
+        .await?
+        .resolve_offer(&transfer_id, false)
+        .map_err(display_error)
+}
+
+/// Latest transfer history, newest first (capped at 50 entries).
+#[tauri::command]
+pub async fn get_transfer_history(
+    state: State<'_, Arc<Engine>>,
+) -> CommandResult<Vec<TransferRecord>> {
+    Ok(engine(&state).await?.storage.transfer_history().await)
+}
+
+#[tauri::command]
+pub async fn clear_transfer_history(state: State<'_, Arc<Engine>>) -> CommandResult<()> {
+    engine(&state)
+        .await?
+        .storage
+        .clear_transfer_history()
+        .await
+        .map_err(display_error)
+}
+
+/// Delete Android cache copies for staged items the user removed or cleared.
+/// Only app-cache `staged_*` / `shared_in/` files can ever be affected.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn cleanup_staged_paths(
+    state: State<'_, Arc<Engine>>,
+    paths: Vec<String>,
+) -> CommandResult<()> {
+    let state = engine(&state).await?;
+    p2p::cleanup_staged_paths(&state, &paths);
+    Ok(())
+}

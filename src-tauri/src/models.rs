@@ -1,0 +1,245 @@
+//! Serializable data model shared by the P2P engine, persistence layer and IPC
+//! commands. Field names are part of the frontend contract, so they stay
+//! snake_case end-to-end.
+
+use serde::{Deserialize, Serialize};
+
+/// User-facing application settings.
+///
+/// `#[serde(default)]` makes the on-disk JSON forward/backward compatible: new
+/// fields pick up their defaults instead of invalidating an existing file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub device_name: String,
+    pub theme: String,
+    pub shape_style: String,
+    pub surface_style: String,
+    pub mono_font: bool,
+    pub auto_accept_trusted: bool,
+    pub allow_relay_fallback: bool,
+    pub show_telemetry: bool,
+    pub sound_effects: bool,
+    pub haptics: bool,
+    pub download_dir: Option<String>,
+    /// Mirror the OS clipboard across paired devices.
+    #[serde(default = "default_true")]
+    pub clipboard_sync: bool,
+    /// Mirror phone notifications onto paired desktop devices.
+    #[serde(default = "default_true")]
+    pub notification_sync: bool,
+    /// Android package names whose notifications are never mirrored.
+    #[serde(default)]
+    pub muted_notification_apps: Vec<String>,
+}
+
+/// Default for opt-out sync features: existing installations inherit them
+/// enabled instead of silently losing the capability after an upgrade.
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            device_name: default_device_name(),
+            theme: "eink-paper".into(),
+            shape_style: "pill".into(),
+            surface_style: "tonal".into(),
+            mono_font: true,
+            auto_accept_trusted: false,
+            allow_relay_fallback: true,
+            show_telemetry: false,
+            sound_effects: false,
+            haptics: true,
+            download_dir: None,
+            clipboard_sync: true,
+            notification_sync: true,
+            muted_notification_apps: Vec::new(),
+        }
+    }
+}
+
+/// Best-effort human readable host name, used as the first-run device name.
+pub fn default_device_name() -> String {
+    let hostname = tauri_plugin_os::hostname();
+    let hostname = hostname.trim();
+    if hostname.is_empty() {
+        "OpenDrop Device".to_string()
+    } else {
+        hostname.to_string()
+    }
+}
+
+/// A pending inbound pairing request awaiting the local user's approval.
+///
+/// `sas_code` is derived from both endpoint ids, so the two devices must show
+/// the identical 4-digit code before either side trusts the other.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairRequestEvent {
+    pub request_id: String,
+    pub endpoint_id: String,
+    pub name: String,
+    pub os: String,
+    pub sas_code: String,
+}
+
+/// Emitted on the initiating device while it waits for the remote approval.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairPendingEvent {
+    pub endpoint_id: String,
+    pub sas_code: String,
+}
+
+/// The stable identity of this installation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Identity {
+    pub endpoint_id: String,
+    pub device_name: String,
+    pub os: String,
+    /// A shareable iroh endpoint ticket, useful for QR-code pairing.
+    pub ticket: String,
+}
+
+/// A device known to OpenDrop, either through pairing or mDNS discovery.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerDevice {
+    pub endpoint_id: String,
+    pub name: String,
+    pub os: String,
+    /// Trust is per record. Older files may omit it, and an absent flag must
+    /// never be read as "trusted".
+    #[serde(default)]
+    pub is_paired: bool,
+    #[serde(default)]
+    pub is_nearby_lan: bool,
+    /// Unix epoch milliseconds.
+    #[serde(default)]
+    pub last_seen: u64,
+}
+
+/// One file inside a transfer offer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferItem {
+    /// Path relative to the transfer root, always using `/` separators.
+    pub relative_path: String,
+    pub size: u64,
+}
+
+/// An offer sent over the OpenDrop control protocol.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferOffer {
+    pub transfer_id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub sender_os: String,
+    pub items: Vec<TransferItem>,
+    pub total_size: u64,
+    /// `iroh-blobs` ticket for the collection (endpoint address + hash).
+    pub ticket: String,
+}
+
+/// One completed (or declined/failed) transfer, persisted for the history
+/// list. `saved_path` is only meaningful for received transfers: the exported
+/// file for a single-item transfer, or the destination directory for a
+/// collection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferRecord {
+    pub transfer_id: String,
+    /// `"send"` or `"receive"`.
+    pub direction: String,
+    pub peer_name: String,
+    pub items: Vec<TransferItem>,
+    pub total_size: u64,
+    pub saved_path: Option<String>,
+    /// Top-level paths a received transfer wrote: the received file, or the
+    /// folder(s) it created. The Android mirror copies exactly these into
+    /// `Download/OpenDrop`; deriving it from `saved_path` alone meant a
+    /// completed multi-file transfer copied every earlier download that shared
+    /// the download directory. Empty for sends and for old records.
+    #[serde(default)]
+    pub saved_paths: Vec<String>,
+    /// Short preview for text-snippet transfers. `None` for file transfers and
+    /// masked out entirely when the snippet was marked sensitive.
+    #[serde(default)]
+    pub preview: Option<String>,
+    /// `"completed"`, `"declined"`, `"failed"` or `"cancelled"`.
+    pub status: String,
+    /// Unix epoch milliseconds.
+    pub timestamp: u64,
+}
+
+/// Event payload emitted on the `transfer-progress` Tauri channel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferProgressEvent {
+    pub transfer_id: String,
+    /// `"send"` or `"receive"`.
+    pub direction: String,
+    pub file_name: String,
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+    pub speed_bps: u64,
+    /// `"direct"`, `"relay"`, `"connecting"` or `"unknown"`.
+    pub connection_type: String,
+    /// `"offering"`, `"transferring"`, `"completed"`, `"declined"` or `"failed"`.
+    pub status: String,
+    pub error: Option<String>,
+}
+
+/// Event payload emitted on the `incoming-text-snippet` Tauri channel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TextSnippetEvent {
+    pub snippet_id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    /// Full snippet text. The transport is QUIC/TLS encrypted end to end.
+    pub text: String,
+    /// When true the receiver must copy through the OS "secret" clipboard
+    /// path and the history entry keeps no preview.
+    pub is_secret: bool,
+    /// Unix epoch milliseconds.
+    pub timestamp: u64,
+}
+
+/// One notification mirrored from an Android phone.
+///
+/// The payload is deliberately flat and JSON-only: it crosses three boundaries
+/// (Kotlin listener → WebView → iroh → Rust feed) without a schema registry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneNotification {
+    /// Stable Android notification key, used to replace an updated post.
+    pub id: String,
+    pub package_name: String,
+    pub app_name: String,
+    pub title: String,
+    pub text: String,
+    /// Unix epoch milliseconds, as reported by `StatusBarNotification.postTime`.
+    pub timestamp: u64,
+    /// True when the phone reports the notification was removed.
+    #[serde(default)]
+    pub dismissed: bool,
+}
+
+/// Event payload emitted on the `clipboard-synced` Tauri channel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardSyncedEvent {
+    /// Full clipboard text. The transport is QUIC/TLS encrypted end to end.
+    pub text: String,
+    /// Endpoint that originally copied the text.
+    pub origin_id: String,
+    /// Unix epoch milliseconds.
+    pub timestamp: u64,
+}
+
+/// The OS label advertised to peers.
+pub fn os_name() -> &'static str {
+    std::env::consts::OS
+}
+
+/// Current Unix time in milliseconds.
+pub fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}

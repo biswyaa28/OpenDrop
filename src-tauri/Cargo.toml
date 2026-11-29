@@ -1,0 +1,79 @@
+[package]
+name = "opendrop"
+version = "0.1.0"
+description = "Zero-infrastructure, cross-network P2P file and folder transfer"
+authors = ["OpenDrop"]
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "opendrop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+iroh = "1.4"
+# Only for the congestion-controller type used by `transport.rs`. This crate is
+# already in the tree through iroh, so it adds no new code to the binary.
+noq-proto = "1.4"
+iroh-blobs = { version = "0.104", features = ["fs-store"] }
+iroh-tickets = "1"
+mdns-sd = "0.13"
+walkdir = "2"
+dirs = "6"
+uuid = { version = "1", features = ["v4"] }
+blake3 = "1"
+# Clipboard/notification echo suppression compares SHA-256 digests end to end,
+# including the Kotlin side, so both use the same well-known algorithm.
+sha2 = "0.10"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-os = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-clipboard-manager = "2"
+# Only the runtime features actually used: process, signal and the rest of
+# "full" are dead weight in the APK and the .app bundle.
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "fs",
+    "net",
+    "sync",
+    "time",
+    "io-util",
+] }
+anyhow = "1"
+futures-util = "0.3"
+# Free-space pre-flight for incoming transfers (std has no such API).
+fs2 = "0.4"
+libc = "0.2.191"
+
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+#
+# Deliberately `opt-level = 3` rather than the size-first "s"/"z": every byte
+# that streams through this app is BLAKE3-hashed and TLS-encrypted on the CPU,
+# so trading throughput for a smaller binary is the wrong side of the deal.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# `cargo run --profile bench --example throughput` measures optimised code
+# without paying for fat LTO on every iteration.
+[profile.bench]
+opt-level = 3
+lto = false
+codegen-units = 16

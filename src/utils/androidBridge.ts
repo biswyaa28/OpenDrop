@@ -1,0 +1,511 @@
+/**
+ * Bridge to OpenDrop's Android shell (`MainActivity.NativeBridge`).
+ *
+ * Everything here degrades to a no-op on macOS, iOS and browser previews so
+ * the rest of the app can call it unconditionally.
+ */
+
+import type { PhoneNotification } from "../types";
+
+export interface OpenDropAndroidBridge {
+  /**
+   * Copy `content://` selections into the app cache. The native side does the
+   * copy off the JavaScript bridge thread and answers through
+   * `window.__opendropTransfers.resolve(id, json)`.
+   */
+  resolveContentUrisAsync(jsonArrayOfUris: string, callbackId: string): void;
+  /** Drain files delivered through the Android Share Sheet. */
+  consumePendingSharedFiles(): string;
+  /** Keep the screen awake while a transfer is active. */
+  setKeepScreenOn(enabled: boolean): void;
+  /**
+   * Copy a received file or folder into the public Download/OpenDrop folder on
+   * a worker thread, answering through
+   * `window.__opendropExports.resolve(id, path)`. Exporting a folder copies
+   * every file, so a synchronous bridge call would freeze the WebView for the
+   * whole copy.
+   */
+  exportToPublicDownloadsAsync?(
+    sourcePath: string,
+    relativeSubdir: string,
+    callbackId: string,
+  ): void;
+  /**
+   * Older shells only had a blocking copy. Kept as a fallback so a mismatched
+   * APK still exports, just with a stall instead of a frozen UI.
+   */
+  exportToPublicDownloads?(sourcePath: string, relativeSubdir: string): string;
+  /**
+   * Hand a received file to another app. Android cannot open OpenDrop's
+   * private files directory across apps, so the shell uses the public
+   * Download copy or a FileProvider URI. Returns false when nothing could be
+   * launched.
+   */
+  openDownloadedFile(sourcePath: string): boolean;
+  /**
+   * Tell the shell whether a hardware Back press has something to do in the
+   * app (close a sheet, leave a non-default tab) or should leave it.
+   */
+  setBackHandled?(handled: boolean): void;
+  /**
+   * Write a clipboard value received from a paired device. The shell records
+   * the SHA-256 so the next focus change does not echo it back.
+   */
+  writeClipboardText?(text: string): void;
+  /** Whether the user granted Notification Access to OpenDrop. */
+  isNotificationAccessEnabled?(): boolean;
+  /** Open the system Notification Access screen. */
+  openNotificationAccessSettings?(): void;
+}
+
+/** Callbacks the Android shell invokes on `window.__opendropNative`. */
+export interface OpenDropNativeCallbacks {
+  onNotification?: (payload: unknown) => void;
+  onClipboardChanged?: (text: unknown) => void;
+}
+
+declare global {
+  interface Window {
+    OpenDropAndroid?: OpenDropAndroidBridge;
+    __opendropNative?: OpenDropNativeCallbacks;
+    /**
+     * Events the shell produced before the WebView installed its callbacks.
+     * The shell appends `{ kind, payload }` here; the bridge drains it on the
+     * first subscription.
+     */
+    __opendropPendingNotifications?: Array<{ kind: string; payload: unknown }>;
+  }
+}
+
+function bridge(): OpenDropAndroidBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return window.OpenDropAndroid;
+}
+
+export function hasAndroidBridge(): boolean {
+  return Boolean(bridge()?.resolveContentUrisAsync);
+}
+
+function parsePathArray(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+const pendingResolves = new Map<string, (paths: string[]) => void>();
+const pendingExports = new Map<string, (path: string) => void>();
+let resolveSeq = 0;
+let exportSeq = 0;
+let resolversInstalled = false;
+
+/** Install the callback objects the native bridge answers through. */
+function installResolvers() {
+  if (resolversInstalled || typeof window === "undefined") return;
+  resolversInstalled = true;
+  const host = window as unknown as {
+    __opendropTransfers?: {
+      resolve: (callbackId: string, payload: string) => void;
+    };
+    __opendropExports?: {
+      resolve: (callbackId: string, path: string) => void;
+    };
+  };
+  host.__opendropTransfers = {
+    resolve: (callbackId, payload) => {
+      const pending = pendingResolves.get(callbackId);
+      if (!pending) return;
+      pendingResolves.delete(callbackId);
+      pending(parsePathArray(payload));
+    },
+  };
+  host.__opendropExports = {
+    resolve: (callbackId, path) => {
+      const pending = pendingExports.get(callbackId);
+      if (!pending) return;
+      pendingExports.delete(callbackId);
+      pending(typeof path === "string" ? path : "");
+    },
+  };
+}
+
+/**
+ * Convert Android `content://` URIs coming from the system picker into real
+ * files in the app cache. Plain POSIX paths pass through untouched.
+ *
+ * The native copy runs off the bridge thread, so this resolves when the files
+ * are staged rather than blocking the UI.
+ */
+export async function resolveAndroidPaths(paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return paths;
+
+  const api = bridge();
+  if (!api?.resolveContentUrisAsync) return paths;
+
+  // Avoid a bridge round-trip when the selection is already local.
+  if (!paths.some((path) => path.startsWith("content://"))) return paths;
+
+  installResolvers();
+  resolveSeq += 1;
+  const callbackId = `stage-${resolveSeq}`;
+
+  return new Promise<string[]>((resolve) => {
+    const finish = (resolved: string[]) => {
+      pendingResolves.delete(callbackId);
+      window.clearTimeout(timer);
+      // Every copy failed: keep the original selection so the failure is
+      // visible instead of silently dropping the user's files.
+      resolve(resolved.length > 0 ? resolved : paths);
+    };
+
+    const timer = window.setTimeout(() => finish([]), 120_000);
+    pendingResolves.set(callbackId, finish);
+
+    try {
+      api.resolveContentUrisAsync(JSON.stringify(paths), callbackId);
+    } catch (err) {
+      console.warn("opendrop: Android URI resolution failed", err);
+      finish([]);
+    }
+  });
+}
+
+/**
+ * Mirror a received file or folder into the public Downloads folder on
+ * Android. No-op (and empty string) on every other platform.
+ */
+export async function exportReceivedToDownloads(
+  sourcePath: string,
+  relativeSubdir = "",
+): Promise<string> {
+  const api = bridge();
+  if (!api) return "";
+
+  // Let the completion paint before the copy starts.
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 200));
+
+  if (api.exportToPublicDownloadsAsync) {
+    installResolvers();
+    exportSeq += 1;
+    const callbackId = `export-${exportSeq}`;
+
+    return new Promise<string>((resolve) => {
+      const finish = (path: string) => {
+        pendingExports.delete(callbackId);
+        window.clearTimeout(timer);
+        resolve(path);
+      };
+      // A whole folder can take minutes; the ceiling only exists so a dropped
+      // callback cannot leak the entry forever.
+      const timer = window.setTimeout(() => finish(""), 5 * 60_000);
+      pendingExports.set(callbackId, finish);
+      try {
+        api.exportToPublicDownloadsAsync!(
+          sourcePath,
+          relativeSubdir,
+          callbackId,
+        );
+      } catch (err) {
+        console.warn("opendrop: could not export to Downloads", err);
+        finish("");
+      }
+    });
+  }
+
+  if (!api.exportToPublicDownloads) return "";
+  try {
+    return api.exportToPublicDownloads(sourcePath, relativeSubdir) || "";
+  } catch (err) {
+    console.warn("opendrop: could not export to Downloads", err);
+    return "";
+  }
+}
+
+/**
+ * Open a received file with the Android viewer.
+ *
+ * Returns false on every other platform (or when the file is gone / no app can
+ * handle it) so the caller can fall back to the desktop opener path.
+ */
+export function openLocalFile(path: string): boolean {
+  const api = bridge();
+  if (!api?.openDownloadedFile) return false;
+  try {
+    return api.openDownloadedFile(path) === true;
+  } catch (err) {
+    console.warn("opendrop: could not open the downloaded file", err);
+    return false;
+  }
+}
+
+/** Files shared into OpenDrop while the app was cold or backgrounded. */
+export function consumePendingSharedPaths(): string[] {
+  const api = bridge();
+  if (!api?.consumePendingSharedFiles) return [];
+  try {
+    return parsePathArray(api.consumePendingSharedFiles());
+  } catch (err) {
+    console.warn("opendrop: could not read shared files", err);
+    return [];
+  }
+}
+
+/**
+ * Subscribe to Share Sheet deliveries. The native side emits a DOM event after
+ * the streams have been copied into the cache.
+ */
+export function subscribeToSharedFiles(
+  handler: (paths: string[]) => void,
+): () => void {
+  if (typeof window === "undefined") return () => undefined;
+
+  const listener = () => {
+    const paths = consumePendingSharedPaths();
+    if (paths.length > 0) handler(paths);
+  };
+
+  window.addEventListener("opendrop-share-received", listener);
+  return () => window.removeEventListener("opendrop-share-received", listener);
+}
+
+// ---------------------------------------------------------------------------
+// Android hardware Back
+// ---------------------------------------------------------------------------
+
+/**
+ * Tell the shell whether Back has something to do inside the app. Without this
+ * the hardware button exits from any tab, which loses the user's place.
+ */
+export function setBackHandled(handled: boolean): void {
+  try {
+    bridge()?.setBackHandled?.(handled);
+  } catch (err) {
+    console.warn("opendrop: could not report back-button state", err);
+  }
+}
+
+/** Run `handler` when the shell reports a Back press it did not consume. */
+export function subscribeToBack(handler: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  window.addEventListener("opendrop-back", handler);
+  return () => window.removeEventListener("opendrop-back", handler);
+}
+
+// ---------------------------------------------------------------------------
+// Screen wake lock
+// ---------------------------------------------------------------------------
+
+type WakeLockLike = {
+  release(): Promise<void>;
+  addEventListener(type: "release", listener: () => void): void;
+};
+
+type WakeLockNavigator = Navigator & {
+  wakeLock?: {
+    request(type: "screen"): Promise<WakeLockLike>;
+  };
+};
+
+let screenWakeLock: WakeLockLike | null = null;
+let wakeLockPending = false;
+let wantAwake = false;
+let watchingVisibility = false;
+
+async function requestScreenWakeLock() {
+  if (screenWakeLock || wakeLockPending || !wantAwake) return;
+
+  const api = (navigator as WakeLockNavigator).wakeLock;
+  if (!api || document.visibilityState !== "visible") return;
+
+  wakeLockPending = true;
+  try {
+    const sentinel = await api.request("screen");
+    if (!wantAwake) {
+      await sentinel.release().catch(() => undefined);
+      return;
+    }
+    screenWakeLock = sentinel;
+    sentinel.addEventListener("release", () => {
+      if (screenWakeLock === sentinel) screenWakeLock = null;
+    });
+  } catch {
+    // Browsers may reject wake locks in background tabs or low-power mode.
+  } finally {
+    wakeLockPending = false;
+  }
+}
+
+async function releaseScreenWakeLock() {
+  const current = screenWakeLock;
+  screenWakeLock = null;
+  await current?.release().catch(() => undefined);
+}
+
+/**
+ * The OS drops a wake lock whenever the page is hidden, so a transfer that
+ * survives a trip to the background would otherwise run the rest of its life
+ * with the screen unprotected. Re-acquire on the way back in.
+ */
+function watchVisibility() {
+  if (watchingVisibility || typeof document === "undefined") return;
+  watchingVisibility = true;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && wantAwake) {
+      void requestScreenWakeLock();
+    }
+  });
+}
+
+/**
+ * Toggle both the native Android window flag and the web Screen Wake Lock API.
+ * Safe to call on every platform.
+ */
+export function setKeepScreenOn(enabled: boolean): void {
+  wantAwake = enabled;
+  watchVisibility();
+  try {
+    bridge()?.setKeepScreenOn?.(enabled);
+  } catch (err) {
+    console.warn("opendrop: could not toggle native keep-screen-on", err);
+  }
+
+  if (enabled) {
+    void requestScreenWakeLock();
+  } else {
+    void releaseScreenWakeLock();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard & notification sync
+// ---------------------------------------------------------------------------
+
+const notificationHandlers = new Set<(notification: PhoneNotification) => void>();
+const clipboardHandlers = new Set<(text: string) => void>();
+let nativeCallbacksInstalled = false;
+
+function parsePhoneNotification(raw: unknown): PhoneNotification | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
+  const number = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0;
+
+  const id = text(record.id);
+  const packageName = text(record.package_name);
+  if (!id || !packageName) return null;
+
+  return {
+    id,
+    package_name: packageName,
+    app_name: text(record.app_name) || packageName,
+    title: text(record.title),
+    text: text(record.text),
+    timestamp: number(record.timestamp),
+    dismissed: record.dismissed === true,
+  };
+}
+
+function dispatchNativeEvent(kind: string, payload: unknown) {
+  if (kind === "notification") {
+    const notification = parsePhoneNotification(payload);
+    if (!notification) return;
+    for (const handler of notificationHandlers) handler(notification);
+    return;
+  }
+  if (kind === "clipboard" && typeof payload === "string" && payload.trim()) {
+    for (const handler of clipboardHandlers) handler(payload);
+  }
+}
+
+/**
+ * Install `window.__opendropNative` once. The shell calls it from the
+ * NotificationListenerService and from focus/tile clipboard reads.
+ */
+function ensureNativeCallbacks() {
+  if (nativeCallbacksInstalled || typeof window === "undefined") return;
+  nativeCallbacksInstalled = true;
+  window.__opendropNative = {
+    onNotification: (payload) => dispatchNativeEvent("notification", payload),
+    onClipboardChanged: (text) => dispatchNativeEvent("clipboard", text),
+  };
+}
+
+/** Replay anything the shell queued before the callbacks existed. */
+function drainPendingNativeEvents() {
+  if (typeof window === "undefined") return;
+  const pending = window.__opendropPendingNotifications;
+  if (!pending || pending.length === 0) return;
+  window.__opendropPendingNotifications = [];
+  for (const entry of pending) {
+    if (entry && typeof entry === "object") {
+      dispatchNativeEvent(entry.kind, entry.payload);
+    }
+  }
+}
+
+/** Subscribe to notifications mirrored by the Android listener service. */
+export function subscribeToPhoneNotifications(
+  handler: (notification: PhoneNotification) => void,
+): () => void {
+  ensureNativeCallbacks();
+  notificationHandlers.add(handler);
+  drainPendingNativeEvents();
+  return () => {
+    notificationHandlers.delete(handler);
+  };
+}
+
+/** Subscribe to clipboard text captured by the Android shell. */
+export function subscribeToClipboardChanges(
+  handler: (text: string) => void,
+): () => void {
+  ensureNativeCallbacks();
+  clipboardHandlers.add(handler);
+  drainPendingNativeEvents();
+  return () => {
+    clipboardHandlers.delete(handler);
+  };
+}
+
+/**
+ * Write a remote clipboard value on Android. The shell records its digest so
+ * the next focus change does not push it straight back to the sender.
+ */
+export function writeAndroidClipboard(text: string): void {
+  const api = bridge();
+  if (!api?.writeClipboardText) return;
+  try {
+    api.writeClipboardText(text);
+  } catch (err) {
+    console.warn("opendrop: could not write the Android clipboard", err);
+  }
+}
+
+/** Whether OpenDrop currently holds Android Notification Access. */
+export function isNotificationAccessEnabled(): boolean {
+  const api = bridge();
+  if (!api?.isNotificationAccessEnabled) return false;
+  try {
+    return api.isNotificationAccessEnabled() === true;
+  } catch (err) {
+    console.warn("opendrop: could not read notification access state", err);
+    return false;
+  }
+}
+
+/** Open the system screen where Notification Access is granted. */
+export function openNotificationAccessSettings(): void {
+  const api = bridge();
+  if (!api?.openNotificationAccessSettings) return;
+  try {
+    api.openNotificationAccessSettings();
+  } catch (err) {
+    console.warn("opendrop: could not open notification access settings", err);
+  }
+}

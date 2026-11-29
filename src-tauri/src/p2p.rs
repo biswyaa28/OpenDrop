@@ -1,0 +1,3339 @@
+//! The OpenDrop P2P engine.
+//!
+//! Transport stack:
+//!
+//! * `iroh` 1.4 with `presets::N0` – QUIC, Ed25519 endpoint identity, n0 DNS /
+//!   Pkarr discovery, hole punching and free public relays.
+//! * `iroh-blobs` 0.104 with the filesystem store – BLAKE3 verified,
+//!   disk-backed streaming for arbitrarily large files and collections.
+//! * A small JSON control protocol on `/opendrop/control/1` for pairing and
+//!   transfer offers. Binary payloads never travel on this channel.
+//!
+//! The frontend only ever sees Tauri events (`incoming-offer`,
+//! `transfer-progress`, `peers-updated`).
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    net::SocketAddr,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::{StreamExt, stream};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr,
+    address_lookup::memory::MemoryLookup,
+    endpoint::{Connection, RecvStream, SendStream, presets},
+    protocol::{AcceptError, ProtocolHandler, Router},
+};
+use iroh_blobs::{
+    BlobFormat, BlobsProtocol,
+    api::{
+        Store, TempTag,
+        blobs::AddPathOptions,
+        downloader::{Downloader, Shuffled},
+        proto::{BlobStatus, ImportMode},
+    },
+    format::collection::Collection,
+    store::{
+        GcConfig,
+        fs::{FsStore, options::Options},
+    },
+    ticket::BlobTicket,
+};
+use iroh_tickets::endpoint::EndpointTicket;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{Mutex as TokioMutex, RwLock, oneshot},
+    task::AbortHandle,
+    time::timeout,
+};
+use uuid::Uuid;
+use walkdir::WalkDir;
+
+use crate::{
+    discovery,
+    models::{
+        AppSettings, ClipboardSyncedEvent, Identity, PairPendingEvent, PairRequestEvent,
+        PeerDevice, PhoneNotification, TextSnippetEvent, TransferItem, TransferOffer,
+        TransferProgressEvent, TransferRecord, now_millis, os_name,
+    },
+    storage::Storage,
+};
+
+/// Custom control protocol ALPN. Kept separate from the blobs ALPN.
+pub const CONTROL_ALPN: &[u8] = b"/opendrop/control/1";
+
+const MAX_CONTROL_FRAME: usize = 8 * 1024 * 1024;
+/// Text/clipboard snippets are small by nature; keep the control frame budget
+/// available for legitimate traffic instead of letting one peer fill it.
+const MAX_SNIPPET_BYTES: usize = 64 * 1024;
+/// How long a sender waits for the receiver's acknowledgement.
+const SNIPPET_ACK_TIMEOUT: Duration = Duration::from_secs(5);
+/// Snippets are labelled this way in transfer history.
+const SNIPPET_LABEL: &str = "Text snippet";
+const SNIPPET_PREVIEW_CHARS: usize = 160;
+/// How often the desktop clipboard is polled for changes. Slow enough to stay
+/// invisible in battery/CPU use, fast enough to feel instant across devices.
+#[cfg(not(target_os = "android"))]
+const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(900);
+/// Newest mirrored phone notifications kept in memory for the Receive feed.
+const PHONE_NOTIFICATION_LIMIT: usize = 100;
+/// Per-field caps for mirrored notifications. A notification payload is much
+/// smaller than a control frame, and truncating keeps a pathological app from
+/// bloating every fan-out.
+const NOTIFICATION_TEXT_CHARS: usize = 4096;
+const NOTIFICATION_LABEL_CHARS: usize = 128;
+/// The initiator waits long enough for a human to read the code and approve on
+/// the other device (which itself gives its user 60 s).
+const PAIR_TIMEOUT: Duration = Duration::from_secs(75);
+// The keep-alive interval and idle timeout that keep a pairing stream alive
+// while both humans compare the code live in `crate::transport`, together with
+// the rest of the transport config the throughput harness measures.
+/// How long an inbound pairing request waits for the local user's decision.
+const PAIR_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+const CONTROL_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+const OFFER_DECISION_TIMEOUT: Duration = Duration::from_secs(300);
+const OFFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(305);
+const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
+/// How many files are read and hashed at once while preparing a send.
+const IMPORT_CONCURRENCY: usize = 8;
+/// Refuse an absurd selection instead of walking the disk for minutes.
+const MAX_SELECTED_FILES: usize = 50_000;
+/// How many unanswered pairing sheets may queue before the rest are refused.
+const MAX_PENDING_PAIRS: usize = 4;
+/// Free space kept back so a transfer cannot leave the device with none.
+const FREE_SPACE_HEADROOM: u64 = 32 * 1024 * 1024;
+
+/// The congestion controller the app ships with. Decided by the A/B harness in
+/// `examples/throughput.rs`; see `transport` for how to re-run it.
+const CONGESTION_CONTROLLER: crate::transport::CongestionController =
+    crate::transport::CongestionController::Default;
+
+/// Shared state injected into Tauri commands and the control protocol handler.
+pub struct AppState {
+    pub app: AppHandle,
+    pub data_dir: PathBuf,
+    pub endpoint: Endpoint,
+    pub store: Store,
+    /// One downloader for the whole process. `Store::downloader` returns a
+    /// stateful object that pools connections; creating it per transfer (as
+    /// this used to) throws that pool away and re-handshakes every time.
+    downloader: OnceLock<Downloader>,
+    pub storage: Storage,
+    /// Out-of-band addresses learned from mDNS and transfer tickets. iroh's own
+    /// address lookup only knows what DNS/Pkarr has published; this lets LAN
+    /// and freshly paired peers connect before that data propagates.
+    pub address_lookup: MemoryLookup,
+    pub lan_peers: RwLock<HashMap<String, PeerDevice>>,
+    router: OnceLock<Router>,
+    pending_offers: Mutex<HashMap<String, PendingOffer>>,
+    /// Inbound pairing requests awaiting the local user's explicit approval.
+    pending_pairs: Mutex<HashMap<String, PendingPair>>,
+    /// In-flight transfer tasks keyed by transfer id, so the UI can cancel
+    /// them. Entries are removed when the task ends or is cancelled.
+    transfers: Mutex<HashMap<String, ActiveTransfer>>,
+    /// Live byte counts per transfer, used for the macOS menu-bar title and the
+    /// Dock badge. Terminal events remove their entry.
+    progress: Mutex<HashMap<String, (u64, u64)>>,
+    /// How many in-flight sends still read each staged cache copy. Fanning one
+    /// selection out to several peers must not delete the file under a sibling
+    /// transfer, so the copy is unlinked only once the last one releases it.
+    staged_refs: Mutex<HashMap<String, usize>>,
+    /// Serialises settings saves. Every `update_settings` call carries the whole
+    /// settings object, so a call must not be written — or announced — while an
+    /// earlier one is still in flight: whichever finished last would otherwise
+    /// decide the persisted theme, toggles and device name.
+    settings_writes: TokioMutex<()>,
+    /// SHA-256 of the clipboard text this device last wrote or saw. Shared by
+    /// the desktop watcher and inbound sync so a clip that just arrived is
+    /// never echoed back to the peer that sent it.
+    last_clipboard_hash: Mutex<Option<String>>,
+    /// Mirrored phone notifications, newest first, capped at
+    /// [`PHONE_NOTIFICATION_LIMIT`].
+    phone_notifications: Mutex<VecDeque<PhoneNotification>>,
+}
+
+/// A cancellable in-flight transfer plus the metadata needed to report and
+/// persist it when the user aborts it.
+pub struct ActiveTransfer {
+    abort: AbortHandle,
+    direction: String,
+    peer_name: String,
+    items: Vec<TransferItem>,
+    total_size: u64,
+    /// Android cache copies created for a send: deleted on cancellation.
+    staged_paths: Vec<String>,
+    /// Shared write end of the control stream, so a cancel can notify the peer.
+    control: ControlStream,
+}
+
+struct PendingOffer {
+    decision: oneshot::Sender<bool>,
+}
+
+struct PendingPair {
+    decision: oneshot::Sender<bool>,
+}
+
+/// Write end of a transfer's control stream.
+///
+/// It is shared with [`AppState::cancel_transfer`] so a local cancel can tell
+/// the peer to stop immediately instead of letting it sit in its idle timeout.
+pub type ControlStream = Arc<TokioMutex<Option<SendStream>>>;
+
+/// Send one framed message on a transfer control stream.
+async fn send_control(control: &ControlStream, message: &ControlMessage) -> Result<()> {
+    let mut guard = control.lock().await;
+    let stream = guard
+        .as_mut()
+        .ok_or_else(|| anyhow!("control stream is already closed"))?;
+    write_message(stream, message).await
+}
+
+/// Close a transfer control stream, if it is still open.
+async fn finish_control(control: &ControlStream) {
+    if let Some(mut stream) = control.lock().await.take() {
+        let _ = stream.finish();
+    }
+}
+
+impl ActiveTransfer {
+    /// A send task. File details are filled in once the payload is prepared.
+    pub fn send(
+        abort: AbortHandle,
+        peer_name: String,
+        staged_paths: Vec<String>,
+        control: ControlStream,
+    ) -> Self {
+        Self {
+            abort,
+            direction: "send".into(),
+            peer_name,
+            items: Vec::new(),
+            total_size: 0,
+            staged_paths,
+            control,
+        }
+    }
+
+    /// A receive task, which already knows its full manifest from the offer.
+    pub fn receive(
+        abort: AbortHandle,
+        peer_name: String,
+        items: Vec<TransferItem>,
+        total_size: u64,
+        control: ControlStream,
+    ) -> Self {
+        Self {
+            abort,
+            direction: "receive".into(),
+            peer_name,
+            items,
+            total_size,
+            staged_paths: Vec::new(),
+            control,
+        }
+    }
+}
+
+impl AppState {
+    pub fn endpoint_id(&self) -> EndpointId {
+        self.endpoint.id()
+    }
+
+    /// The shared downloader, built on first use.
+    pub fn downloader(&self) -> &Downloader {
+        self.downloader
+            .get_or_init(|| self.store.downloader(&self.endpoint))
+    }
+
+    pub async fn identity(&self) -> Identity {
+        let settings = self.storage.settings().await;
+        let ticket = EndpointTicket::new(self.endpoint.addr()).to_string();
+        Identity {
+            endpoint_id: self.endpoint_id().to_string(),
+            device_name: settings.device_name,
+            os: os_name().to_string(),
+            ticket,
+        }
+    }
+
+    /// Persist settings and announce the normalized copy.
+    ///
+    /// The save and its `settings-updated` event happen under one gate, so two
+    /// concurrent callers can neither interleave their writes nor persist in one
+    /// order and emit in the other — which would leave the UI showing a snapshot
+    /// that is not what is on disk. `tokio`'s mutex is fair, so callers are
+    /// served in the order they asked for the lock.
+    ///
+    /// The frontend already chains its own writes; this covers every other
+    /// caller of the IPC command.
+    pub async fn update_settings(&self, settings: AppSettings) -> Result<AppSettings> {
+        let _guard = self.settings_writes.lock().await;
+        let saved = self.storage.save_settings(settings).await?;
+        let _ = self.app.emit("settings-updated", saved.clone());
+        Ok(saved)
+    }
+
+    /// Merge trusted peers with currently visible LAN peers.
+    pub async fn peers(&self) -> Vec<PeerDevice> {
+        let paired = self.storage.paired_peers().await;
+        let lan = self.lan_peers.read().await;
+
+        let mut merged: BTreeMap<String, PeerDevice> = BTreeMap::new();
+        for mut peer in paired {
+            peer.is_nearby_lan = lan.contains_key(&peer.endpoint_id);
+            merged.insert(peer.endpoint_id.clone(), peer);
+        }
+
+        for (id, peer) in lan.iter() {
+            match merged.get_mut(id) {
+                Some(existing) => {
+                    existing.is_nearby_lan = true;
+                    existing.last_seen = existing.last_seen.max(peer.last_seen);
+                    if !peer.name.trim().is_empty() {
+                        existing.name = peer.name.clone();
+                    }
+                    if !peer.os.trim().is_empty() {
+                        existing.os = peer.os.clone();
+                    }
+                }
+                None => {
+                    merged.insert(id.clone(), peer.clone());
+                }
+            }
+        }
+
+        let mut peers: Vec<_> = merged.into_values().collect();
+        peers.sort_by(|a, b| {
+            b.is_paired
+                .cmp(&a.is_paired)
+                .then_with(|| b.is_nearby_lan.cmp(&a.is_nearby_lan))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        peers
+    }
+
+    pub async fn broadcast_peers(&self) {
+        let peers = self.peers().await;
+        let _ = self.app.emit("peers-updated", peers);
+    }
+
+    /// Record `hash` as the most recent clipboard content and report whether it
+    /// is new. Returns false for the hash this device just wrote or received,
+    /// which is what stops a Mac ↔ phone echo loop.
+    pub fn note_clipboard_hash(&self, hash: &str) -> bool {
+        match self.last_clipboard_hash.lock() {
+            Ok(mut guard) => note_clipboard_hash(&mut guard, hash),
+            Err(_) => false,
+        }
+    }
+
+    /// Adopt the current clipboard hash without announcing it, used when the
+    /// watcher starts so launch-time clipboard contents are not broadcast.
+    pub fn set_last_clipboard_hash(&self, hash: Option<String>) {
+        match self.last_clipboard_hash.lock() {
+            Ok(mut guard) => *guard = hash,
+            Err(_) => eprintln!("opendrop: clipboard hash state is poisoned"),
+        }
+    }
+
+    /// Adopt a mirrored notification, replacing an earlier post with the same
+    /// id and keeping the newest [`PHONE_NOTIFICATION_LIMIT`] entries.
+    pub fn push_phone_notification(&self, notification: PhoneNotification) {
+        match self.phone_notifications.lock() {
+            Ok(mut feed) => {
+                feed.retain(|existing| existing.id != notification.id);
+                feed.push_front(notification);
+                feed.truncate(PHONE_NOTIFICATION_LIMIT);
+            }
+            Err(_) => eprintln!("opendrop: notification feed is poisoned"),
+        }
+    }
+
+    /// Newest-first snapshot for the Receive feed.
+    pub fn phone_notifications(&self) -> Vec<PhoneNotification> {
+        self.phone_notifications
+            .lock()
+            .map(|feed| feed.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_phone_notifications(&self) {
+        match self.phone_notifications.lock() {
+            Ok(mut feed) => feed.clear(),
+            Err(_) => eprintln!("opendrop: notification feed is poisoned"),
+        }
+    }
+
+    /// Resolve a pending incoming offer. Returns an error if the offer is no
+    /// longer waiting (already answered, expired, or auto-accepted).
+    pub fn resolve_offer(&self, transfer_id: &str, accept: bool) -> Result<()> {
+        let pending = self
+            .pending_offers
+            .lock()
+            .map_err(|_| anyhow!("pending-offer state is poisoned"))?
+            .remove(transfer_id);
+
+        let Some(pending) = pending else {
+            bail!("offer {transfer_id} is not awaiting a decision");
+        };
+        pending
+            .decision
+            .send(accept)
+            .map_err(|_| anyhow!("offer {transfer_id} expired before it was answered"))
+    }
+
+    /// Answer a pending inbound pairing request. Fails when the request already
+    /// timed out (60 s) or was answered twice.
+    pub fn resolve_pair_request(&self, request_id: &str, approve: bool) -> Result<()> {
+        let pending = self
+            .pending_pairs
+            .lock()
+            .map_err(|_| anyhow!("pairing registry is poisoned"))?
+            .remove(request_id)
+            .ok_or_else(|| anyhow!("pairing request {request_id} is no longer pending"))?;
+
+        pending
+            .decision
+            .send(approve)
+            .map_err(|_| anyhow!("pairing request {request_id} expired"))
+    }
+
+    /// Track a spawned transfer task so [`AppState::cancel_transfer`] can find
+    /// it. The spawner registers immediately; the task removes its own entry
+    /// when it finishes.
+    pub fn register_transfer(&self, transfer_id: String, transfer: ActiveTransfer) {
+        match self.transfers.lock() {
+            Ok(mut map) => {
+                map.insert(transfer_id, transfer);
+            }
+            Err(_) => eprintln!("opendrop: transfer registry is poisoned"),
+        }
+    }
+
+    /// Drop a finished transfer from the registry (no-op if already removed,
+    /// e.g. because it was cancelled).
+    pub fn finish_transfer(&self, transfer_id: &str) {
+        let _ = self
+            .transfers
+            .lock()
+            .map(|mut map| map.remove(transfer_id));
+        // A task that ended without a terminal event must still stop counting
+        // towards the aggregate menu-bar title.
+        if let Ok(mut progress) = self.progress.lock() {
+            progress.remove(transfer_id);
+        }
+        self.refresh_system_status();
+    }
+
+    /// Fold one progress event into the aggregate used by the system UI.
+    fn note_progress(&self, event: &TransferProgressEvent) {
+        if let Ok(mut map) = self.progress.lock() {
+            if is_terminal_status(&event.status) {
+                map.remove(&event.transfer_id);
+            } else {
+                map.insert(
+                    event.transfer_id.clone(),
+                    (event.bytes_transferred, event.total_bytes),
+                );
+            }
+        }
+        self.refresh_system_status();
+    }
+
+    /// Push the current aggregate to the macOS menu bar and Dock badge. Cheap
+    /// (two platform calls) and a no-op on every other platform.
+    fn refresh_system_status(&self) {
+        let (active, done, total) = self
+            .progress
+            .lock()
+            .map(|map| {
+                (
+                    map.len(),
+                    map.values().map(|(done, _)| *done).sum::<u64>(),
+                    map.values().map(|(_, total)| *total).sum::<u64>(),
+                )
+            })
+            .unwrap_or((0, 0, 0));
+        update_system_status(&self.app, active, done, total);
+    }
+
+    /// Fill in the file list once a send has finished hashing/importing, so a
+    /// later cancellation records meaningful history.
+    pub fn update_transfer_details(
+        &self,
+        transfer_id: &str,
+        items: Vec<TransferItem>,
+        total_size: u64,
+    ) {
+        if let Ok(mut map) = self.transfers.lock()
+            && let Some(active) = map.get_mut(transfer_id)
+        {
+            active.items = items;
+            active.total_size = total_size;
+        }
+    }
+
+    /// Abort an in-flight send or receive: stop the task, delete any Android
+    /// staging copies, emit a terminal progress update and persist the outcome.
+    pub async fn cancel_transfer(&self, transfer_id: &str) -> Result<()> {
+        let active = self
+            .transfers
+            .lock()
+            .map_err(|_| anyhow!("transfer registry is poisoned"))?
+            .remove(transfer_id)
+            .ok_or_else(|| anyhow!("transfer {transfer_id} is no longer active"))?;
+
+        // Tell the peer before dropping the stream so it aborts now instead of
+        // waiting out `TRANSFER_IDLE_TIMEOUT` and reporting a stall.
+        if let Some(stream) = active.control.lock().await.as_mut() {
+            let notice = ControlMessage::TransferFailed {
+                transfer_id: transfer_id.to_string(),
+                error: "Cancelled by peer".into(),
+            };
+            let _ = timeout(Duration::from_secs(1), write_message(stream, &notice)).await;
+        }
+
+        active.abort.abort();
+
+        if active.direction == "send" {
+            cleanup_staged_sources(self, &active.staged_paths);
+        }
+
+        emit_progress(
+            self,
+            TransferProgressEvent {
+                transfer_id: transfer_id.to_string(),
+                direction: active.direction.clone(),
+                file_name: items_label(&active.items),
+                bytes_transferred: 0,
+                total_bytes: active.total_size,
+                speed_bps: 0,
+                connection_type: "unknown".into(),
+                status: "cancelled".into(),
+                error: None,
+            },
+        );
+
+        record_transfer(
+            self,
+            TransferRecord {
+                transfer_id: transfer_id.to_string(),
+                direction: active.direction,
+                peer_name: active.peer_name,
+                items: active.items,
+                total_size: active.total_size,
+                saved_path: None,
+                saved_paths: Vec::new(),
+                preview: None,
+                status: "cancelled".into(),
+                timestamp: now_millis(),
+            },
+        )
+        .await;
+
+        Ok(())
+    }
+
+    /// Destination directory for incoming files.
+    ///
+    /// Always absolute: `iroh-blobs` refuses relative export targets, and a
+    /// relative path in settings would otherwise resolve against the process
+    /// working directory instead of the app data directory.
+    pub async fn download_dir(&self) -> PathBuf {
+        let settings = self.storage.settings().await;
+        let configured = settings
+            .download_dir
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(expand_home);
+
+        let path = configured
+            .or_else(dirs::download_dir)
+            .unwrap_or_else(|| self.data_dir.join("Downloads"));
+
+        if path.is_absolute() {
+            path
+        } else {
+            self.data_dir.join(path)
+        }
+    }
+}
+
+/// Expand a leading `~` so settings can store a portable home-relative path.
+fn expand_home(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    let Some(home) = dirs::home_dir() else {
+        return path;
+    };
+    if text == "~" {
+        return home;
+    }
+    match text.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => path,
+    }
+}
+
+/// Start the endpoint, disk store, protocol router and mDNS discovery.
+pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
+    use tauri::Manager;
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .context("Tauri did not provide an app data directory")?;
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .context("Tauri did not provide an app cache directory")?
+        .join("blobs");
+
+    std::fs::create_dir_all(&data_dir)
+        .with_context(|| format!("creating {}", data_dir.display()))?;
+    std::fs::create_dir_all(&cache_dir)
+        .with_context(|| format!("creating {}", cache_dir.display()))?;
+
+    let secret_key = crate::storage::load_or_create_secret_key(&data_dir)?;
+    let storage = Storage::load(data_dir.clone()).await?;
+    let settings = storage.settings().await;
+
+    let address_lookup = MemoryLookup::new();
+    // A pairing stream stays open while both humans compare the 4-digit SAS, so
+    // the stock QUIC idle timeout (30 s) could close it mid-approval and reach
+    // the UI as "connection lost". `transport` keeps the connection and every
+    // path alive for longer than that window.
+    let transport = crate::transport::build(CONGESTION_CONTROLLER)
+        .context("building the QUIC transport configuration")?;
+    let mut builder = Endpoint::builder(presets::N0)
+        .secret_key(secret_key)
+        .address_lookup(address_lookup.clone())
+        .transport_config(transport);
+    if !settings.allow_relay_fallback {
+        // Direct QUIC + LAN only. N0 DNS/Pkarr address lookup remains enabled,
+        // but no encrypted traffic falls back to the public relays.
+        builder = builder.relay_mode(RelayMode::Disabled);
+    }
+    let endpoint = builder.bind().await.context("binding iroh endpoint")?;
+
+    // `FsStore::load` leaves garbage collection disabled. Enable a periodic
+    // sweep so the cache copy of a completed transfer is reclaimed once its
+    // temp tags are released, instead of growing forever on mobile devices.
+    //
+    // The interval is deliberately long. A sweep unlinks blobs with no live
+    // reference, and iroh-blobs does not reference data that is still being
+    // written, so a sweep landing in the middle of a big download can delete
+    // the partial file underneath it. Thirty minutes keeps a multi-gigabyte
+    // transfer well clear of the window; the receive path additionally holds a
+    // batch open for its whole life.
+    let blob_options = Options {
+        gc: Some(GcConfig {
+            interval: Duration::from_secs(30 * 60),
+            add_protected: None,
+        }),
+        ..Options::new(&cache_dir)
+    };
+    let fs_store = FsStore::load_with_opts(cache_dir.join("blobs.db"), blob_options)
+        .await
+        .with_context(|| format!("opening blob store at {}", cache_dir.display()))?;
+    let store: Store = fs_store.into();
+
+    let state = Arc::new(AppState {
+        app: app.clone(),
+        data_dir,
+        endpoint,
+        store,
+        downloader: OnceLock::new(),
+        storage,
+        address_lookup,
+        lan_peers: RwLock::new(HashMap::new()),
+        router: OnceLock::new(),
+        pending_offers: Mutex::new(HashMap::new()),
+        pending_pairs: Mutex::new(HashMap::new()),
+        transfers: Mutex::new(HashMap::new()),
+        progress: Mutex::new(HashMap::new()),
+        staged_refs: Mutex::new(HashMap::new()),
+        settings_writes: TokioMutex::new(()),
+        last_clipboard_hash: Mutex::new(None),
+        phone_notifications: Mutex::new(VecDeque::new()),
+    });
+
+    let router = Router::builder(state.endpoint.clone())
+        .accept(
+            CONTROL_ALPN,
+            ControlHandler {
+                state: state.clone(),
+            },
+        )
+        .accept(iroh_blobs::ALPN, BlobsProtocol::new(&state.store, None))
+        .spawn();
+    let _ = state.router.set(router);
+
+    // Fire-and-forget: Android frequently blocks mDNS multicast sockets, and a
+    // discovery failure must never abort setup and take the WebView down with
+    // it. `discovery::start` spawns its own task and only logs failures.
+    discovery::start(state.clone());
+
+    // Android has no background clipboard polling: the Kotlin shell pushes
+    // clips from focus changes and the Quick Settings tile instead. Desktop
+    // polls the OS clipboard because no cross-platform change notification
+    // exists that arboard can subscribe to.
+    #[cfg(not(target_os = "android"))]
+    spawn_clipboard_watcher(state.clone());
+
+    Ok(state)
+}
+
+/// Best-effort graceful shutdown, called on application exit.
+pub async fn shutdown(state: &AppState) {
+    if let Some(router) = state.router.get() {
+        let _ = router.shutdown().await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Control protocol
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ControlMessage {
+    PairRequest {
+        endpoint_id: String,
+        name: String,
+        os: String,
+    },
+    PairAck {
+        endpoint_id: String,
+        name: String,
+        os: String,
+        accepted: bool,
+    },
+    Offer {
+        offer: TransferOffer,
+    },
+    OfferResponse {
+        transfer_id: String,
+        accepted: bool,
+    },
+    TransferProgress {
+        transfer_id: String,
+        bytes_transferred: u64,
+        total_bytes: u64,
+        speed_bps: u64,
+    },
+    TransferComplete {
+        transfer_id: String,
+    },
+    TransferFailed {
+        transfer_id: String,
+        error: String,
+    },
+    /// A small text/clipboard payload. Snippets ride the encrypted control
+    /// stream instead of the blob store because they are tiny and ephemeral.
+    TextSnippet {
+        snippet_id: String,
+        sender_id: String,
+        sender_name: String,
+        text: String,
+        is_secret: bool,
+    },
+    /// A clipboard value pushed automatically between paired devices.
+    ClipboardSync {
+        clip_id: String,
+        text: String,
+        /// Lowercase hex SHA-256 of `text`, used to suppress echo loops.
+        sha256: String,
+        origin_id: String,
+        timestamp: u64,
+    },
+    /// One Android notification mirrored to a paired desktop.
+    PhoneNotification { notification: PhoneNotification },
+}
+
+#[derive(Clone)]
+struct ControlHandler {
+    state: Arc<AppState>,
+}
+
+impl std::fmt::Debug for ControlHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlHandler")
+            .field("endpoint_id", &self.state.endpoint_id())
+            .finish()
+    }
+}
+
+impl ProtocolHandler for ControlHandler {
+    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        if let Err(err) = self.handle(connection).await {
+            eprintln!("opendrop: control connection failed: {err:#}");
+        }
+        Ok(())
+    }
+}
+
+impl ControlHandler {
+    async fn handle(&self, connection: Connection) -> Result<()> {
+        let remote = connection.remote_id();
+        let (mut send, mut recv) = timeout(CONTROL_OPEN_TIMEOUT, connection.accept_bi())
+            .await
+            .context("peer opened no control stream")??;
+
+        let message: ControlMessage = timeout(CONTROL_OPEN_TIMEOUT, read_message(&mut recv))
+            .await
+            .context("peer sent no control message")??;
+
+        match message {
+            ControlMessage::PairRequest {
+                endpoint_id,
+                name,
+                os,
+            } => {
+                let claimed: EndpointId = endpoint_id
+                    .parse()
+                    .context("pair request carried an invalid endpoint id")?;
+                if claimed != remote {
+                    bail!("pair request endpoint id does not match the authenticated peer");
+                }
+
+                // Never pair silently: both humans see the same 4-digit code
+                // and this device must approve explicitly.
+                let request_id = Uuid::new_v4().to_string();
+                let sas_code =
+                    compute_sas_code(&self.state.endpoint_id().to_string(), &remote.to_string());
+
+                // Refuse beyond the queue cap instead of stacking sheets the
+                // user will never reach. Queueing is also what gives focus
+                // theft its teeth, so the count is checked here.
+                let (queue_len, first_pending) = self
+                    .state
+                    .pending_pairs
+                    .lock()
+                    .map(|map| (map.len(), map.is_empty()))
+                    .map_err(|_| anyhow!("pairing registry is poisoned"))?;
+                if queue_len >= MAX_PENDING_PAIRS {
+                    let identity = self.state.identity().await;
+                    write_message(
+                        &mut send,
+                        &ControlMessage::PairAck {
+                            endpoint_id: identity.endpoint_id,
+                            name: identity.device_name,
+                            os: identity.os,
+                            accepted: false,
+                        },
+                    )
+                    .await?;
+                    let _ = send.finish();
+                    return Ok(());
+                }
+
+                let (decision_tx, decision_rx) = oneshot::channel();
+                match self.state.pending_pairs.lock() {
+                    Ok(mut map) => {
+                        map.insert(
+                            request_id.clone(),
+                            PendingPair {
+                                decision: decision_tx,
+                            },
+                        );
+                    }
+                    Err(_) => bail!("pairing registry is poisoned"),
+                }
+
+                let _ = self.state.app.emit(
+                    "incoming-pair-request",
+                    PairRequestEvent {
+                        request_id: request_id.clone(),
+                        endpoint_id: remote.to_string(),
+                        name: name.clone(),
+                        os: os.clone(),
+                        sas_code,
+                    },
+                );
+                // A window hidden in the tray must surface the approval sheet,
+                // but only for the first queued request.
+                if first_pending {
+                    crate::reveal_window(&self.state.app);
+                }
+
+                let approved = match timeout(PAIR_CONFIRM_TIMEOUT, decision_rx).await {
+                    Ok(Ok(approved)) => approved,
+                    _ => false,
+                };
+                // `resolve_pair_request` removes the entry; this covers the
+                // timeout and client-disconnect paths.
+                let _ = self
+                    .state
+                    .pending_pairs
+                    .lock()
+                    .map(|mut map| map.remove(&request_id));
+
+                let identity = self.state.identity().await;
+                if !approved {
+                    write_message(
+                        &mut send,
+                        &ControlMessage::PairAck {
+                            endpoint_id: identity.endpoint_id,
+                            name: identity.device_name,
+                            os: identity.os,
+                            accepted: false,
+                        },
+                    )
+                    .await?;
+                    let _ = send.finish();
+                    return Ok(());
+                }
+
+                if let Err(err) = self
+                    .state
+                    .storage
+                    .add_paired_peer(&remote.to_string(), &name, &os, None)
+                    .await
+                {
+                    eprintln!("opendrop: failed to persist incoming pair request: {err:#}");
+                }
+
+                write_message(
+                    &mut send,
+                    &ControlMessage::PairAck {
+                        endpoint_id: identity.endpoint_id,
+                        name: identity.device_name,
+                        os: identity.os,
+                        accepted: true,
+                    },
+                )
+                .await?;
+                let _ = send.finish();
+                // Keep the connection and stream alive briefly so initiator reads PairAck cleanly
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                self.state.broadcast_peers().await;
+                let _ = self.state.app.emit("peer-paired", name);
+            }
+            ControlMessage::Offer { offer } => {
+                self.handle_offer(connection.clone(), send, offer).await?;
+            }
+            ControlMessage::TextSnippet {
+                snippet_id,
+                sender_id,
+                sender_name,
+                text,
+                is_secret,
+            } => {
+                // Authenticate the payload: the advertised sender must be the
+                // endpoint that actually terminated this QUIC connection.
+                let claimed: EndpointId = sender_id
+                    .parse()
+                    .context("text snippet carried an invalid sender id")?;
+                if claimed != remote {
+                    bail!("text snippet sender id does not match the authenticated peer");
+                }
+                if text.trim().is_empty() {
+                    bail!("peer sent an empty text snippet");
+                }
+                if text.len() > MAX_SNIPPET_BYTES {
+                    bail!("peer sent a text snippet larger than the limit");
+                }
+
+                // Snippets are rendered immediately and persisted to history,
+                // so unlike file offers they must never come from an untrusted
+                // endpoint that merely knows this device's address.
+                let paired = self.state.storage.is_paired(&sender_id).await;
+                if let Err(err) = ensure_paired_for_snippet(paired, &sender_id) {
+                    let _ = write_message(
+                        &mut send,
+                        &ControlMessage::TransferFailed {
+                            transfer_id: snippet_id.clone(),
+                            error: err.to_string(),
+                        },
+                    )
+                    .await;
+                    let _ = send.finish();
+                    return Ok(());
+                }
+
+                if !sender_name.trim().is_empty() {
+                    if let Err(err) = self
+                        .state
+                        .storage
+                        .upsert_peer_metadata(&sender_id, &sender_name, "")
+                        .await
+                    {
+                        eprintln!(
+                            "opendrop: failed to persist snippet sender metadata: {err:#}"
+                        );
+                    }
+                    self.state.broadcast_peers().await;
+                }
+
+                let display_name = if sender_name.trim().is_empty() {
+                    peer_display_name(&self.state, remote).await
+                } else {
+                    sender_name.trim().chars().take(64).collect()
+                };
+                let size = text.len() as u64;
+                let preview = snippet_preview(&text, is_secret);
+
+                let _ = self.state.app.emit(
+                    "incoming-text-snippet",
+                    TextSnippetEvent {
+                        snippet_id: snippet_id.clone(),
+                        sender_id: sender_id.clone(),
+                        sender_name: display_name.clone(),
+                        text,
+                        is_secret,
+                        timestamp: now_millis(),
+                    },
+                );
+                // A window hidden in the tray must surface the snippet now.
+                crate::reveal_window(&self.state.app);
+
+                record_transfer(
+                    &self.state,
+                    TransferRecord {
+                        transfer_id: snippet_id.clone(),
+                        direction: "receive".into(),
+                        peer_name: display_name,
+                        items: vec![TransferItem {
+                            relative_path: SNIPPET_LABEL.into(),
+                            size,
+                        }],
+                        total_size: size,
+                        saved_path: None,
+                        saved_paths: Vec::new(),
+                        preview,
+                        status: "completed".into(),
+                        timestamp: now_millis(),
+                    },
+                )
+                .await;
+
+                // Acknowledge so the sender can report success confidently.
+                let _ = write_message(
+                    &mut send,
+                    &ControlMessage::TransferComplete {
+                        transfer_id: snippet_id,
+                    },
+                )
+                .await;
+                let _ = send.finish();
+            }
+            ControlMessage::ClipboardSync {
+                clip_id,
+                text,
+                sha256,
+                origin_id,
+                timestamp,
+            } => {
+                // Authenticate before trusting: an unpaired endpoint must not
+                // be able to claim a paired device's id and slip past the
+                // trust check below.
+                let claimed: EndpointId = origin_id
+                    .parse()
+                    .context("clipboard sync carried an invalid origin id")?;
+                if claimed != remote {
+                    bail!("clipboard sync origin id does not match the authenticated peer");
+                }
+
+                // Clipboard sync writes straight into the OS clipboard with no
+                // prompt, so unlike a file offer it is paired-only.
+                let paired = self.state.storage.is_paired(&origin_id).await;
+                if let Err(err) = ensure_paired_for_sync(paired, &origin_id) {
+                    let _ = write_message(
+                        &mut send,
+                        &ControlMessage::TransferFailed {
+                            transfer_id: clip_id.clone(),
+                            error: err.to_string(),
+                        },
+                    )
+                    .await;
+                    let _ = send.finish();
+                    return Ok(());
+                }
+
+                let settings = self.state.storage.settings().await;
+                // `note_clipboard_hash` both dedupes and records the hash, so
+                // the watcher will not echo the clip this device just wrote.
+                let fresh = settings.clipboard_sync
+                    && !text.trim().is_empty()
+                    && text.len() <= MAX_SNIPPET_BYTES
+                    && self.state.note_clipboard_hash(&sha256);
+
+                if fresh {
+                    if let Err(err) = write_local_clipboard(&self.state, &text).await {
+                        eprintln!("opendrop: could not write the synced clipboard: {err:#}");
+                    }
+                    let _ = self.state.app.emit(
+                        "clipboard-synced",
+                        ClipboardSyncedEvent {
+                            text,
+                            origin_id,
+                            timestamp,
+                        },
+                    );
+                }
+
+                let _ = write_message(
+                    &mut send,
+                    &ControlMessage::TransferComplete {
+                        transfer_id: clip_id,
+                    },
+                )
+                .await;
+                let _ = send.finish();
+            }
+            ControlMessage::PhoneNotification { notification } => {
+                let sender_id = remote.to_string();
+                let paired = self.state.storage.is_paired(&sender_id).await;
+                if let Err(err) = ensure_paired_for_sync(paired, &sender_id) {
+                    let _ = write_message(
+                        &mut send,
+                        &ControlMessage::TransferFailed {
+                            transfer_id: notification.id.clone(),
+                            error: err.to_string(),
+                        },
+                    )
+                    .await;
+                    let _ = send.finish();
+                    return Ok(());
+                }
+
+                let settings = self.state.storage.settings().await;
+                let muted = settings
+                    .muted_notification_apps
+                    .iter()
+                    .any(|package| package == &notification.package_name);
+                if settings.notification_sync && !muted {
+                    self.state.push_phone_notification(notification.clone());
+                    let _ = self.state.app.emit("phone-notification", notification.clone());
+                }
+
+                let _ = write_message(
+                    &mut send,
+                    &ControlMessage::TransferComplete {
+                        transfer_id: notification.id,
+                    },
+                )
+                .await;
+                let _ = send.finish();
+            }
+            other => bail!("unexpected control message: {}", message_name(&other)),
+        }
+
+        Ok(())
+    }
+
+    async fn handle_offer(
+        &self,
+        connection: Connection,
+        mut send: SendStream,
+        offer: TransferOffer,
+    ) -> Result<()> {
+        let remote = connection.remote_id();
+        let claimed: EndpointId = offer
+            .sender_id
+            .parse()
+            .context("offer carried an invalid sender id")?;
+        if claimed != remote {
+            bail!("offer sender id does not match the authenticated peer");
+        }
+        if offer.items.is_empty() {
+            bail!("offer contained no files");
+        }
+
+        let settings = self.state.storage.settings().await;
+        let trusted = self.state.storage.is_paired(&offer.sender_id).await;
+        let auto_accept = settings.auto_accept_trusted && trusted;
+
+        // A peer chooses the transfer id, so a second offer reusing a live one
+        // would overwrite the first pending decision channel: the sheet the
+        // user answers could resolve a completely different transfer. Refuse
+        // the duplicate instead of silently swapping the target.
+        //
+        // Only the first queued offer is allowed to steal focus; a flood of
+        // offers must not yank the user out of whatever they were doing.
+        let first_pending = {
+            let pending = self
+                .state
+                .pending_offers
+                .lock()
+                .map_err(|_| anyhow!("pending-offer state is poisoned"))?;
+            if pending.contains_key(&offer.transfer_id) {
+                bail!(
+                    "offer {} reuses the id of another pending offer",
+                    offer.transfer_id
+                );
+            }
+            pending.is_empty()
+        };
+        let already_running = self
+            .state
+            .transfers
+            .lock()
+            .map(|map| map.contains_key(&offer.transfer_id))
+            .unwrap_or(false);
+        if already_running {
+            bail!(
+                "offer {} reuses the id of a running transfer",
+                offer.transfer_id
+            );
+        }
+
+        if let Err(err) = self
+            .state
+            .storage
+            .upsert_peer_metadata(&offer.sender_id, &offer.sender_name, &offer.sender_os)
+            .await
+        {
+            eprintln!("opendrop: failed to persist offer sender metadata: {err:#}");
+        }
+        self.state.broadcast_peers().await;
+
+        let accepted = if auto_accept {
+            true
+        } else {
+            let (decision_tx, decision_rx) = oneshot::channel();
+            {
+                let mut pending = self
+                    .state
+                    .pending_offers
+                    .lock()
+                    .map_err(|_| anyhow!("pending-offer state is poisoned"))?;
+                pending.insert(
+                    offer.transfer_id.clone(),
+                    PendingOffer {
+                        decision: decision_tx,
+                    },
+                );
+            }
+
+            let _ = self.state.app.emit("incoming-offer", offer.clone());
+            // Surface a window hidden in the tray so the offer can be answered,
+            // but only for the first in the queue.
+            if first_pending {
+                crate::reveal_window(&self.state.app);
+            }
+
+            match timeout(OFFER_DECISION_TIMEOUT, decision_rx).await {
+                Ok(Ok(decision)) => decision,
+                _ => {
+                    let _ = self
+                        .state
+                        .pending_offers
+                        .lock()
+                        .map(|mut map| map.remove(&offer.transfer_id));
+                    false
+                }
+            }
+        };
+
+        write_message(
+            &mut send,
+            &ControlMessage::OfferResponse {
+                transfer_id: offer.transfer_id.clone(),
+                accepted,
+            },
+        )
+        .await?;
+
+        if !accepted {
+            let _ = send.finish();
+            emit_progress(
+                &self.state,
+                TransferProgressEvent {
+                    transfer_id: offer.transfer_id.clone(),
+                    direction: "receive".into(),
+                    file_name: offer_label(&offer),
+                    bytes_transferred: 0,
+                    total_bytes: offer.total_size,
+                    speed_bps: 0,
+                    connection_type: connection_type(&connection),
+                    status: "declined".into(),
+                    error: None,
+                },
+            );
+            record_transfer(
+                &self.state,
+                TransferRecord {
+                    transfer_id: offer.transfer_id.clone(),
+                    direction: "receive".into(),
+                    peer_name: offer.sender_name.clone(),
+                    items: offer.items.clone(),
+                    total_size: offer.total_size,
+                    saved_path: None,
+                    saved_paths: Vec::new(),
+                    preview: None,
+                    status: "declined".into(),
+                    timestamp: now_millis(),
+                },
+            )
+            .await;
+            return Ok(());
+        }
+
+        // Run the receive in its own task so the UI can abort it. The task
+        // reports its own terminal state; cancellation is reported by
+        // `AppState::cancel_transfer`.
+        let task_state = self.state.clone();
+        let task_offer = offer.clone();
+        let task_connection = connection.clone();
+        let task_handler = ControlHandler {
+            state: self.state.clone(),
+        };
+        let control: ControlStream = Arc::new(TokioMutex::new(Some(send)));
+
+        let task_control = control.clone();
+        let task = tokio::spawn(async move {
+            match task_handler
+                .receive_transfer(&task_connection, &task_control, &task_offer)
+                .await
+            {
+                Ok(saved) => {
+                    let _ = send_control(
+                        &task_control,
+                        &ControlMessage::TransferComplete {
+                            transfer_id: task_offer.transfer_id.clone(),
+                        },
+                    )
+                    .await;
+                    record_transfer(
+                        &task_state,
+                        TransferRecord {
+                            transfer_id: task_offer.transfer_id.clone(),
+                            direction: "receive".into(),
+                            peer_name: task_offer.sender_name.clone(),
+                            items: task_offer.items.clone(),
+                            total_size: task_offer.total_size,
+                            saved_path: saved.saved_path,
+                            saved_paths: saved.saved_paths,
+                            preview: None,
+                            status: "completed".into(),
+                            timestamp: now_millis(),
+                        },
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    let message = format!("{err:#}");
+                    eprintln!("opendrop: receive failed: {message}");
+                    let _ = send_control(
+                        &task_control,
+                        &ControlMessage::TransferFailed {
+                            transfer_id: task_offer.transfer_id.clone(),
+                            error: message.clone(),
+                        },
+                    )
+                    .await;
+                    emit_progress(
+                        &task_state,
+                        TransferProgressEvent {
+                            transfer_id: task_offer.transfer_id.clone(),
+                            direction: "receive".into(),
+                            file_name: offer_label(&task_offer),
+                            bytes_transferred: 0,
+                            total_bytes: task_offer.total_size,
+                            speed_bps: 0,
+                            connection_type: connection_type(&task_connection),
+                            status: "failed".into(),
+                            error: Some(message),
+                        },
+                    );
+                    record_transfer(
+                        &task_state,
+                        TransferRecord {
+                            transfer_id: task_offer.transfer_id.clone(),
+                            direction: "receive".into(),
+                            peer_name: task_offer.sender_name.clone(),
+                            items: task_offer.items.clone(),
+                            total_size: task_offer.total_size,
+                            saved_path: None,
+                            saved_paths: Vec::new(),
+                            preview: None,
+                            status: "failed".into(),
+                            timestamp: now_millis(),
+                        },
+                    )
+                    .await;
+                }
+            }
+            finish_control(&task_control).await;
+        });
+
+        // Kept outside the registry entry: `cancel_transfer` takes that copy,
+        // and a panicking task still needs a way to tell the peer.
+        let notify_control = control.clone();
+        self.state.register_transfer(
+            offer.transfer_id.clone(),
+            ActiveTransfer::receive(
+                task.abort_handle(),
+                offer.sender_name.clone(),
+                offer.items.clone(),
+                offer.total_size,
+                control,
+            ),
+        );
+
+        // A panic inside the task skips its own reporting, so the sender would
+        // otherwise wait out `TRANSFER_IDLE_TIMEOUT` and this device would keep
+        // no history entry. A cancelled task needs nothing here: `cancel_transfer`
+        // already removed the entry, reported the cancellation and persisted it,
+        // and re-recording would only replace that record with a failure.
+        if let Err(err) = task.await
+            && !err.is_cancelled()
+        {
+            eprintln!(
+                "opendrop: receive task for {} ended unexpectedly: {err}",
+                offer.transfer_id
+            );
+            let failure = "the receiving device stopped the transfer unexpectedly".to_string();
+            let conn_type = connection_type(&connection);
+            let _ = send_control(
+                &notify_control,
+                &ControlMessage::TransferFailed {
+                    transfer_id: offer.transfer_id.clone(),
+                    error: failure.clone(),
+                },
+            )
+            .await;
+            finish_control(&notify_control).await;
+            connection.close(0u32.into(), b"receiver-stopped");
+            emit_progress(
+                &self.state,
+                TransferProgressEvent {
+                    transfer_id: offer.transfer_id.clone(),
+                    direction: "receive".into(),
+                    file_name: offer_label(&offer),
+                    bytes_transferred: 0,
+                    total_bytes: offer.total_size,
+                    speed_bps: 0,
+                    connection_type: conn_type,
+                    status: "failed".into(),
+                    error: Some(failure),
+                },
+            );
+            record_transfer(
+                &self.state,
+                TransferRecord {
+                    transfer_id: offer.transfer_id.clone(),
+                    direction: "receive".into(),
+                    peer_name: offer.sender_name.clone(),
+                    items: offer.items.clone(),
+                    total_size: offer.total_size,
+                    saved_path: None,
+                    saved_paths: Vec::new(),
+                    preview: None,
+                    status: "failed".into(),
+                    timestamp: now_millis(),
+                },
+            )
+            .await;
+        }
+        // A cancelled task was already removed by `cancel_transfer`.
+        self.state.finish_transfer(&offer.transfer_id);
+
+        Ok(())
+    }
+
+    async fn receive_transfer(
+        &self,
+        connection: &Connection,
+        control: &ControlStream,
+        offer: &TransferOffer,
+    ) -> Result<ReceivedFiles> {
+        let ticket: BlobTicket = offer
+            .ticket
+            .parse()
+            .map_err(|err| anyhow!("invalid transfer ticket: {err}"))?;
+        let sender: EndpointId = offer
+            .sender_id
+            .parse()
+            .context("invalid sender endpoint id")?;
+        // The payload must come from the peer that made the offer; otherwise a
+        // ticket could point this device at an unrelated endpoint.
+        verify_ticket_sender(ticket.addr().id, sender)?;
+        let request = ticket.hash_and_format();
+
+        // The ticket carries the sender's current direct addresses and relay
+        // URL. Register them so the download can use the LAN path immediately
+        // instead of waiting for DNS/Pkarr to converge.
+        self.state
+            .address_lookup
+            .add_endpoint_info(ticket.addr().clone());
+
+        let destination = self.state.download_dir().await;
+        tokio::fs::create_dir_all(&destination)
+            .await
+            .with_context(|| format!("creating download dir {}", destination.display()))?;
+
+        // Refuse a transfer that cannot fit rather than filling the device and
+        // failing halfway through. The total is peer-supplied, but a wrong
+        // value only costs the sender a failed transfer: the manifest check
+        // still runs before anything is written outside the blob store.
+        if let Ok(available) = fs2::available_space(&destination)
+            && offer.total_size.saturating_add(FREE_SPACE_HEADROOM) > available
+        {
+            bail!(
+                "not enough free space in {}: the transfer needs {} but only {} is available",
+                destination.display(),
+                offer.total_size,
+                available
+            );
+        }
+
+        let label = offer_label(offer);
+        let conn_type = connection_type(connection);
+
+        emit_progress(
+            &self.state,
+            TransferProgressEvent {
+                transfer_id: offer.transfer_id.clone(),
+                direction: "receive".into(),
+                file_name: label.clone(),
+                bytes_transferred: 0,
+                total_bytes: offer.total_size,
+                speed_bps: 0,
+                connection_type: conn_type.clone(),
+                status: "transferring".into(),
+                error: None,
+            },
+        );
+
+        let downloader = self.state.downloader();
+        // Open a batch for the whole download. GC only sees references, and a
+        // partially written blob has none yet, so without this a sweep landing
+        // mid-transfer can unlink the data underneath the downloader.
+        let _batch = self
+            .state
+            .store
+            .batch()
+            .await
+            .context("opening a blob batch for the download")?;
+        // Pin the collection before the first byte arrives: the store is free
+        // to garbage-collect unpinned data at any time, and the export below
+        // must not race that collection.
+        let _pin = self
+            .state
+            .store
+            .tags()
+            .temp_tag(request.clone())
+            .await
+            .context("pinning incoming collection")?;
+        let mut stream = downloader
+            .download(request.clone(), Shuffled::new(vec![sender]))
+            .stream()
+            .await
+            .context("starting collection download")?;
+
+        let mut last_time = Instant::now();
+        let mut last_bytes = 0u64;
+        let total = offer.total_size.max(1);
+
+        while let Some(item) = stream.next().await {
+            match item {
+                iroh_blobs::api::downloader::DownloadProgressItem::Progress(offset) => {
+                    let now = Instant::now();
+                    let done = offset.min(offer.total_size);
+                    if now.duration_since(last_time) >= PROGRESS_INTERVAL || done >= total {
+                        let elapsed = now.duration_since(last_time).as_secs_f64().max(0.001);
+                        let speed = ((done.saturating_sub(last_bytes)) as f64 / elapsed) as u64;
+                        last_time = now;
+                        last_bytes = done;
+
+                        emit_progress(
+                            &self.state,
+                            TransferProgressEvent {
+                                transfer_id: offer.transfer_id.clone(),
+                                direction: "receive".into(),
+                                file_name: label.clone(),
+                                bytes_transferred: done,
+                                total_bytes: offer.total_size,
+                                speed_bps: speed,
+                                connection_type: conn_type.clone(),
+                                status: "transferring".into(),
+                                error: None,
+                            },
+                        );
+                        // Progress ticks are best effort. A control stream that
+                        // is busy (a cancel is writing, or the peer stopped
+                        // reading) must never hold up the byte stream, so skip
+                        // the tick instead of awaiting the lock.
+                        if let Ok(mut guard) = control.try_lock()
+                            && let Some(stream) = guard.as_mut()
+                        {
+                            let _ = write_message(
+                                stream,
+                                &ControlMessage::TransferProgress {
+                                    transfer_id: offer.transfer_id.clone(),
+                                    bytes_transferred: done,
+                                    total_bytes: offer.total_size,
+                                    speed_bps: speed,
+                                },
+                            )
+                            .await;
+                        }
+                    }
+                }
+                iroh_blobs::api::downloader::DownloadProgressItem::Error(err) => {
+                    bail!("download error: {err}");
+                }
+                iroh_blobs::api::downloader::DownloadProgressItem::DownloadError => {
+                    bail!("peer failed to provide the collection");
+                }
+                _ => {}
+            }
+        }
+
+        // The temp tag created before the download keeps the collection and its
+        // children protected until this function drops it after export.
+        let collection = Collection::load(ticket.hash(), &self.state.store)
+            .await
+            .context("loading downloaded collection")?;
+
+        // Verify the payload against the manifest the user approved before a
+        // single byte is written outside the blob store.
+        let mut actual: Vec<(String, u64)> = Vec::new();
+        for (relative_name, hash) in collection.iter() {
+            let relative = safe_relative_path(relative_name)?;
+            let size = match self.state.store.blobs().status(*hash).await {
+                Ok(BlobStatus::Complete { size }) => size,
+                _ => bail!("downloaded blob for {} is incomplete", relative.display()),
+            };
+            actual.push((relative.to_string_lossy().to_string(), size));
+        }
+        verify_offer_manifest(&offer.items, &actual, offer.total_size)?;
+
+        let mut written: Vec<PathBuf> = Vec::new();
+        for (relative_name, hash) in collection.iter() {
+            let relative = safe_relative_path(relative_name)?;
+            let target = unique_path(destination.join(relative));
+            if let Some(parent) = target.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            self.state
+                .store
+                .blobs()
+                .export(*hash, &target)
+                .await
+                .with_context(|| format!("exporting {}", target.display()))?;
+            written.push(target);
+        }
+
+        // A single received file can be opened directly; a collection points
+        // at its destination folder.
+        let saved_path = match written.as_slice() {
+            [only] => Some(only.to_string_lossy().to_string()),
+            _ => Some(destination.to_string_lossy().to_string()),
+        };
+
+        // Report the top-level entries this transfer wrote — the received file,
+        // or the folder(s) it created — so the Android mirror copies those and
+        // nothing else. Handing it the download directory instead made every
+        // completed multi-file transfer re-copy every earlier download stored
+        // there.
+        let mut saved_paths: Vec<String> = Vec::new();
+        for target in &written {
+            let root = target
+                .strip_prefix(&destination)
+                .ok()
+                .and_then(|relative| relative.components().next())
+                .map(|component| destination.join(component.as_os_str()))
+                .unwrap_or_else(|| target.clone())
+                .to_string_lossy()
+                .to_string();
+            if !saved_paths.contains(&root) {
+                saved_paths.push(root);
+            }
+        }
+
+        emit_progress(
+            &self.state,
+            TransferProgressEvent {
+                transfer_id: offer.transfer_id.clone(),
+                direction: "receive".into(),
+                file_name: label,
+                bytes_transferred: offer.total_size,
+                total_bytes: offer.total_size,
+                speed_bps: 0,
+                connection_type: conn_type,
+                status: "completed".into(),
+                error: None,
+            },
+        );
+
+        Ok(ReceivedFiles {
+            saved_path,
+            saved_paths,
+        })
+    }
+}
+
+/// What a finished receive produced, for history and the Android mirror.
+struct ReceivedFiles {
+    /// Open/Reveal target: the received file, or the download directory.
+    saved_path: Option<String>,
+    /// Top-level entries the transfer wrote, so a mirror copies only those.
+    saved_paths: Vec<String>,
+}
+
+fn message_name(message: &ControlMessage) -> &'static str {
+    match message {
+        ControlMessage::PairRequest { .. } => "pair_request",
+        ControlMessage::PairAck { .. } => "pair_ack",
+        ControlMessage::Offer { .. } => "offer",
+        ControlMessage::OfferResponse { .. } => "offer_response",
+        ControlMessage::TransferProgress { .. } => "transfer_progress",
+        ControlMessage::TransferComplete { .. } => "transfer_complete",
+        ControlMessage::TransferFailed { .. } => "transfer_failed",
+        ControlMessage::TextSnippet { .. } => "text_snippet",
+        ControlMessage::ClipboardSync { .. } => "clipboard_sync",
+        ControlMessage::PhoneNotification { .. } => "phone_notification",
+    }
+}
+
+async fn write_message<T: Serialize>(send: &mut SendStream, message: &T) -> Result<()> {
+    let bytes = serde_json::to_vec(message)?;
+    if bytes.len() > MAX_CONTROL_FRAME {
+        bail!("control message too large ({} bytes)", bytes.len());
+    }
+    send.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
+    send.write_all(&bytes).await?;
+    send.flush().await?;
+    Ok(())
+}
+
+async fn read_message<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
+    let mut length = [0u8; 4];
+    recv.read_exact(&mut length).await?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length == 0 || length > MAX_CONTROL_FRAME {
+        bail!("invalid control frame length {length}");
+    }
+    let mut bytes = vec![0u8; length];
+    recv.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).context("decoding control message")
+}
+
+// ---------------------------------------------------------------------------
+// Pairing
+// ---------------------------------------------------------------------------
+
+/// On-link `ip:port` pairs a peer can dial directly, without relay or DNS.
+///
+/// `bound_sockets` only reports the wildcard bind address, so the local
+/// interface addresses are paired with the endpoint's bound port.
+pub fn local_dial_addrs(state: &AppState) -> Vec<String> {
+    let port = state
+        .endpoint
+        .bound_sockets()
+        .first()
+        .map(|addr| addr.port())
+        .unwrap_or(0);
+    if port == 0 {
+        return Vec::new();
+    }
+    discovery::local_ipv4_addresses()
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip.into(), port).to_string())
+        .collect()
+}
+
+/// Register `ip:port` hints handed over by a pairing QR code.
+///
+/// Scanning a QR on a Personal Hotspot happens before any relay, DNS or mDNS
+/// lookup has had a chance to succeed, so the direct addresses are what make
+/// the dial instant (and possible at all when the hotspot has no internet).
+fn register_direct_addrs(state: &AppState, remote: EndpointId, addrs: &[String]) {
+    let parsed: Vec<SocketAddr> = addrs
+        .iter()
+        .filter_map(|addr| addr.trim().parse::<SocketAddr>().ok())
+        .filter(|addr| !addr.ip().is_unspecified() && !addr.ip().is_loopback())
+        .collect();
+    if parsed.is_empty() {
+        return;
+    }
+    let addr = EndpointAddr::from_parts(remote, parsed.into_iter().map(TransportAddr::Ip));
+    state.address_lookup.add_endpoint_info(addr);
+}
+
+pub async fn pair_with_peer(
+    state: Arc<AppState>,
+    endpoint_id: String,
+    addrs: Vec<String>,
+    nickname: Option<String>,
+) -> Result<PeerDevice> {
+    let remote: EndpointId = endpoint_id.trim().parse().context("invalid endpoint id")?;
+    if remote == state.endpoint_id() {
+        bail!("cannot pair a device with itself");
+    }
+
+    register_direct_addrs(&state, remote, &addrs);
+
+    let identity = state.identity().await;
+    let connection = timeout(
+        CONNECT_TIMEOUT,
+        state.endpoint.connect(remote, CONTROL_ALPN),
+    )
+    .await
+    .context("pairing connection timed out")?
+    .context("connecting to peer")?;
+    let (mut send, mut recv) = connection
+        .open_bi()
+        .await
+        .context("opening pairing stream")?;
+
+    write_message(
+        &mut send,
+        &ControlMessage::PairRequest {
+            endpoint_id: identity.endpoint_id.clone(),
+            name: identity.device_name.clone(),
+            os: identity.os.clone(),
+        },
+    )
+    .await?;
+
+    // Show the initiator the same code the remote approval sheet displays.
+    let _ = state.app.emit(
+        "outgoing-pair-pending",
+        PairPendingEvent {
+            endpoint_id: remote.to_string(),
+            sas_code: compute_sas_code(&identity.endpoint_id, &remote.to_string()),
+        },
+    );
+
+    let response: ControlMessage = timeout(PAIR_TIMEOUT, read_message(&mut recv))
+        .await
+        .map_err(|_| {
+            anyhow!("pairing timed out — the other device never approved the code")
+        })??;
+
+    let ControlMessage::PairAck {
+        endpoint_id,
+        name,
+        os,
+        accepted,
+    } = response
+    else {
+        bail!("peer did not acknowledge pairing");
+    };
+
+    if !accepted {
+        bail!("the other device declined pairing");
+    }
+    let acknowledged: EndpointId = endpoint_id
+        .parse()
+        .context("peer sent an invalid endpoint id")?;
+    if acknowledged != remote {
+        bail!("pair acknowledgement came from the wrong endpoint");
+    }
+
+    let peer = state
+        .storage
+        .add_paired_peer(&remote.to_string(), &name, &os, nickname)
+        .await?;
+    let _ = send.finish();
+    // Allow the remote endpoint to process and close cleanly rather than
+    // abruptly resetting the QUIC connection underneath in-flight ACKs.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    connection.close(0u32.into(), b"paired");
+    state.broadcast_peers().await;
+    Ok(peer)
+}
+
+// ---------------------------------------------------------------------------
+// Sending
+// ---------------------------------------------------------------------------
+
+struct PreparedTransfer {
+    items: Vec<TransferItem>,
+    collection_hash: iroh_blobs::Hash,
+    total_size: u64,
+    /// Kept alive until the receiver confirms completion (or the transfer
+    /// fails), otherwise the blob store may garbage-collect the payload.
+    _tags: Vec<TempTag>,
+}
+
+/// How an answered offer ended, for cache cleanup purposes. Transport errors
+/// are still surfaced as `Err` and cleaned up by the caller.
+enum SendOutcome {
+    Completed,
+    Declined,
+    Failed,
+}
+
+pub async fn send_transfer(
+    state: Arc<AppState>,
+    remote: EndpointId,
+    paths: Vec<String>,
+    transfer_id: String,
+    control: ControlStream,
+) -> Result<()> {
+    let peer_name = peer_display_name(&state, remote).await;
+
+    // Hashing/importing a large selection can take minutes with no other visible
+    // activity, so report a non-terminal "preparing" state before it starts.
+    emit_progress(
+        &state,
+        TransferProgressEvent {
+            transfer_id: transfer_id.clone(),
+            direction: "send".into(),
+            file_name: "Preparing files…".into(),
+            bytes_transferred: 0,
+            total_bytes: 0,
+            speed_bps: 0,
+            connection_type: "connecting".into(),
+            status: "preparing".into(),
+            error: None,
+        },
+    );
+
+    let prepared = match prepare_transfer(&state, &paths).await {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            emit_failed(&state, &transfer_id, "send", &format!("{err:#}"));
+            record_transfer(
+                &state,
+                TransferRecord {
+                    transfer_id: transfer_id.clone(),
+                    direction: "send".into(),
+                    peer_name: peer_name.clone(),
+                    items: Vec::new(),
+                    total_size: 0,
+                    saved_path: None,
+                    saved_paths: Vec::new(),
+                    preview: None,
+                    status: "failed".into(),
+                    timestamp: now_millis(),
+                },
+            )
+            .await;
+            // Preparation failed, so this transfer will never stream the
+            // staged copies: release them now instead of leaking the cache.
+            cleanup_staged_sources(&state, &paths);
+            return Err(err);
+        }
+    };
+
+    // Record the manifest as soon as it is known, so cancelling mid-transfer
+    // still writes a meaningful history entry.
+    state.update_transfer_details(&transfer_id, prepared.items.clone(), prepared.total_size);
+
+    let identity = state.identity().await;
+    let ticket = BlobTicket::new(
+        state.endpoint.addr(),
+        prepared.collection_hash,
+        BlobFormat::HashSeq,
+    );
+    let offer = TransferOffer {
+        transfer_id: transfer_id.clone(),
+        sender_id: identity.endpoint_id,
+        sender_name: identity.device_name,
+        sender_os: identity.os,
+        items: prepared.items.clone(),
+        total_size: prepared.total_size,
+        ticket: ticket.to_string(),
+    };
+
+    let label = offer_label(&offer);
+    emit_progress(
+        &state,
+        TransferProgressEvent {
+            transfer_id: transfer_id.clone(),
+            direction: "send".into(),
+            file_name: label.clone(),
+            bytes_transferred: 0,
+            total_bytes: prepared.total_size,
+            speed_bps: 0,
+            connection_type: "connecting".into(),
+            status: "offering".into(),
+            error: None,
+        },
+    );
+
+    let outcome = match send_offer(&state, remote, &offer, &label, &peer_name, &control).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            emit_failed(&state, &transfer_id, "send", &format!("{err:#}"));
+            record_transfer(
+                &state,
+                TransferRecord {
+                    transfer_id: transfer_id.clone(),
+                    direction: "send".into(),
+                    peer_name,
+                    items: offer.items.clone(),
+                    total_size: offer.total_size,
+                    saved_path: None,
+                    saved_paths: Vec::new(),
+                    preview: None,
+                    status: "failed".into(),
+                    timestamp: now_millis(),
+                },
+            )
+            .await;
+            cleanup_staged_sources(&state, &paths);
+            return Err(err);
+        }
+    };
+
+    // Every answer is terminal for this transfer: the staged cache copies are
+    // no longer needed by anyone, so do not leave them on mobile storage.
+    if matches!(
+        outcome,
+        SendOutcome::Completed | SendOutcome::Failed | SendOutcome::Declined
+    ) {
+        cleanup_staged_sources(&state, &paths);
+    }
+
+    Ok(())
+}
+
+async fn send_offer(
+    state: &Arc<AppState>,
+    remote: EndpointId,
+    offer: &TransferOffer,
+    label: &str,
+    peer_name: &str,
+    control: &ControlStream,
+) -> Result<SendOutcome> {
+    let connection = timeout(
+        CONNECT_TIMEOUT,
+        state.endpoint.connect(remote, CONTROL_ALPN),
+    )
+    .await
+    .context("transfer connection timed out")?
+    .context("connecting to peer")?;
+    let (send, mut recv) = connection.open_bi().await.context("opening offer stream")?;
+    // Publish the stream so a local cancel can report itself to the peer.
+    *control.lock().await = Some(send);
+
+    send_control(
+        control,
+        &ControlMessage::Offer {
+            offer: offer.clone(),
+        },
+    )
+    .await?;
+
+    let conn_type = connection_type(&connection);
+    let mut accepted = false;
+
+    loop {
+        let wait = if accepted {
+            TRANSFER_IDLE_TIMEOUT
+        } else {
+            OFFER_RESPONSE_TIMEOUT
+        };
+
+        let incoming = match timeout(wait, read_message::<ControlMessage>(&mut recv)).await {
+            Ok(Ok(message)) => message,
+            Ok(Err(err)) => bail!("control stream closed: {err:#}"),
+            Err(_) if accepted => bail!("transfer stalled: no progress for {wait:?}"),
+            Err(_) => bail!("peer did not answer the offer in time"),
+        };
+
+        match incoming {
+            ControlMessage::OfferResponse {
+                transfer_id,
+                accepted: decision,
+            } => {
+                if transfer_id != offer.transfer_id {
+                    bail!("peer answered for a different transfer");
+                }
+                if !decision {
+                    emit_progress(
+                        state,
+                        TransferProgressEvent {
+                            transfer_id: offer.transfer_id.clone(),
+                            direction: "send".into(),
+                            file_name: label.to_string(),
+                            bytes_transferred: 0,
+                            total_bytes: offer.total_size,
+                            speed_bps: 0,
+                            connection_type: conn_type.clone(),
+                            status: "declined".into(),
+                            error: None,
+                        },
+                    );
+                    record_transfer(
+                        state,
+                        TransferRecord {
+                            transfer_id: offer.transfer_id.clone(),
+                            direction: "send".into(),
+                            peer_name: peer_name.to_string(),
+                            items: offer.items.clone(),
+                            total_size: offer.total_size,
+                            saved_path: None,
+                            saved_paths: Vec::new(),
+                            preview: None,
+                            status: "declined".into(),
+                            timestamp: now_millis(),
+                        },
+                    )
+                    .await;
+                    finish_control(control).await;
+                    connection.close(0u32.into(), b"declined");
+                    return Ok(SendOutcome::Declined);
+                }
+                accepted = true;
+                emit_progress(
+                    state,
+                    TransferProgressEvent {
+                        transfer_id: offer.transfer_id.clone(),
+                        direction: "send".into(),
+                        file_name: label.to_string(),
+                        bytes_transferred: 0,
+                        total_bytes: offer.total_size,
+                        speed_bps: 0,
+                        connection_type: conn_type.clone(),
+                        status: "transferring".into(),
+                        error: None,
+                    },
+                );
+            }
+            ControlMessage::TransferProgress {
+                transfer_id,
+                bytes_transferred,
+                total_bytes,
+                speed_bps,
+            } => {
+                if transfer_id != offer.transfer_id {
+                    continue;
+                }
+                emit_progress(
+                    state,
+                    TransferProgressEvent {
+                        transfer_id: offer.transfer_id.clone(),
+                        direction: "send".into(),
+                        file_name: label.to_string(),
+                        bytes_transferred,
+                        total_bytes,
+                        speed_bps,
+                        connection_type: conn_type.clone(),
+                        status: "transferring".into(),
+                        error: None,
+                    },
+                );
+            }
+            ControlMessage::TransferComplete { transfer_id } => {
+                if transfer_id != offer.transfer_id {
+                    continue;
+                }
+                emit_progress(
+                    state,
+                    TransferProgressEvent {
+                        transfer_id: offer.transfer_id.clone(),
+                        direction: "send".into(),
+                        file_name: label.to_string(),
+                        bytes_transferred: offer.total_size,
+                        total_bytes: offer.total_size,
+                        speed_bps: 0,
+                        connection_type: conn_type.clone(),
+                        status: "completed".into(),
+                        error: None,
+                    },
+                );
+                record_transfer(
+                    state,
+                    TransferRecord {
+                        transfer_id: offer.transfer_id.clone(),
+                        direction: "send".into(),
+                        peer_name: peer_name.to_string(),
+                        items: offer.items.clone(),
+                        total_size: offer.total_size,
+                        saved_path: None,
+                        saved_paths: Vec::new(),
+                        preview: None,
+                        status: "completed".into(),
+                        timestamp: now_millis(),
+                    },
+                )
+                .await;
+                finish_control(control).await;
+                connection.close(0u32.into(), b"complete");
+                return Ok(SendOutcome::Completed);
+            }
+            ControlMessage::TransferFailed { transfer_id, error } => {
+                if transfer_id != offer.transfer_id {
+                    continue;
+                }
+                emit_failed(state, &offer.transfer_id, "send", &error);
+                record_transfer(
+                    state,
+                    TransferRecord {
+                        transfer_id: offer.transfer_id.clone(),
+                        direction: "send".into(),
+                        peer_name: peer_name.to_string(),
+                        items: offer.items.clone(),
+                        total_size: offer.total_size,
+                        saved_path: None,
+                        saved_paths: Vec::new(),
+                        preview: None,
+                        status: "failed".into(),
+                        timestamp: now_millis(),
+                    },
+                )
+                .await;
+                finish_control(control).await;
+                connection.close(0u32.into(), b"receiver-failed");
+                return Ok(SendOutcome::Failed);
+            }
+            other => bail!(
+                "unexpected control message during transfer: {}",
+                message_name(&other)
+            ),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text snippets
+// ---------------------------------------------------------------------------
+
+/// Send a short text/clipboard payload over the encrypted control channel and
+/// persist it in transfer history. Returns the snippet id.
+pub async fn send_text_snippet(
+    state: Arc<AppState>,
+    remote: EndpointId,
+    text: String,
+    is_secret: bool,
+) -> Result<String> {
+    if text.trim().is_empty() {
+        bail!("nothing to send: the text is empty");
+    }
+    if text.len() > MAX_SNIPPET_BYTES {
+        bail!(
+            "text is larger than the {} KB limit",
+            MAX_SNIPPET_BYTES / 1024
+        );
+    }
+    if remote == state.endpoint_id() {
+        bail!("cannot send a snippet to this same device");
+    }
+
+    let identity = state.identity().await;
+    let peer_name = peer_display_name(&state, remote).await;
+    let snippet_id = new_transfer_id();
+
+    let connection = timeout(CONNECT_TIMEOUT, state.endpoint.connect(remote, CONTROL_ALPN))
+        .await
+        .context("snippet connection timed out")?
+        .context("connecting to peer")?;
+    let (mut send, mut recv) = connection
+        .open_bi()
+        .await
+        .context("opening snippet stream")?;
+
+    write_message(
+        &mut send,
+        &ControlMessage::TextSnippet {
+            snippet_id: snippet_id.clone(),
+            sender_id: identity.endpoint_id,
+            sender_name: identity.device_name,
+            text: text.clone(),
+            is_secret,
+        },
+    )
+    .await?;
+    let _ = send.finish();
+
+    // Delivery only counts as complete once the receiver acknowledges it. A
+    // rejection, a closed stream or a timeout is recorded as a failure instead
+    // of claiming the text arrived.
+    let failure: Option<String> =
+        match timeout(SNIPPET_ACK_TIMEOUT, read_message::<ControlMessage>(&mut recv)).await {
+            Ok(Ok(ControlMessage::TransferComplete { transfer_id }))
+                if transfer_id == snippet_id =>
+            {
+                None
+            }
+            Ok(Ok(ControlMessage::TransferFailed { error, .. })) => Some(error),
+            Ok(Ok(_)) => Some("peer sent an unexpected acknowledgement".to_string()),
+            Ok(Err(err)) => Some(format!(
+                "the peer closed the stream before acknowledging: {err:#}"
+            )),
+            Err(_) => Some("the peer did not acknowledge the text in time".to_string()),
+        };
+
+    if failure.is_none() {
+        connection.close(0u32.into(), b"snippet");
+    }
+
+    let size = text.len() as u64;
+    record_transfer(
+        &state,
+        TransferRecord {
+            transfer_id: snippet_id.clone(),
+            direction: "send".into(),
+            peer_name,
+            items: vec![TransferItem {
+                relative_path: SNIPPET_LABEL.into(),
+                size,
+            }],
+            total_size: size,
+            saved_path: None,
+            saved_paths: Vec::new(),
+            preview: snippet_preview(&text, is_secret),
+            status: if failure.is_some() {
+                "failed".into()
+            } else {
+                "completed".into()
+            },
+            timestamp: now_millis(),
+        },
+    )
+    .await;
+
+    if let Some(error) = failure {
+        bail!("{error}");
+    }
+
+    Ok(snippet_id)
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard & phone-notification sync
+// ---------------------------------------------------------------------------
+
+/// Lowercase hex SHA-256 of `text`, identical to the digest the Android shell
+/// computes so both sides agree on what "the same clip" means.
+fn sha256_hex(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(text.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Record `hash` as the newest clipboard digest and report whether it differs
+/// from the previous one. A repeated hash means this device already wrote or
+/// received that exact text, so rebroadcasting it would start an echo loop.
+fn note_clipboard_hash(last: &mut Option<String>, hash: &str) -> bool {
+    if last.as_deref() == Some(hash) {
+        return false;
+    }
+    *last = Some(hash.to_string());
+    true
+}
+
+/// Clipboard and notification pushes are paired-only. They bypass the offer
+/// sheet and act on the user's clipboard/feed directly, so a stranger must
+/// never reach them.
+fn ensure_paired_for_sync(is_paired: bool, sender: &str) -> Result<()> {
+    if !is_paired {
+        bail!("cross-device sync is only accepted from paired devices ({sender})");
+    }
+    Ok(())
+}
+
+/// Write `text` to the local OS clipboard.
+///
+/// Desktop owns the clipboard in Rust. Android does not: the WebView's Kotlin
+/// shell is the only component allowed to touch `ClipboardManager`, so the
+/// event below asks the frontend bridge to perform the write.
+async fn write_local_clipboard(state: &AppState, text: &str) -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = state.app.emit("remote-clipboard-sync", text.to_string());
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+
+        state
+            .app
+            .clipboard()
+            .write_text(text.to_string())
+            .context("writing the system clipboard")
+    }
+}
+
+/// Read plain text from the desktop clipboard, or `None` when it is empty,
+/// holds a non-text payload, or the platform refuses access.
+#[cfg(not(target_os = "android"))]
+fn read_system_clipboard_text(state: &AppState) -> Option<String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    state.app.clipboard().read_text().ok()
+}
+
+/// Poll the desktop clipboard and fan every new value out to paired peers.
+///
+/// `arboard` exposes no cross-platform change notification, so a 900 ms poll is
+/// the portable option. The task is intentionally forgiving: a transient
+/// clipboard read error just skips that tick.
+#[cfg(not(target_os = "android"))]
+fn spawn_clipboard_watcher(state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        // Adopt whatever is already on the clipboard instead of broadcasting it
+        // on launch: only changes made while the app runs are synced.
+        if let Some(text) = read_system_clipboard_text(&state)
+            && !text.trim().is_empty()
+            && text.len() <= MAX_SNIPPET_BYTES
+        {
+            state.set_last_clipboard_hash(Some(sha256_hex(&text)));
+        }
+
+        let mut ticker = tokio::time::interval(CLIPBOARD_POLL_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            ticker.tick().await;
+
+            let settings = state.storage.settings().await;
+            if !settings.clipboard_sync {
+                continue;
+            }
+
+            let Some(text) = read_system_clipboard_text(&state) else {
+                continue;
+            };
+            if text.trim().is_empty() || text.len() > MAX_SNIPPET_BYTES {
+                continue;
+            }
+
+            let hash = sha256_hex(&text);
+            if !state.note_clipboard_hash(&hash) {
+                continue;
+            }
+
+            let message = ControlMessage::ClipboardSync {
+                clip_id: new_transfer_id(),
+                text,
+                sha256: hash,
+                origin_id: state.endpoint_id().to_string(),
+                timestamp: now_millis(),
+            };
+            broadcast_to_paired(&state, message).await;
+        }
+    });
+}
+
+/// Open one encrypted control stream and push `message` to `remote`.
+async fn send_control_message(
+    state: &AppState,
+    remote: EndpointId,
+    message: &ControlMessage,
+) -> Result<()> {
+    let connection = timeout(CONNECT_TIMEOUT, state.endpoint.connect(remote, CONTROL_ALPN))
+        .await
+        .context("sync connection timed out")?
+        .context("connecting to peer")?;
+    let (mut send, mut recv) = connection
+        .open_bi()
+        .await
+        .context("opening sync stream")?;
+
+    write_message(&mut send, message).await?;
+    let _ = send.finish();
+    // The payload already arrived; the acknowledgement only lets the peer
+    // close cleanly, so a slow reader must not hold this task open.
+    let _ = timeout(SNIPPET_ACK_TIMEOUT, read_message::<ControlMessage>(&mut recv)).await;
+    connection.close(0u32.into(), b"sync");
+    Ok(())
+}
+
+/// Fan `message` out to every paired peer over iroh. Each peer gets its own
+/// task so one unreachable device cannot delay the rest; failures are logged
+/// and otherwise ignored because sync is best-effort.
+async fn broadcast_to_paired(state: &Arc<AppState>, message: ControlMessage) -> usize {
+    let peers = state.storage.paired_peers().await;
+    let mut sent = 0;
+
+    for peer in peers.into_iter().filter(|peer| peer.is_paired) {
+        let Ok(remote) = peer.endpoint_id.parse::<EndpointId>() else {
+            continue;
+        };
+        if remote == state.endpoint_id() {
+            continue;
+        }
+
+        sent += 1;
+        let state = state.clone();
+        let message = message.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = send_control_message(&state, remote, &message).await {
+                eprintln!(
+                    "opendrop: sync push to {} failed: {err:#}",
+                    remote.to_string()
+                );
+            }
+        });
+    }
+
+    sent
+}
+
+/// Push a clipboard value captured on Android to every paired desktop.
+///
+/// The hash is recorded before the fan-out so the local focus/tile path cannot
+/// immediately re-announce the same text.
+pub async fn push_clipboard_text(state: &Arc<AppState>, text: String) -> Result<usize> {
+    if text.trim().is_empty() {
+        bail!("nothing to sync: the clipboard is empty");
+    }
+    if text.len() > MAX_SNIPPET_BYTES {
+        bail!(
+            "clipboard text is larger than the {} KB limit",
+            MAX_SNIPPET_BYTES / 1024
+        );
+    }
+
+    let settings = state.storage.settings().await;
+    if !settings.clipboard_sync {
+        return Ok(0);
+    }
+
+    let hash = sha256_hex(&text);
+    state.set_last_clipboard_hash(Some(hash.clone()));
+
+    let message = ControlMessage::ClipboardSync {
+        clip_id: new_transfer_id(),
+        text,
+        sha256: hash,
+        origin_id: state.endpoint_id().to_string(),
+        timestamp: now_millis(),
+    };
+    Ok(broadcast_to_paired(state, message).await)
+}
+
+/// Cap every notification field before it is serialized onto the wire.
+fn normalize_notification(mut notification: PhoneNotification) -> PhoneNotification {
+    fn truncate(value: String, max: usize) -> String {
+        value.chars().take(max).collect()
+    }
+
+    notification.id = truncate(notification.id.trim().to_string(), NOTIFICATION_LABEL_CHARS);
+    notification.package_name = truncate(
+        notification.package_name.trim().to_string(),
+        NOTIFICATION_LABEL_CHARS,
+    );
+    notification.app_name = truncate(
+        notification.app_name.trim().to_string(),
+        NOTIFICATION_LABEL_CHARS,
+    );
+    notification.title = truncate(notification.title.trim().to_string(), NOTIFICATION_TEXT_CHARS);
+    notification.text = truncate(notification.text.trim().to_string(), NOTIFICATION_TEXT_CHARS);
+
+    if notification.id.is_empty() {
+        notification.id = format!(
+            "{}:{}",
+            notification.package_name, notification.timestamp
+        );
+    }
+    notification
+}
+
+/// Push one Android notification to every paired desktop.
+pub async fn push_phone_notification(
+    state: &Arc<AppState>,
+    notification: PhoneNotification,
+) -> Result<usize> {
+    let settings = state.storage.settings().await;
+    if !settings.notification_sync {
+        return Ok(0);
+    }
+    if settings
+        .muted_notification_apps
+        .iter()
+        .any(|package| package == &notification.package_name)
+    {
+        return Ok(0);
+    }
+
+    let notification = normalize_notification(notification);
+    if notification.title.is_empty() && notification.text.is_empty() {
+        return Ok(0);
+    }
+
+    Ok(broadcast_to_paired(state, ControlMessage::PhoneNotification { notification }).await)
+}
+
+async fn prepare_transfer(state: &AppState, paths: &[String]) -> Result<PreparedTransfer> {
+    let files = collect_files(paths)?;
+    if files.is_empty() {
+        bail!("selection contained no files");
+    }
+
+    // Import a bounded window of files at once. Hashing is CPU bound and every
+    // file is independent, so the serial loop this replaces left both the cores
+    // and the disk idle most of the time — which is what "Preparing files…" was
+    // actually waiting on.
+    let store = &state.store;
+    let imported = stream::iter(files.into_iter().enumerate().map(|(index, file)| async move {
+        let outcome = store
+            .blobs()
+            .add_path_with_opts(AddPathOptions {
+                path: file.absolute.clone(),
+                format: BlobFormat::Raw,
+                // Reference files in place instead of duplicating multi-GB
+                // content inside the cache. The store may fall back to copying.
+                mode: ImportMode::TryReference,
+            })
+            .temp_tag()
+            .await
+            .with_context(|| format!("importing {}", file.absolute.display()));
+        (index, outcome.map(|tag| (file, tag)))
+    }))
+    .buffer_unordered(IMPORT_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+
+    // Restore the selection order, so the manifest the receiver verifies is the
+    // one the user was shown.
+    let mut entries = Vec::with_capacity(imported.len());
+    for (index, outcome) in imported {
+        entries.push((index, outcome?));
+    }
+    entries.sort_by_key(|(index, _)| *index);
+
+    let mut collection = Collection::default();
+    let mut items = Vec::with_capacity(entries.len());
+    let mut tags = Vec::with_capacity(entries.len() + 1);
+    let mut total_size = 0u64;
+
+    for (_, (file, tag)) in entries {
+        collection.push(file.relative.clone(), tag.hash());
+        items.push(TransferItem {
+            relative_path: file.relative,
+            size: file.size,
+        });
+        total_size = total_size.saturating_add(file.size);
+        tags.push(tag);
+    }
+
+    let collection_tag = collection
+        .store(&state.store)
+        .await
+        .context("storing collection metadata")?;
+    let collection_hash = collection_tag.hash();
+    tags.push(collection_tag);
+
+    Ok(PreparedTransfer {
+        items,
+        collection_hash,
+        total_size,
+        _tags: tags,
+    })
+}
+
+struct SelectedFile {
+    absolute: PathBuf,
+    relative: String,
+    size: u64,
+}
+
+fn collect_files(paths: &[String]) -> Result<Vec<SelectedFile>> {
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw in paths {
+        let root = PathBuf::from(raw);
+        let metadata = std::fs::metadata(&root)
+            .with_context(|| format!("reading selection {}", root.display()))?;
+
+        if metadata.is_file() {
+            let name = root
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| anyhow!("cannot derive a file name from {}", root.display()))?;
+            let relative = dedupe_name(name, &mut seen);
+            files.push(SelectedFile {
+                absolute: root,
+                relative,
+                size: metadata.len(),
+            });
+            continue;
+        }
+
+        if !metadata.is_dir() {
+            bail!("{} is neither a file nor a directory", root.display());
+        }
+
+        let root_name = root
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "folder".to_string());
+
+        // A symlinked folder root would otherwise yield no files at all:
+        // WalkDir does not descend through a link (and must not, for
+        // descendants), so resolve just this one entry.
+        let walk_root = if std::fs::symlink_metadata(&root)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            std::fs::canonicalize(&root)
+                .with_context(|| format!("resolving symlink {}", root.display()))?
+        } else {
+            root.clone()
+        };
+
+        for entry in WalkDir::new(&walk_root).follow_links(false) {
+            let entry = entry.with_context(|| format!("walking {}", walk_root.display()))?;
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            if files.len() >= MAX_SELECTED_FILES {
+                bail!(
+                    "that selection contains more than {MAX_SELECTED_FILES} files; send it in smaller batches"
+                );
+            }
+            let relative = match entry.path().strip_prefix(&walk_root) {
+                Ok(relative) => relative,
+                Err(_) => continue,
+            };
+            let relative = format!(
+                "{}/{}",
+                root_name,
+                relative.to_string_lossy().replace('\\', "/")
+            );
+            let relative = dedupe_name(relative, &mut seen);
+            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            files.push(SelectedFile {
+                absolute: entry.path().to_path_buf(),
+                relative,
+                size,
+            });
+        }
+    }
+
+    Ok(files)
+}
+
+fn dedupe_name(name: String, seen: &mut HashSet<String>) -> String {
+    if seen.insert(name.clone()) {
+        return name;
+    }
+
+    let (base, extension) = match name.rsplit_once('.') {
+        Some((base, extension)) if !base.ends_with('/') => {
+            (base.to_string(), format!(".{extension}"))
+        }
+        _ => (name.clone(), String::new()),
+    };
+
+    for index in 2u32.. {
+        let candidate = format!("{base} ({index}){extension}");
+        if seen.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    unreachable!("u32 name suffixes are finite")
+}
+
+fn offer_label(offer: &TransferOffer) -> String {
+    items_label(&offer.items)
+}
+
+fn items_label(items: &[TransferItem]) -> String {
+    match items {
+        [only] => only.relative_path.clone(),
+        [] => "Transfer".to_string(),
+        many => format!("{} files", many.len()),
+    }
+}
+
+/// History preview for a snippet. Sensitive snippets are never written to disk
+/// in readable form, and long text is truncated so history stays small.
+fn snippet_preview(text: &str, is_secret: bool) -> Option<String> {
+    if is_secret {
+        return Some("[hidden]".to_string());
+    }
+
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut preview: String = collapsed.chars().take(SNIPPET_PREVIEW_CHARS).collect();
+    if collapsed.chars().count() > SNIPPET_PREVIEW_CHARS {
+        preview.push('…');
+    }
+    Some(preview)
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// App cache directory, the only place Android staging copies ever live.
+fn staged_cache_dir(state: &AppState) -> Option<PathBuf> {
+    use tauri::Manager;
+
+    state.app.path().app_cache_dir().ok()
+}
+
+/// The cache copy behind a staged item (`staged_*` from the picker or anything
+/// inside `shared_in/`), or `None` for a file the user picked from normal
+/// storage, which OpenDrop must never delete.
+fn staged_cache_path(cache_dir: &Path, raw: &str) -> Option<PathBuf> {
+    // Canonicalise before comparing: a `staged_*` symlink inside the cache
+    // could otherwise point at a real user file outside it, and the result of
+    // this function is deleted.
+    let cache_dir = std::fs::canonicalize(cache_dir).ok()?;
+    let path = std::fs::canonicalize(raw).ok()?;
+    if !path.starts_with(&cache_dir) || !path.is_file() {
+        return None;
+    }
+
+    let shared_dir = cache_dir.join("shared_in");
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let is_staged =
+        file_name.starts_with("staged_") || path.parent() == Some(shared_dir.as_path());
+    is_staged.then_some(path)
+}
+
+/// Note that one more transfer is reading these staged copies. Paired with
+/// [`cleanup_staged_sources`], this keeps a fan-out send from deleting an
+/// Android cache file that a sibling transfer has not finished streaming.
+///
+/// Non-staged paths (regular user files) are never counted.
+pub fn retain_staged_paths(state: &AppState, paths: &[String]) {
+    let Some(cache_dir) = staged_cache_dir(state) else {
+        return;
+    };
+    let Ok(mut refs) = state.staged_refs.lock() else {
+        return;
+    };
+
+    for raw in paths {
+        if staged_cache_path(&cache_dir, raw).is_none() {
+            continue;
+        }
+        *refs.entry(raw.clone()).or_insert(0) += 1;
+    }
+}
+
+/// Release the staged copies one transfer used and delete each file only once
+/// its last reader is gone. A transfer that never retained a path (or a caller
+/// outside the transfer pipeline) still deletes it immediately, which preserves
+/// the old behaviour for user-driven cleanup.
+fn cleanup_staged_sources(state: &AppState, paths: &[String]) {
+    let Some(cache_dir) = staged_cache_dir(state) else {
+        return;
+    };
+
+    let mut doomed = Vec::new();
+    match state.staged_refs.lock() {
+        Ok(mut refs) => {
+            for raw in paths {
+                let Some(path) = staged_cache_path(&cache_dir, raw) else {
+                    continue;
+                };
+
+                let remaining = refs
+                    .get_mut(raw)
+                    .map(|count| {
+                        *count = count.saturating_sub(1);
+                        *count
+                    })
+                    .unwrap_or(0);
+                if remaining > 0 {
+                    continue;
+                }
+
+                refs.remove(raw);
+                doomed.push(path);
+            }
+        }
+        Err(_) => {
+            // A poisoned registry must not leak cache copies forever.
+            doomed = paths
+                .iter()
+                .filter_map(|raw| staged_cache_path(&cache_dir, raw))
+                .collect();
+        }
+    }
+
+    for path in doomed {
+        if let Err(err) = std::fs::remove_file(&path) {
+            eprintln!(
+                "opendrop: could not remove staged file {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Delete the cache copies behind staged items the user removed or cleared.
+/// Only app-cache `staged_*` / `shared_in/` files are eligible, so a normal
+/// user file can never be removed by this command.
+pub fn cleanup_staged_paths(state: &AppState, paths: &[String]) {
+    cleanup_staged_sources(state, paths);
+}
+
+/// Persist a terminal transfer state for the frontend history list. History is
+/// a convenience, so a disk error must never fail the transfer itself.
+async fn record_transfer(state: &AppState, record: TransferRecord) {
+    if let Err(err) = state.storage.append_transfer_record(record).await {
+        eprintln!("opendrop: failed to persist transfer history: {err:#}");
+    }
+}
+
+/// Best display name for the endpoint we are sending to.
+async fn peer_display_name(state: &AppState, remote: EndpointId) -> String {
+    let endpoint_id = remote.to_string();
+    state
+        .peers()
+        .await
+        .into_iter()
+        .find(|peer| peer.endpoint_id == endpoint_id)
+        .map(|peer| peer.name)
+        .unwrap_or_else(|| short_peer_id(&endpoint_id))
+}
+
+fn short_peer_id(endpoint_id: &str) -> String {
+    let head: String = endpoint_id.chars().take(8).collect();
+    format!("Device {head}")
+}
+
+pub fn emit_progress(state: &AppState, event: TransferProgressEvent) {
+    // Every progress path funnels through here, so the system UI can never
+    // drift out of sync with what the frontend banner shows.
+    state.note_progress(&event);
+    let _ = state.app.emit("transfer-progress", event);
+}
+
+fn is_terminal_status(status: &str) -> bool {
+    matches!(status, "completed" | "declined" | "failed" | "cancelled")
+}
+
+/// Reflect active transfers in the macOS menu bar and Dock badge: the title
+/// shows the aggregate percentage and the badge shows how many transfers are in
+/// flight. Every other platform is a no-op.
+fn update_system_status(app: &AppHandle, active: usize, done: u64, total: u64) {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+
+        if let Some(tray) = app.tray_by_id(crate::TRAY_ID) {
+            let title = match (active, total) {
+                (0, _) => None,
+                // Preparing/offering: active but not measurable yet.
+                (_, 0) => Some("…".to_string()),
+                _ => Some(format!("{}%", (done.saturating_mul(100) / total).min(100))),
+            };
+            let _ = tray.set_title(title);
+        }
+
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_badge_count((active > 0).then_some(active as i64));
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, active, done, total);
+}
+
+pub fn emit_failed(state: &AppState, transfer_id: &str, direction: &str, error: &str) {
+    emit_progress(
+        state,
+        TransferProgressEvent {
+            transfer_id: transfer_id.to_string(),
+            direction: direction.to_string(),
+            file_name: "Transfer".into(),
+            bytes_transferred: 0,
+            total_bytes: 0,
+            speed_bps: 0,
+            connection_type: "unknown".into(),
+            status: "failed".into(),
+            error: Some(error.to_string()),
+        },
+    );
+}
+
+fn connection_type(connection: &Connection) -> String {
+    let paths = connection.paths();
+    if let Some(path) = paths.iter().find(|path| path.is_selected()) {
+        return if path.is_ip() { "direct" } else { "relay" }.to_string();
+    }
+    if paths.iter().any(|path| path.is_ip()) {
+        "direct".to_string()
+    } else if paths.iter().any(|path| path.is_relay()) {
+        "relay".to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+/// Text snippets are auto-rendered and persisted, so they are only accepted
+/// from an endpoint the local user has explicitly paired with.
+fn ensure_paired_for_snippet(is_paired: bool, sender: &str) -> Result<()> {
+    if !is_paired {
+        bail!("text snippets are only accepted from paired devices ({sender})");
+    }
+    Ok(())
+}
+
+/// The ticket must belong to the peer that sent the offer, otherwise the
+/// payload could be pulled from an unrelated endpoint.
+fn verify_ticket_sender(ticket_id: EndpointId, sender: EndpointId) -> Result<()> {
+    if ticket_id != sender {
+        bail!("offer ticket points at a different endpoint than the sender");
+    }
+    Ok(())
+}
+
+/// Check the downloaded collection against the manifest the user approved.
+///
+/// `actual` holds the sanitized relative path and size of every downloaded
+/// entry. The offer is rejected unless the file count, names and per-file sizes
+/// match and the sum does not exceed the offered total.
+fn verify_offer_manifest(
+    expected: &[TransferItem],
+    actual: &[(String, u64)],
+    offered_total: u64,
+) -> Result<()> {
+    if expected.len() != actual.len() {
+        bail!(
+            "offer listed {} file(s) but the payload contains {}",
+            expected.len(),
+            actual.len()
+        );
+    }
+
+    let mut remaining: BTreeMap<&str, u64> = BTreeMap::new();
+    for item in expected {
+        let entry = remaining.entry(item.relative_path.as_str()).or_default();
+        *entry = entry.saturating_add(item.size);
+    }
+
+    let mut total = 0u64;
+    for (path, size) in actual {
+        let Some(expected_size) = remaining.remove(path.as_str()) else {
+            bail!("payload contains a file that was not offered: {path}");
+        };
+        if expected_size != *size {
+            bail!("size mismatch for {path}: offered {expected_size} bytes, received {size}");
+        }
+        total = total.saturating_add(*size);
+    }
+
+    if let Some(name) = remaining.keys().next() {
+        bail!("payload is missing an offered file: {name}");
+    }
+    if total > offered_total {
+        bail!("payload ({total} bytes) exceeds the offered total ({offered_total} bytes)");
+    }
+
+    Ok(())
+}
+
+/// Turn a peer-supplied collection name into a path that cannot escape the
+/// download directory.
+fn safe_relative_path(name: &str) -> Result<PathBuf> {
+    if name.contains('\0') {
+        bail!("collection contained a NUL byte in a file name");
+    }
+
+    let normalized = name.replace('\\', "/");
+    let mut relative = PathBuf::new();
+    for segment in normalized.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            bail!("collection contained a parent-directory escape");
+        }
+        #[cfg(windows)]
+        if segment.contains(':') {
+            bail!("collection contained an absolute Windows path");
+        }
+        relative.push(segment);
+    }
+
+    if relative.as_os_str().is_empty() {
+        bail!("collection contained an empty file name");
+    }
+    if !relative
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+    {
+        bail!("collection contained an unsafe path component");
+    }
+
+    Ok(relative)
+}
+
+fn unique_path(path: PathBuf) -> PathBuf {
+    if !path.exists() {
+        return path;
+    }
+
+    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let extension = path
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+
+    for index in 1u32.. {
+        let candidate = parent.join(format!("{stem} ({index}){extension}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!("u32 name suffixes are finite")
+}
+
+/// Create a new transfer id for IPC responses.
+pub fn new_transfer_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// Deterministic 4-digit short authentication string for a pairing.
+///
+/// Endpoint ids are case-insensitive; sorting them makes the code identical on
+/// both devices no matter who initiated the pairing, so each human can confirm
+/// the digits match before approving.
+pub fn compute_sas_code(id_a: &str, id_b: &str) -> String {
+    let mut ids = [id_a.trim().to_lowercase(), id_b.trim().to_lowercase()];
+    ids.sort();
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(ids[0].as_bytes());
+    hasher.update(b"\0");
+    hasher.update(ids[1].as_bytes());
+    let digest = hasher.finalize();
+    let bytes = digest.as_bytes();
+    let value = u16::from_be_bytes([bytes[0], bytes[1]]) as u32;
+    format!("{:04}", value % 10_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_relative_path_accepts_nested_files() {
+        assert_eq!(
+            safe_relative_path("folder/sub/file.txt").unwrap(),
+            PathBuf::from("folder").join("sub").join("file.txt")
+        );
+    }
+
+    #[test]
+    fn safe_relative_path_normalizes_windows_separators() {
+        assert_eq!(
+            safe_relative_path("folder\\file.txt").unwrap(),
+            PathBuf::from("folder").join("file.txt")
+        );
+    }
+
+    #[test]
+    fn safe_relative_path_strips_leading_root() {
+        assert_eq!(
+            safe_relative_path("/etc/passwd").unwrap(),
+            PathBuf::from("etc").join("passwd")
+        );
+    }
+
+    #[test]
+    fn safe_relative_path_rejects_escapes() {
+        for bad in [
+            "..",
+            "../secret",
+            "folder/../../secret",
+            "folder/..",
+            "folder/../..",
+        ] {
+            assert!(
+                safe_relative_path(bad).is_err(),
+                "expected rejection: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn safe_relative_path_rejects_empty_and_nul() {
+        assert!(safe_relative_path("").is_err());
+        assert!(safe_relative_path(".").is_err());
+        assert!(safe_relative_path("./").is_err());
+        assert!(safe_relative_path("folder/\0file").is_err());
+    }
+
+    #[test]
+    fn dedupe_name_adds_numeric_suffixes() {
+        let mut seen = HashSet::new();
+        assert_eq!(dedupe_name("report.pdf".into(), &mut seen), "report.pdf");
+        assert_eq!(
+            dedupe_name("report.pdf".into(), &mut seen),
+            "report (2).pdf"
+        );
+        assert_eq!(
+            dedupe_name("report.pdf".into(), &mut seen),
+            "report (3).pdf"
+        );
+    }
+
+    #[test]
+    fn dedupe_name_keeps_distinct_directories() {
+        let mut seen = HashSet::new();
+        assert_eq!(
+            dedupe_name("folder/a.txt".into(), &mut seen),
+            "folder/a.txt"
+        );
+        assert_eq!(dedupe_name("other/a.txt".into(), &mut seen), "other/a.txt");
+    }
+
+    #[test]
+    fn sas_code_is_symmetric_and_four_digits() {
+        let a = "AbCd1234Ef567890";
+        let b = "deadbeef99aabbcc";
+
+        assert_eq!(compute_sas_code(a, b), compute_sas_code(b, a));
+        assert_eq!(compute_sas_code(a, b), compute_sas_code(" abcd1234ef567890 ", b));
+
+        let code = compute_sas_code(a, b);
+        assert_eq!(code.len(), 4);
+        assert!(code.chars().all(|c| c.is_ascii_digit()));
+        assert_ne!(code, compute_sas_code(a, "another-endpoint"));
+    }
+
+    #[test]
+    fn dedupe_name_handles_extensionless_files() {
+        let mut seen = HashSet::new();
+        assert_eq!(dedupe_name("README".into(), &mut seen), "README");
+        assert_eq!(dedupe_name("README".into(), &mut seen), "README (2)");
+    }
+
+    fn item(path: &str, size: u64) -> TransferItem {
+        TransferItem {
+            relative_path: path.to_string(),
+            size,
+        }
+    }
+
+    #[test]
+    fn offer_manifest_accepts_the_offered_payload() {
+        let expected = vec![item("photo.jpg", 10), item("folder/a.txt", 5)];
+        let actual = vec![
+            ("folder/a.txt".to_string(), 5),
+            ("photo.jpg".to_string(), 10),
+        ];
+
+        assert!(verify_offer_manifest(&expected, &actual, 15).is_ok());
+    }
+
+    #[test]
+    fn offer_manifest_rejects_altered_payloads() {
+        let expected = vec![item("photo.jpg", 10)];
+
+        // Different size.
+        assert!(
+            verify_offer_manifest(&expected, &[("photo.jpg".to_string(), 11)], 10).is_err()
+        );
+        // Extra file that was never offered.
+        assert!(
+            verify_offer_manifest(
+                &expected,
+                &[
+                    ("photo.jpg".to_string(), 10),
+                    ("extra.sh".to_string(), 1)
+                ],
+                10
+            )
+            .is_err()
+        );
+        // Missing file.
+        assert!(verify_offer_manifest(&expected, &[], 10).is_err());
+        // Renamed file.
+        assert!(
+            verify_offer_manifest(&expected, &[("other.jpg".to_string(), 10)], 10).is_err()
+        );
+        // Total larger than what was offered (identical entries summed).
+        assert!(
+            verify_offer_manifest(
+                &[item("a", 6), item("b", 6)],
+                &[("a".to_string(), 6), ("b".to_string(), 6)],
+                11
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ticket_must_belong_to_the_offering_sender() {
+        let sender = iroh::SecretKey::generate().public();
+        let other = iroh::SecretKey::generate().public();
+
+        assert!(verify_ticket_sender(sender, sender).is_ok());
+        assert!(verify_ticket_sender(other, sender).is_err());
+    }
+
+    #[test]
+    fn unpaired_senders_cannot_push_text_snippets() {
+        assert!(ensure_paired_for_snippet(true, "peer").is_ok());
+        assert!(ensure_paired_for_snippet(false, "peer").is_err());
+    }
+
+    #[test]
+    fn clipboard_and_notification_sync_reject_unpaired_senders() {
+        // Both inbound arms (ClipboardSync and PhoneNotification) call this
+        // guard with the authenticated sender id before touching the clipboard
+        // or the notification feed.
+        assert!(ensure_paired_for_sync(true, "paired-peer").is_ok());
+        assert!(ensure_paired_for_sync(false, "stranger").is_err());
+    }
+
+    #[test]
+    fn duplicate_clipboard_hashes_are_suppressed() {
+        let mut last = None;
+
+        assert!(note_clipboard_hash(&mut last, "hash-a"));
+        assert!(
+            !note_clipboard_hash(&mut last, "hash-a"),
+            "the same clip must not be echoed back"
+        );
+
+        assert!(note_clipboard_hash(&mut last, "hash-b"));
+        assert!(!note_clipboard_hash(&mut last, "hash-b"));
+
+        // Returning to an older value is a real change, not a duplicate.
+        assert!(note_clipboard_hash(&mut last, "hash-a"));
+    }
+
+    #[test]
+    fn sha256_matches_the_standard_vector() {
+        assert_eq!(
+            sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn notification_fields_are_capped_and_ids_are_filled() {
+        let notification = normalize_notification(PhoneNotification {
+            id: "   ".into(),
+            package_name: " com.example.chat ".into(),
+            app_name: "Chat".into(),
+            title: "x".repeat(NOTIFICATION_TEXT_CHARS + 10),
+            text: String::new(),
+            timestamp: 42,
+            dismissed: false,
+        });
+
+        assert_eq!(notification.package_name, "com.example.chat");
+        assert_eq!(notification.id, "com.example.chat:42");
+        assert_eq!(notification.title.chars().count(), NOTIFICATION_TEXT_CHARS);
+    }
+}

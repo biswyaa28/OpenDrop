@@ -1,0 +1,140 @@
+mod commands;
+mod discovery;
+mod engine;
+mod models;
+mod p2p;
+mod storage;
+pub mod transport;
+
+use engine::Engine;
+use std::sync::Arc;
+use tauri::Manager;
+
+/// Tray id, shared with the progress publisher that writes the menu-bar title.
+pub(crate) const TRAY_ID: &str = "opendrop";
+
+/// Bring the main window back to the foreground. Closing it hides the window
+/// instead of destroying it, so the P2P listener keeps running in the tray.
+pub(crate) fn reveal_window(app: &tauri::AppHandle) {
+    #[cfg(desktop)]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+}
+
+/// macOS menu-bar item. Desktop only: the tray-icon feature is compiled on all
+/// platforms, but a tray has no meaning on mobile.
+#[cfg(desktop)]
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let show = MenuItem::with_id(app, "show", "Show OpenDrop", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("OpenDrop")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => reveal_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                reveal_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+        // A template image lets macOS tint the icon for light/dark menu bars.
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.icon_as_template(true);
+        }
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .setup(|app| {
+            // Never boot the network engine here: `setup` runs on the main
+            // thread, and an error would abort startup with no window and no
+            // way to retry. `Engine::state` boots on first use instead, so the
+            // window paints immediately and a failure is recoverable from the
+            // boot screen.
+            app.manage(Arc::new(Engine::new(app.handle().clone())));
+            #[cfg(desktop)]
+            setup_tray(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Closing the window must not stop the P2P listener.
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            #[cfg(not(desktop))]
+            let _ = (window, event);
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_identity,
+            commands::get_settings,
+            commands::update_settings,
+            commands::get_peers,
+            commands::pair_with_peer,
+            commands::get_local_addrs,
+            commands::respond_to_pair_request,
+            commands::remove_paired_peer,
+            commands::send_paths,
+            commands::send_text_snippet,
+            commands::push_clipboard_text,
+            commands::push_phone_notification,
+            commands::get_phone_notifications,
+            commands::clear_phone_notifications,
+            commands::cancel_transfer,
+            commands::respond_to_offer,
+            commands::decline_offer,
+            commands::get_transfer_history,
+            commands::clear_transfer_history,
+            commands::cleanup_staged_paths,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building OpenDrop")
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::Exit => {
+                if let Some(engine) = app_handle.try_state::<Arc<Engine>>()
+                    && let Some(state) = engine.cached()
+                {
+                    tauri::async_runtime::block_on(p2p::shutdown(&state));
+                }
+            }
+            // macOS sends this when the Dock icon is clicked while no window is
+            // visible, which is the normal state after closing to the tray.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => reveal_window(app_handle),
+            _ => {}
+        });
+}

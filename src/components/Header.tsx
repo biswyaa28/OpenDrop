@@ -1,0 +1,74 @@
+import { RefreshCw, Zap } from "lucide-react";
+import type { AppSettings, Identity } from "../types";
+import { formatRate, osLabel } from "../utils/format";
+
+interface HeaderProps {
+  identity: Identity | null;
+  settings: AppSettings | null;
+  telemetry: string;
+  speedBps: number;
+  refreshing: boolean;
+  onRefresh: () => void;
+}
+
+export default function Header({
+  identity,
+  settings,
+  telemetry,
+  speedBps,
+  refreshing,
+  onRefresh,
+}: HeaderProps) {
+  return (
+    // The macOS overlay title bar floats above this bar, so the bar itself is
+    // the window's drag handle.
+    <header className="app-header" data-tauri-drag-region>
+      <div className="brand">
+        <span className="brand-mark" aria-hidden>
+          <span />
+          <span />
+        </span>
+        <div className="brand-copy">
+          <strong>OpenDrop</strong>
+          <span className="brand-tagline">direct, private, monochrome</span>
+        </div>
+      </div>
+
+      <div className="header-pills">
+        <span className="device-pill" title={identity?.endpoint_id ?? "Connecting"}>
+          <span className="device-pill-dot" aria-hidden />
+          <span className="device-pill-name">
+            {identity?.device_name ?? "Connecting…"}
+          </span>
+          {identity && (
+            <span className="device-pill-os">{osLabel(identity.os)}</span>
+          )}
+        </span>
+
+        {settings?.show_telemetry && (
+          <span className="telemetry-pill" aria-live="polite">
+            <span className="telemetry-dot" aria-hidden />
+            {telemetry}
+          </span>
+        )}
+
+        {speedBps > 0 && (
+          <span className="speed-pill">
+            <Zap size={12} />
+            {formatRate(speedBps)}
+          </span>
+        )}
+
+        <button
+          type="button"
+          className="m3-icon-button header-refresh"
+          onClick={onRefresh}
+          aria-label="Refresh devices"
+          title="Refresh devices"
+        >
+          <RefreshCw size={16} className={refreshing ? "spin" : undefined} />
+        </button>
+      </div>
+    </header>
+  );
+}

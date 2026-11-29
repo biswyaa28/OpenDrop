@@ -1,0 +1,11 @@
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Received transfers are exported under files/Downloads on Android, which
+       lives in the app-private files directory. A FileProvider URI is the only
+       way another app can read it. -->
+  <files-path name="opendrop_files" path="." />
+  <!-- Legacy (pre-MediaStore) exports land in the public Download/OpenDrop
+       folder. Only that folder is shareable; the previous template entry
+       exposed the whole of external storage. -->
+  <external-path name="opendrop_downloads" path="Download/OpenDrop/" />
+  <cache-path name="opendrop_cache" path="shared_in/" />
+</paths>

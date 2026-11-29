@@ -1,0 +1,158 @@
+/** Shared IPC and view-model types. Field names mirror the Rust structs. */
+
+export interface Identity {
+  endpoint_id: string;
+  device_name: string;
+  os: string;
+  ticket: string;
+}
+
+export interface AppSettings {
+  device_name: string;
+  theme: string;
+  shape_style: string;
+  surface_style: string;
+  mono_font: boolean;
+  auto_accept_trusted: boolean;
+  allow_relay_fallback: boolean;
+  show_telemetry: boolean;
+  sound_effects: boolean;
+  haptics: boolean;
+  download_dir: string | null;
+  /** Mirror the OS clipboard across paired devices. */
+  clipboard_sync: boolean;
+  /** Mirror Android notifications onto paired desktops. */
+  notification_sync: boolean;
+  /** Android package names whose notifications are never mirrored. */
+  muted_notification_apps: string[];
+}
+
+export interface PeerDevice {
+  endpoint_id: string;
+  name: string;
+  os: string;
+  is_paired: boolean;
+  is_nearby_lan: boolean;
+  last_seen: number;
+}
+
+export interface TransferItem {
+  relative_path: string;
+  size: number;
+}
+
+export interface TransferOffer {
+  transfer_id: string;
+  sender_id: string;
+  sender_name: string;
+  sender_os: string;
+  items: TransferItem[];
+  total_size: number;
+  ticket: string;
+}
+
+export type TransferStatus =
+  | "preparing"
+  | "offering"
+  | "transferring"
+  | "completed"
+  | "declined"
+  | "failed"
+  | "cancelled";
+
+export interface TransferProgressEvent {
+  transfer_id: string;
+  direction: "send" | "receive";
+  file_name: string;
+  bytes_transferred: number;
+  total_bytes: number;
+  speed_bps: number;
+  connection_type: "direct" | "relay" | "connecting" | "unknown";
+  status: TransferStatus;
+  error: string | null;
+}
+
+export interface TransferRecord {
+  transfer_id: string;
+  direction: "send" | "receive";
+  peer_name: string;
+  items: TransferItem[];
+  total_size: number;
+  saved_path: string | null;
+  /**
+   * Top-level paths a receive wrote (the file, or the folder(s) it created), so
+   * the Android mirror copies only this transfer. Missing on older records.
+   */
+  saved_paths?: string[];
+  /** Short preview for text snippets; masked when the snippet was sensitive. */
+  preview?: string | null;
+  status: "completed" | "declined" | "failed" | "cancelled";
+  timestamp: number;
+}
+
+/** An inbound pairing request awaiting explicit approval on this device. */
+export interface PairRequestEvent {
+  request_id: string;
+  endpoint_id: string;
+  name: string;
+  os: string;
+  /** 4-digit code derived from both endpoint ids; must match the other device. */
+  sas_code: string;
+}
+
+/** The initiating side's view while the remote device decides. */
+export interface PairPendingEvent {
+  endpoint_id: string;
+  sas_code: string;
+}
+
+/** Payload of the `incoming-text-snippet` event. */
+export interface TextSnippetEvent {
+  snippet_id: string;
+  sender_id: string;
+  sender_name: string;
+  text: string;
+  is_secret: boolean;
+  timestamp: number;
+}
+
+/** One notification mirrored from a paired Android phone. */
+export interface PhoneNotification {
+  /** Stable Android notification key; an update replaces the earlier post. */
+  id: string;
+  package_name: string;
+  app_name: string;
+  title: string;
+  text: string;
+  /** Unix epoch milliseconds. */
+  timestamp: number;
+  dismissed: boolean;
+}
+
+/** Payload of the `clipboard-synced` event. */
+export interface ClipboardSyncedEvent {
+  text: string;
+  origin_id: string;
+  timestamp: number;
+}
+
+export type StagedKind = "file" | "folder";
+
+export interface StagedItem {
+  path: string;
+  name: string;
+  kind: StagedKind;
+  /** Known size in bytes; `null` while measuring or when unavailable. */
+  size: number | null;
+  /** False when a folder scan hit its safety cap. */
+  complete: boolean;
+}
+
+export type TabId = "send" | "receive" | "devices" | "studio";
+
+export interface ToastMessage {
+  id: number;
+  title: string;
+  detail?: string;
+  tone: "neutral" | "success" | "danger";
+}
