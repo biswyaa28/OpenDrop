@@ -1008,7 +1008,7 @@ details[open] .gate-x{transform:rotate(45deg)}
           <span class="os-ic">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.2 12.9c0-2 1.6-3 1.7-3.1-.9-1.4-2.4-1.6-2.9-1.7-1.2-.1-2.4.7-3 .7-.6 0-1.6-.7-2.6-.7-1.3 0-2.6.8-3.3 2-1.4 2.4-.4 6 1 8 .7 1 1.5 2.1 2.6 2 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.1 0 1.9-1 2.6-2 .8-1.2 1.1-2.3 1.1-2.4 0 0-2.4-.9-2.4-3.2M12.4 6.3c.5-.7.9-1.6.8-2.6-.8 0-1.7.5-2.3 1.2-.5.6-1 1.6-.8 2.5.9.1 1.8-.4 2.3-1.1z"/></svg>
           </span>
-          <div><h3>OpenDrop for macOS</h3><p class="os-sub">APPLE SILICON&nbsp;· MACOS 12+&nbsp;· V0.2.0&nbsp;· 18.4 MB</p></div>
+          <div><h3>OpenDrop for macOS</h3><p class="os-sub">APPLE SILICON&nbsp;· MACOS 12+&nbsp;· V0.2.0&nbsp;· 6.0 MB</p></div>
         </div>
         <a class="btn btn--primary btn--dl" href="https://github.com/biswyaa28/OpenDrop/releases/download/v0.2.0/OpenDrop-v0.2.0-macos-arm64.dmg">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M5 20h14"/></svg>
@@ -1040,7 +1040,7 @@ details[open] .gate-x{transform:rotate(45deg)}
           <span class="os-ic">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6.5 11.5a5.5 5.5 0 0 1 11 0"/><path d="M8.6 6.9 7.6 5.2M15.4 6.9l1-1.7"/><rect x="6" y="12" width="12" height="7" rx="2.4"/><path d="M6 15.5H3.8M18 15.5h2.2"/><circle cx="9.6" cy="9.9" r=".55" fill="currentColor" stroke="none"/><circle cx="14.4" cy="9.9" r=".55" fill="currentColor" stroke="none"/></svg>
           </span>
-          <div><h3>OpenDrop for Android</h3><p class="os-sub">AARCH64&nbsp;· ANDROID 10+&nbsp;· V0.2.0&nbsp;· 12.1 MB</p></div>
+          <div><h3>OpenDrop for Android</h3><p class="os-sub">AARCH64&nbsp;· ANDROID 10+&nbsp;· V0.2.0&nbsp;· 17.8 MB</p></div>
         </div>
         <a class="btn btn--primary btn--dl" href="https://github.com/biswyaa28/OpenDrop/releases/download/v0.2.0/OpenDrop-v0.2.0-android-arm64.apk">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M5 20h14"/></svg>
@@ -2122,7 +2122,7 @@ if(gateSkip) gateSkip.addEventListener('click', unlockStage);
     /* phones: no physics engine, no canvas, no per-frame work. Tap a file to send it. */
     canvas.style.display = 'none';
     var defs = [
-      {t:'OPENDROP.DMG', kind:'file', size:'18.4 MB', dur:1100},
+      {t:'OPENDROP.DMG', kind:'file', size:'6.0 MB', dur:1100},
       {t:'4.2 GB RAW',   kind:'file', size:'4.2 GB',  dur:1800},
       {t:'OTP 849201',   kind:'otp',  size:'6 DIGITS'},
       {t:'CLIPBOARD',    kind:'clip', size:'TEXT · 38 B'},
@@ -2186,12 +2186,12 @@ if(gateSkip) gateSkip.addEventListener('click', unlockStage);
 
   var W = 0, H = 0;
   var CAPS = [
-    {t:'OPENDROP.DMG', w:158, h:46, kind:'file', size:'18.4 MB', dur:1100},
+    {t:'OPENDROP.DMG', w:158, h:46, kind:'file', size:'6.0 MB', dur:1100},
     {t:'4.2 GB RAW',   w:132, h:44, kind:'file', size:'4.2 GB',  dur:1800},
     {t:'OTP 849201',   w:128, h:42, kind:'otp',  size:'6 DIGITS'},
     {t:'CLIPBOARD',    w:120, h:40, kind:'clip', size:'TEXT · 38 B'},
     {t:'PROJECT.ZIP',  w:136, h:42, kind:'file', size:'86 MB',   dur:900},
-    {t:'OPENDROP.APK', w:152, h:46, kind:'file', size:'12.1 MB', dur:1000}
+    {t:'OPENDROP.APK', w:152, h:46, kind:'file', size:'17.8 MB', dur:1000}
   ];
   var caps = [], walls = [], sensor = null, ripples = [];
   var delivered = 0, zeroG = true, started = false, running = false;
