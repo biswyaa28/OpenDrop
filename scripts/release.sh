@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export PATH="$HOME/.cargo/bin:$PATH"
 # Build, sign and publish an OpenDrop release with a static latest.json.
 #
 #   ./scripts/release.sh 0.3.0
