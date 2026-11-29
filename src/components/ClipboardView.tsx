@@ -6,7 +6,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
-  Clipboard,
+  ClipboardList,
   Copy,
   Save,
   Timer,
@@ -151,7 +151,7 @@ export default function ClipboardView({
         <div className="setting-list">
           <div className="setting-row">
             <span className="setting-icon" aria-hidden>
-              <Clipboard size={16} />
+              <ClipboardList size={16} />
             </span>
             <div className="setting-copy">
               <span className="setting-title">Cross-Device Clipboard Sync</span>
@@ -241,7 +241,7 @@ export default function ClipboardView({
           </div>
         ) : entries.length === 0 ? (
           <div className="history-empty">
-            <Clipboard size={20} />
+            <ClipboardList size={20} />
             <p>
               {settings.clipboard_sync
                 ? "Nothing synced yet. Copy text on a paired device and it shows up here."

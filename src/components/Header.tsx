@@ -9,6 +9,7 @@ interface HeaderProps {
   speedBps: number;
   refreshing: boolean;
   onRefresh: () => void;
+  nearbyCount?: number;
 }
 
 export default function Header({
@@ -18,6 +19,7 @@ export default function Header({
   speedBps,
   refreshing,
   onRefresh,
+  nearbyCount = 0,
 }: HeaderProps) {
   return (
     // The macOS overlay title bar floats above this bar, so the bar itself is
@@ -35,6 +37,11 @@ export default function Header({
       </div>
 
       <div className="header-pills">
+        <span className="mobile-readiness-pill" aria-label="Peer status">
+          <span className="mobile-readiness-dot" aria-hidden />
+          <span>{nearbyCount > 0 ? `${nearbyCount} nearby` : "Ready"}</span>
+        </span>
+
         <span className="device-pill" title={identity?.endpoint_id ?? "Connecting"}>
           <span className="device-pill-dot" aria-hidden />
           <span className="device-pill-name">

@@ -1,9 +1,9 @@
 import {
-  Clipboard,
-  Download,
+  ClipboardList,
+  MonitorSmartphone,
+  QrCode,
   Send,
   SlidersHorizontal,
-  Smartphone,
   type LucideIcon,
 } from "lucide-react";
 import { TABS } from "../themes";
@@ -11,9 +11,9 @@ import type { TabId } from "../types";
 
 const ICONS: Record<TabId, LucideIcon> = {
   send: Send,
-  receive: Download,
-  clipboard: Clipboard,
-  devices: Smartphone,
+  receive: QrCode,
+  clipboard: ClipboardList,
+  devices: MonitorSmartphone,
   studio: SlidersHorizontal,
 };
 

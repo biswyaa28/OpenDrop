@@ -268,12 +268,14 @@ html,
 body,
 #root {
   min-height: 100%;
+  overflow-x: hidden;
 }
 
 html {
   background: var(--canvas);
   scrollbar-color: var(--outline) transparent;
   scrollbar-width: thin;
+  overflow-x: hidden;
 }
 
 body {
@@ -351,6 +353,7 @@ code {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
   background: var(--canvas);
 }
 
@@ -498,7 +501,8 @@ code {
 }
 
 .telemetry-pill,
-.speed-pill {
+.speed-pill,
+.mobile-readiness-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -513,6 +517,22 @@ code {
   white-space: nowrap;
   background: var(--surface-1);
   color: var(--ink-secondary);
+}
+
+.mobile-readiness-pill {
+  display: none;
+  font-size: 0.55rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-primary);
+}
+
+.mobile-readiness-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-primary);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  animation: blink 2.2s ease-in-out infinite;
 }
 
 .speed-pill {
@@ -540,7 +560,7 @@ code {
   width: 100%;
 }
 
-/* Desktop rail — hidden by default, enabled at 768px. */
+/* Desktop rail — hidden on mobile (< 880px), enabled at 880px. */
 .m3-rail {
   display: none;
 }
@@ -622,44 +642,59 @@ code {
   transform: translateX(-50%);
   z-index: 60;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 3px;
-  width: min(440px, calc(100vw - 22px));
-  padding: 6px;
-  border: 1px solid var(--outline);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--surface-1) 90%, transparent);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  flex-wrap: nowrap;
+  gap: 2px;
+  width: min(420px, calc(100vw - 24px));
+  height: 62px;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--outline-strong);
+  border-radius: 9999px;
+  background: rgba(14, 14, 16, 0.96);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
-  box-shadow: 0 18px 44px -22px var(--shadow-strong),
-    0 1px 0 var(--accent-softer) inset;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
 }
 
 .bottom-nav-item {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 2px;
-  padding: 4px 2px 5px;
+  min-height: 44px;
+  min-width: 0;
+  padding: 2px 2px;
   border: 0;
-  border-radius: calc(var(--radius-pill) - 3px);
+  border-radius: 9999px;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 0.53rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   cursor: pointer;
   transition: color 0.18s ease, background-color 0.18s ease;
+  user-select: none;
+}
+
+.bottom-nav-item > span:last-child {
+  display: block;
+  width: 100%;
+  text-align: center;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.15;
 }
 
 .bottom-nav-indicator {
   position: relative;
   display: grid;
   place-items: center;
-  width: 50px;
-  height: 27px;
-  border-radius: var(--radius-pill);
+  width: 44px;
+  height: 26px;
+  border-radius: 9999px;
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
@@ -668,8 +703,8 @@ code {
 }
 
 .bottom-nav-item.is-active .bottom-nav-indicator {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--ink-primary);
+  color: var(--canvas);
 }
 
 .nav-badge {
@@ -3330,15 +3365,32 @@ code {
    Responsive
    ========================================================================== */
 
-/* Between 601 and 767 the floating pill nav is still present, so reserve
-   room for it below the scrollable content. */
-@media (max-width: 767px) {
+/* Mobile layout (< 880px): floating pill nav requires safe padding-bottom */
+@media (max-width: 879px) {
   .app-main {
-    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+    padding: 14px 12px calc(96px + env(safe-area-inset-bottom, 0px));
   }
-}
 
-@media (max-width: 600px) {
+  .view-stack {
+    gap: 12px;
+  }
+
+  .m3-card {
+    padding: 16px;
+    border-radius: 20px;
+  }
+
+  .m3-card .m3-card,
+  .m3-card .peer-card,
+  .m3-card .staged-chip,
+  .m3-card .clip-direction,
+  .m3-card .device-avatar,
+  .m3-card .staging-drop-icon,
+  .m3-card .staging-dropzone,
+  .m3-card .qr-frame {
+    border-radius: 14px;
+  }
+
   .brand-tagline {
     display: none;
   }
@@ -3348,8 +3400,12 @@ code {
     gap: 8px;
   }
 
+  .mobile-readiness-pill {
+    display: inline-flex;
+  }
+
   .device-pill {
-    max-width: 160px;
+    max-width: 140px;
     height: 28px;
   }
 
@@ -3357,38 +3413,39 @@ code {
     display: none;
   }
 
-  .telemetry-pill,
+  .telemetry-pill {
+    display: none;
+  }
+
   .speed-pill {
     height: 28px;
     padding: 0 8px;
     font-size: 0.48rem;
   }
 
-  .app-main {
-    padding: 14px 11px calc(100px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .m3-card {
-    padding: 14px;
-    border-radius: var(--radius-lg);
-  }
-
   .staging-dropzone {
     flex-wrap: wrap;
-    padding: 15px;
+    padding: 14px;
+    gap: 10px;
   }
 
   .staging-drop-icon {
-    width: 42px;
-    height: 42px;
+    width: 40px;
+    height: 40px;
   }
 
   .staging-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
     width: 100%;
+    margin-top: 4px;
   }
 
   .staging-actions .m3-button {
-    flex: 1;
+    min-height: 44px;
+    width: 100%;
+    justify-content: center;
   }
 
   .identity-card-head {
@@ -3397,14 +3454,39 @@ code {
   }
 
   .qr-frame {
-    margin: 15px 0 12px;
-    padding: 9px;
+    width: min(220px, 62vw);
+    height: auto;
+    aspect-ratio: 1;
+    margin: 15px auto 12px;
+    padding: 10px;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
   }
 
   .qr-code,
   .qr-skeleton {
-    width: 188px;
-    height: 188px;
+    width: 100% !important;
+    height: 100% !important;
+    aspect-ratio: 1;
+  }
+
+  .endpoint-code {
+    word-break: break-all;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+    padding: 6px 10px;
+  }
+
+  .copy-endpoint {
+    min-height: 46px;
+    width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .device-pill {
+    max-width: 130px;
   }
 
   .field-row {
@@ -3517,7 +3599,7 @@ code {
   }
 }
 
-@media (min-width: 768px) {
+@media (min-width: 880px) {
   .app-header {
     padding: 11px 24px;
   }

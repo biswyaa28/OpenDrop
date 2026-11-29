@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, Radio, Trash2, Wifi } from "lucide-react";
+import { MonitorSmartphone, Plus, Trash2, Wifi } from "lucide-react";
 import type { PeerDevice } from "../types";
 import { osLabel, relativeTime, shortEndpoint } from "../utils/format";
 import type { Feedback } from "../utils/feedback";
@@ -52,7 +52,7 @@ export default function DevicesView({
 
         {paired.length === 0 ? (
           <div className="devices-empty">
-            <Radio size={22} />
+            <MonitorSmartphone size={24} />
             <strong>No paired devices yet</strong>
             <p>
               Scan another device&apos;s Receive QR code, or paste its endpoint

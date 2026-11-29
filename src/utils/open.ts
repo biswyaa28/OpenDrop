@@ -3,7 +3,7 @@ import { platform } from "@tauri-apps/plugin-os";
 import { openLocalFile } from "./androidBridge";
 import { isDirectoryPath } from "./files";
 
-function currentPlatform(): string | null {
+export function currentPlatform(): string | null {
   try {
     return platform();
   } catch {
@@ -11,12 +11,12 @@ function currentPlatform(): string | null {
   }
 }
 
-function isMobile(): boolean {
+export function isMobile(): boolean {
   const current = currentPlatform();
   return current === "ios" || current === "android";
 }
 
-function isAndroid(): boolean {
+export function isAndroid(): boolean {
   return currentPlatform() === "android";
 }
 

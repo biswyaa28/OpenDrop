@@ -1219,6 +1219,7 @@ export default function App() {
         speedBps={activeTransfer?.speed_bps ?? 0}
         refreshing={refreshing}
         onRefresh={() => void refreshEverything()}
+        nearbyCount={nearbyCount}
       />
 
       <div className="app-body">

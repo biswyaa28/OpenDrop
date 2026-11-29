@@ -19,6 +19,7 @@ import type { PeerDevice, StagedItem } from "../types";
 import { normalizeSelection } from "../utils/files";
 import { formatBytes, osLabel, shortEndpoint } from "../utils/format";
 import type { Feedback } from "../utils/feedback";
+import { isAndroid } from "../utils/open";
 
 interface SendViewProps {
   peers: PeerDevice[];
@@ -69,6 +70,20 @@ export default function SendView({
   const [snippetPeerId, setSnippetPeerId] = useState<string | null>(null);
   const [sensitive, setSensitive] = useState(false);
   const [snippetBusy, setSnippetBusy] = useState(false);
+  const [isNarrowScreen, setIsNarrowScreen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mql = window.matchMedia("(max-width: 767px)");
+    const handler = (e: MediaQueryListEvent) => setIsNarrowScreen(e.matches);
+    setIsNarrowScreen(mql.matches);
+    mql.addEventListener("change", handler);
+    return () => mql.removeEventListener("change", handler);
+  }, []);
+
+  const isMobileTarget = isAndroid() || isNarrowScreen;
 
   // Snippets are only accepted from paired devices, so an unpaired LAN peer
   // must never become the implicit recipient.
@@ -274,12 +289,16 @@ export default function SendView({
           <div className="staging-drop-copy">
             <strong>
               {staged.length === 0
-                ? "Drop files or folders here"
+                ? isMobileTarget
+                  ? "Select items to send"
+                  : "Drop files or folders here"
                 : `${staged.length} item${staged.length === 1 ? "" : "s"} staged`}
             </strong>
             <span>
               {staged.length === 0
-                ? "Drag from your desktop, or choose a source below."
+                ? isMobileTarget
+                  ? "Select files or a folder from your device to send."
+                  : "Drag from your desktop, or choose a source below."
                 : `${formatBytes(totalSize)}${measuring ? " · measuring…" : ""}`}
             </span>
           </div>
