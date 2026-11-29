@@ -14,9 +14,13 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    io::Write,
     net::SocketAddr,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -49,7 +53,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tokio::{
     io::AsyncWriteExt,
-    sync::{Mutex as TokioMutex, RwLock, oneshot},
+    sync::{Mutex as TokioMutex, Notify, RwLock, oneshot},
     task::AbortHandle,
     time::timeout,
 };
@@ -59,9 +63,9 @@ use walkdir::WalkDir;
 use crate::{
     discovery,
     models::{
-        AppSettings, ClipboardSyncedEvent, Identity, PairPendingEvent, PairRequestEvent,
-        PeerDevice, PhoneNotification, TextSnippetEvent, TransferItem, TransferOffer,
-        TransferProgressEvent, TransferRecord, now_millis, os_name,
+        AppSettings, ClipboardDirection, ClipboardEntry, ClipboardSyncedEvent, Identity,
+        PairPendingEvent, PairRequestEvent, PeerDevice, PhoneNotification, TextSnippetEvent,
+        TransferItem, TransferOffer, TransferProgressEvent, TransferRecord, now_millis, os_name,
     },
     storage::Storage,
 };
@@ -73,6 +77,9 @@ const MAX_CONTROL_FRAME: usize = 8 * 1024 * 1024;
 /// Text/clipboard snippets are small by nature; keep the control frame budget
 /// available for legitimate traffic instead of letting one peer fill it.
 const MAX_SNIPPET_BYTES: usize = 64 * 1024;
+/// Newest synced clips kept for the Clipboard view. In memory only: clipboard
+/// text can hold secrets, so the log is never written to disk.
+const CLIPBOARD_LOG_LIMIT: usize = 40;
 /// How long a sender waits for the receiver's acknowledgement.
 const SNIPPET_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Snippets are labelled this way in transfer history.
@@ -159,6 +166,25 @@ pub struct AppState {
     /// Mirrored phone notifications, newest first, capped at
     /// [`PHONE_NOTIFICATION_LIMIT`].
     phone_notifications: Mutex<VecDeque<PhoneNotification>>,
+    /// Wakes the desktop clipboard watcher when settings change. The watcher
+    /// parks on this while clipboard sync is off, so an idle app does not read
+    /// the clipboard or clone the settings object every tick.
+    clipboard_wake: Notify,
+    /// Newest synced clips in both directions, newest first, capped at
+    /// [`CLIPBOARD_LOG_LIMIT`]. Backs the Clipboard view.
+    clipboard_log: Mutex<VecDeque<ClipboardEntry>>,
+    /// Where the opt-in clipboard log lives (`clipboard-history.json`).
+    clipboard_history_path: PathBuf,
+    /// Mirrors `settings.clipboard_history_persist`, so the recorder decides
+    /// whether to write without awaiting the settings lock on every clip.
+    persist_clipboard: AtomicBool,
+    /// Mirrors `settings.clipboard_history_ttl_hours`; `0` means never expire.
+    clipboard_ttl: AtomicU64,
+    /// Serialises persisted-log writes so two snapshots cannot interleave.
+    clipboard_write: Arc<TokioMutex<()>>,
+    /// Write ticket: only the newest queued snapshot may land, so a slow older
+    /// write cannot resurrect a list the user just cleared or switched off.
+    clipboard_write_ticket: Arc<AtomicU64>,
 }
 
 /// A cancellable in-flight transfer plus the metadata needed to report and
@@ -280,6 +306,13 @@ impl AppState {
         let _guard = self.settings_writes.lock().await;
         let saved = self.storage.save_settings(settings).await?;
         let _ = self.app.emit("settings-updated", saved.clone());
+        // Let the clipboard watcher park or resume without polling settings.
+        self.clipboard_wake.notify_one();
+        self.apply_clipboard_history_settings(
+            saved.clipboard_history_persist,
+            u64::from(saved.clipboard_history_ttl_hours),
+        )
+        .await;
         Ok(saved)
     }
 
@@ -335,6 +368,146 @@ impl AppState {
             Ok(mut guard) => note_clipboard_hash(&mut guard, hash),
             Err(_) => false,
         }
+    }
+
+    /// Claim `text` as the newest local clipboard value. Returns its SHA-256
+    /// when it is new, or `None` when it is empty, oversized or was already
+    /// seen (including text this device wrote on behalf of a peer).
+    pub fn claim_clipboard_text(&self, text: &str) -> Option<String> {
+        let mut guard = self.last_clipboard_hash.lock().ok()?;
+        take_fresh_clipboard(&mut guard, text)
+    }
+
+    /// Remember a clip that just crossed the network, newest first.
+    ///
+    /// Repeating the value already at the head only refreshes its timestamp
+    /// instead of filling the log with duplicates. The stored entry is emitted
+    /// on `clipboard-entry` so an open Clipboard view updates live.
+    pub fn record_clipboard(
+        &self,
+        direction: ClipboardDirection,
+        text: &str,
+        peer_id: Option<&str>,
+    ) -> Option<ClipboardEntry> {
+        if text.trim().is_empty() || text.len() > MAX_SNIPPET_BYTES {
+            return None;
+        }
+
+        // Drop anything the retention window already covers, so a new clip
+        // never sits beside an expired one.
+        self.prune_clipboard();
+
+        let entry = {
+            let mut log = self.clipboard_log.lock().ok()?;
+            store_clip(&mut log, direction, text, peer_id)
+        };
+
+        let _ = self.app.emit("clipboard-entry", &entry);
+        if self.persist_clipboard.load(Ordering::Relaxed) {
+            self.schedule_clipboard_write();
+        }
+        Some(entry)
+    }
+
+    /// Snapshot the Clipboard view, newest first.
+    pub fn clipboard_entries(&self) -> Vec<ClipboardEntry> {
+        self.clipboard_log
+            .lock()
+            .map(|log| log.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Replace the log with a persisted snapshot, used once at startup.
+    pub fn restore_clipboard(&self, entries: Vec<ClipboardEntry>) {
+        if let Ok(mut log) = self.clipboard_log.lock() {
+            log.clear();
+            log.extend(entries.into_iter().take(CLIPBOARD_LOG_LIMIT));
+        }
+    }
+
+    /// Forget every remembered clip: the in-memory log and, when persistence is
+    /// enabled, the file on disk.
+    pub async fn clear_clipboard(&self) -> Result<()> {
+        if let Ok(mut log) = self.clipboard_log.lock() {
+            log.clear();
+        }
+
+        // Invalidate queued snapshots before deleting, so a write scheduled a
+        // moment ago cannot recreate the file behind the clear.
+        self.clipboard_write_ticket.fetch_add(1, Ordering::AcqRel);
+        let _guard = self.clipboard_write.lock().await;
+        remove_clipboard_file(&self.clipboard_history_path)?;
+        let _ = self.app.emit("clipboard-history-cleared", ());
+        Ok(())
+    }
+
+    /// Drop clips older than the retention window. Returns true when anything
+    /// was removed; the remaining list is announced so an open view refreshes.
+    fn prune_clipboard(&self) -> bool {
+        let ttl_hours = self.clipboard_ttl.load(Ordering::Relaxed);
+        let (removed, snapshot) = {
+            let Ok(mut log) = self.clipboard_log.lock() else {
+                return false;
+            };
+            let removed = expire_clips(&mut log, ttl_hours, now_millis());
+            (removed, log.iter().cloned().collect::<Vec<_>>())
+        };
+
+        if removed == 0 {
+            return false;
+        }
+        let _ = self.app.emit("clipboard-history-pruned", snapshot);
+        true
+    }
+
+    /// Follow the clipboard history switches. Enabling persistence snapshots
+    /// what is already in memory; disabling deletes the file. Shortening the
+    /// retention window drops expired clips immediately.
+    async fn apply_clipboard_history_settings(&self, persist: bool, ttl_hours: u64) {
+        // Settings saves are frequent and mostly unrelated (theme, device
+        // name); only an actual switch change touches memory or the file.
+        let persist_changed = self.persist_clipboard.swap(persist, Ordering::Relaxed) != persist;
+        let ttl_changed = self.clipboard_ttl.swap(ttl_hours, Ordering::Relaxed) != ttl_hours;
+        if !persist_changed && !ttl_changed {
+            return;
+        }
+
+        // Prune first so a snapshot written below already reflects the window.
+        self.prune_clipboard();
+
+        if persist {
+            self.schedule_clipboard_write();
+            return;
+        }
+
+        if persist_changed {
+            // Switching persistence off must not leave text on disk.
+            self.clipboard_write_ticket.fetch_add(1, Ordering::AcqRel);
+            let _guard = self.clipboard_write.lock().await;
+            if let Err(err) = remove_clipboard_file(&self.clipboard_history_path) {
+                eprintln!("opendrop: could not delete the clipboard history: {err:#}");
+            }
+        }
+    }
+
+    /// Queue a snapshot write. Writers are serialised and ticketed: only the
+    /// newest snapshot lands, so a slow write cannot overwrite a newer list.
+    fn schedule_clipboard_write(&self) {
+        let entries = self.clipboard_entries();
+        let ticket = self.clipboard_write_ticket.fetch_add(1, Ordering::AcqRel) + 1;
+        let path = self.clipboard_history_path.clone();
+        let lock = self.clipboard_write.clone();
+        let tickets = self.clipboard_write_ticket.clone();
+
+        tauri::async_runtime::spawn(async move {
+            let _guard = lock.lock_owned().await;
+            if tickets.load(Ordering::Acquire) != ticket {
+                return;
+            }
+            if let Err(err) = write_clipboard_file(&path, &entries) {
+                eprintln!("opendrop: could not persist clipboard history: {err:#}");
+            }
+        });
     }
 
     /// Adopt the current clipboard hash without announcing it, used when the
@@ -423,10 +596,7 @@ impl AppState {
     /// Drop a finished transfer from the registry (no-op if already removed,
     /// e.g. because it was cancelled).
     pub fn finish_transfer(&self, transfer_id: &str) {
-        let _ = self
-            .transfers
-            .lock()
-            .map(|mut map| map.remove(transfer_id));
+        let _ = self.transfers.lock().map(|mut map| map.remove(transfer_id));
         // A task that ended without a terminal event must still stop counting
         // towards the aggregate menu-bar title.
         if let Ok(mut progress) = self.progress.lock() {
@@ -648,6 +818,7 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         .await
         .with_context(|| format!("opening blob store at {}", cache_dir.display()))?;
     let store: Store = fs_store.into();
+    let clipboard_history_path = data_dir.join("clipboard-history.json");
 
     let state = Arc::new(AppState {
         app: app.clone(),
@@ -667,6 +838,13 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         settings_writes: TokioMutex::new(()),
         last_clipboard_hash: Mutex::new(None),
         phone_notifications: Mutex::new(VecDeque::new()),
+        clipboard_wake: Notify::new(),
+        clipboard_log: Mutex::new(VecDeque::new()),
+        clipboard_history_path,
+        persist_clipboard: AtomicBool::new(false),
+        clipboard_ttl: AtomicU64::new(u64::from(settings.clipboard_history_ttl_hours)),
+        clipboard_write: Arc::new(TokioMutex::new(())),
+        clipboard_write_ticket: Arc::new(AtomicU64::new(0)),
     });
 
     let router = Router::builder(state.endpoint.clone())
@@ -691,6 +869,25 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
     // exists that arboard can subscribe to.
     #[cfg(not(target_os = "android"))]
     spawn_clipboard_watcher(state.clone());
+
+    // Opt-in clipboard history: restore the last snapshot, drop entries past
+    // the retention window, or remove a file left behind after the setting was
+    // switched off (or never enabled).
+    state.clipboard_ttl.store(
+        u64::from(settings.clipboard_history_ttl_hours),
+        Ordering::Relaxed,
+    );
+    if settings.clipboard_history_persist {
+        state.persist_clipboard.store(true, Ordering::Relaxed);
+        let entries = read_clipboard_file(&state.clipboard_history_path);
+        state.restore_clipboard(entries);
+        if state.prune_clipboard() {
+            state.schedule_clipboard_write();
+        }
+    } else {
+        let _ = remove_clipboard_file(&state.clipboard_history_path);
+    }
+    spawn_clipboard_expiry(state.clone());
 
     Ok(state)
 }
@@ -759,7 +956,9 @@ enum ControlMessage {
         timestamp: u64,
     },
     /// One Android notification mirrored to a paired desktop.
-    PhoneNotification { notification: PhoneNotification },
+    PhoneNotification {
+        notification: PhoneNotification,
+    },
 }
 
 #[derive(Clone)]
@@ -970,9 +1169,7 @@ impl ControlHandler {
                         .upsert_peer_metadata(&sender_id, &sender_name, "")
                         .await
                     {
-                        eprintln!(
-                            "opendrop: failed to persist snippet sender metadata: {err:#}"
-                        );
+                        eprintln!("opendrop: failed to persist snippet sender metadata: {err:#}");
                     }
                     self.state.broadcast_peers().await;
                 }
@@ -1074,6 +1271,11 @@ impl ControlHandler {
                     if let Err(err) = write_local_clipboard(&self.state, &text).await {
                         eprintln!("opendrop: could not write the synced clipboard: {err:#}");
                     }
+                    self.state.record_clipboard(
+                        ClipboardDirection::Received,
+                        &text,
+                        Some(&origin_id),
+                    );
                     let _ = self.state.app.emit(
                         "clipboard-synced",
                         ClipboardSyncedEvent {
@@ -1116,7 +1318,10 @@ impl ControlHandler {
                     .any(|package| package == &notification.package_name);
                 if settings.notification_sync && !muted {
                     self.state.push_phone_notification(notification.clone());
-                    let _ = self.state.app.emit("phone-notification", notification.clone());
+                    let _ = self
+                        .state
+                        .app
+                        .emit("phone-notification", notification.clone());
                 }
 
                 let _ = write_message(
@@ -1526,11 +1731,11 @@ impl ControlHandler {
             .state
             .store
             .tags()
-            .temp_tag(request.clone())
+            .temp_tag(request)
             .await
             .context("pinning incoming collection")?;
         let mut stream = downloader
-            .download(request.clone(), Shuffled::new(vec![sender]))
+            .download(request, Shuffled::new(vec![sender]))
             .stream()
             .await
             .context("starting collection download")?;
@@ -1815,9 +2020,7 @@ pub async fn pair_with_peer(
 
     let response: ControlMessage = timeout(PAIR_TIMEOUT, read_message(&mut recv))
         .await
-        .map_err(|_| {
-            anyhow!("pairing timed out — the other device never approved the code")
-        })??;
+        .map_err(|_| anyhow!("pairing timed out — the other device never approved the code"))??;
 
     let ControlMessage::PairAck {
         endpoint_id,
@@ -2226,10 +2429,13 @@ pub async fn send_text_snippet(
     let peer_name = peer_display_name(&state, remote).await;
     let snippet_id = new_transfer_id();
 
-    let connection = timeout(CONNECT_TIMEOUT, state.endpoint.connect(remote, CONTROL_ALPN))
-        .await
-        .context("snippet connection timed out")?
-        .context("connecting to peer")?;
+    let connection = timeout(
+        CONNECT_TIMEOUT,
+        state.endpoint.connect(remote, CONTROL_ALPN),
+    )
+    .await
+    .context("snippet connection timed out")?
+    .context("connecting to peer")?;
     let (mut send, mut recv) = connection
         .open_bi()
         .await
@@ -2251,20 +2457,22 @@ pub async fn send_text_snippet(
     // Delivery only counts as complete once the receiver acknowledges it. A
     // rejection, a closed stream or a timeout is recorded as a failure instead
     // of claiming the text arrived.
-    let failure: Option<String> =
-        match timeout(SNIPPET_ACK_TIMEOUT, read_message::<ControlMessage>(&mut recv)).await {
-            Ok(Ok(ControlMessage::TransferComplete { transfer_id }))
-                if transfer_id == snippet_id =>
-            {
-                None
-            }
-            Ok(Ok(ControlMessage::TransferFailed { error, .. })) => Some(error),
-            Ok(Ok(_)) => Some("peer sent an unexpected acknowledgement".to_string()),
-            Ok(Err(err)) => Some(format!(
-                "the peer closed the stream before acknowledging: {err:#}"
-            )),
-            Err(_) => Some("the peer did not acknowledge the text in time".to_string()),
-        };
+    let failure: Option<String> = match timeout(
+        SNIPPET_ACK_TIMEOUT,
+        read_message::<ControlMessage>(&mut recv),
+    )
+    .await
+    {
+        Ok(Ok(ControlMessage::TransferComplete { transfer_id })) if transfer_id == snippet_id => {
+            None
+        }
+        Ok(Ok(ControlMessage::TransferFailed { error, .. })) => Some(error),
+        Ok(Ok(_)) => Some("peer sent an unexpected acknowledgement".to_string()),
+        Ok(Err(err)) => Some(format!(
+            "the peer closed the stream before acknowledging: {err:#}"
+        )),
+        Err(_) => Some("the peer did not acknowledge the text in time".to_string()),
+    };
 
     if failure.is_none() {
         connection.close(0u32.into(), b"snippet");
@@ -2317,6 +2525,123 @@ fn sha256_hex(text: &str) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+/// Insert `text` at the head of the Clipboard log, refreshing the head instead
+/// of duplicating a repeated value. Returns the stored entry.
+fn store_clip(
+    log: &mut VecDeque<ClipboardEntry>,
+    direction: ClipboardDirection,
+    text: &str,
+    peer_id: Option<&str>,
+) -> ClipboardEntry {
+    let repeat = matches!(
+        log.front(),
+        Some(head)
+            if head.text == text
+                && head.direction == direction
+                && head.peer_id.as_deref() == peer_id
+    );
+    if repeat && let Some(head) = log.front_mut() {
+        head.timestamp = now_millis();
+        return head.clone();
+    }
+
+    let entry = ClipboardEntry {
+        id: new_transfer_id(),
+        text: text.to_string(),
+        direction,
+        peer_id: peer_id.map(str::to_string),
+        timestamp: now_millis(),
+    };
+    log.push_front(entry.clone());
+    log.truncate(CLIPBOARD_LOG_LIMIT);
+    entry
+}
+
+/// Remove entries older than `ttl_hours` (0 keeps everything) and report how
+/// many went away.
+fn expire_clips(log: &mut VecDeque<ClipboardEntry>, ttl_hours: u64, now: u64) -> usize {
+    if ttl_hours == 0 {
+        return 0;
+    }
+    let cutoff = now.saturating_sub(ttl_hours.saturating_mul(3_600_000));
+    let before = log.len();
+    log.retain(|entry| entry.timestamp >= cutoff);
+    before - log.len()
+}
+
+/// On-disk shape of the opt-in clipboard log. The version gate means a future
+/// format change is ignored instead of being misread.
+#[derive(Debug, Serialize, Deserialize)]
+struct ClipboardFile {
+    version: u32,
+    entries: Vec<ClipboardEntry>,
+}
+
+/// Bumped when the persisted shape changes; older files are discarded.
+const CLIPBOARD_FILE_VERSION: u32 = 1;
+
+/// Replace the persisted log atomically: the snapshot goes to a sibling temp
+/// file which is then renamed, so a crash cannot leave half a JSON document.
+/// The file is owner-only on Unix.
+fn write_clipboard_file(path: &Path, entries: &[ClipboardEntry]) -> Result<()> {
+    let payload = serde_json::to_vec_pretty(&ClipboardFile {
+        version: CLIPBOARD_FILE_VERSION,
+        entries: entries.to_vec(),
+    })
+    .context("serializing clipboard history")?;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+
+    let temp = path.with_extension("json.tmp");
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temp)
+            .with_context(|| format!("opening {}", temp.display()))?;
+        file.write_all(&payload)
+            .with_context(|| format!("writing {}", temp.display()))?;
+    }
+
+    std::fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Read the persisted log, dropping values that no longer fit the current
+/// rules (blank, oversized, unknown version).
+fn read_clipboard_file(path: &Path) -> Vec<ClipboardEntry> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(file) = serde_json::from_slice::<ClipboardFile>(&bytes) else {
+        return Vec::new();
+    };
+    if file.version != CLIPBOARD_FILE_VERSION {
+        return Vec::new();
+    }
+    file.entries
+        .into_iter()
+        .filter(|entry| !entry.text.trim().is_empty() && entry.text.len() <= MAX_SNIPPET_BYTES)
+        .take(CLIPBOARD_LOG_LIMIT)
+        .collect()
+}
+
+/// Delete the persisted log, tolerating its absence.
+fn remove_clipboard_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("deleting {}", path.display())),
+    }
 }
 
 /// Record `hash` as the newest clipboard digest and report whether it differs
@@ -2372,54 +2697,78 @@ fn read_system_clipboard_text(state: &AppState) -> Option<String> {
     state.app.clipboard().read_text().ok()
 }
 
+/// Whether `text` is a new clipboard value worth announcing, returning its
+/// digest when it is.
+///
+/// Empty, oversized and already-seen values are rejected. An accepted value's
+/// digest is recorded, so the next poll — and a peer echoing the same clip
+/// back — cannot announce it twice.
+fn take_fresh_clipboard(last: &mut Option<String>, text: &str) -> Option<String> {
+    if text.trim().is_empty() || text.len() > MAX_SNIPPET_BYTES {
+        return None;
+    }
+    let hash = sha256_hex(text);
+    note_clipboard_hash(last, &hash).then_some(hash)
+}
+
 /// Poll the desktop clipboard and fan every new value out to paired peers.
 ///
-/// `arboard` exposes no cross-platform change notification, so a 900 ms poll is
-/// the portable option. The task is intentionally forgiving: a transient
-/// clipboard read error just skips that tick.
+/// `arboard` exposes no cross-platform change notification, so a poll is the
+/// portable option. While clipboard sync is switched off the task parks on
+/// `clipboard_wake` instead of ticking, so an idle app performs no clipboard
+/// reads, no settings clones and no digest work. Re-enabling the switch
+/// re-baselines against the clipboard, so text copied while sync was off (a
+/// password, say) is not pushed the moment it comes back on.
 #[cfg(not(target_os = "android"))]
 fn spawn_clipboard_watcher(state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
-        // Adopt whatever is already on the clipboard instead of broadcasting it
-        // on launch: only changes made while the app runs are synced.
-        if let Some(text) = read_system_clipboard_text(&state)
-            && !text.trim().is_empty()
-            && text.len() <= MAX_SNIPPET_BYTES
-        {
-            state.set_last_clipboard_hash(Some(sha256_hex(&text)));
-        }
-
         let mut ticker = tokio::time::interval(CLIPBOARD_POLL_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut enabled = false;
 
         loop {
-            ticker.tick().await;
-
-            let settings = state.storage.settings().await;
-            if !settings.clipboard_sync {
-                continue;
+            if !enabled {
+                if !state.storage.settings().await.clipboard_sync {
+                    // Nothing to do until the switch changes.
+                    state.clipboard_wake.notified().await;
+                    continue;
+                }
+                // Adopt whatever is already on the clipboard instead of
+                // broadcasting it: only changes made while sync is on are sent.
+                state.set_last_clipboard_hash(
+                    read_system_clipboard_text(&state)
+                        .filter(|text| !text.trim().is_empty() && text.len() <= MAX_SNIPPET_BYTES)
+                        .map(|text| sha256_hex(&text)),
+                );
+                enabled = true;
+                ticker.reset();
             }
 
-            let Some(text) = read_system_clipboard_text(&state) else {
-                continue;
-            };
-            if text.trim().is_empty() || text.len() > MAX_SNIPPET_BYTES {
-                continue;
-            }
+            tokio::select! {
+                _ = ticker.tick() => {
+                    let Some(text) = read_system_clipboard_text(&state) else {
+                        continue;
+                    };
+                    let Some(hash) = state.claim_clipboard_text(&text) else {
+                        continue;
+                    };
 
-            let hash = sha256_hex(&text);
-            if !state.note_clipboard_hash(&hash) {
-                continue;
+                    let message = ControlMessage::ClipboardSync {
+                        clip_id: new_transfer_id(),
+                        sha256: hash,
+                        origin_id: state.endpoint_id().to_string(),
+                        timestamp: now_millis(),
+                        text: text.clone(),
+                    };
+                    if broadcast_to_paired(&state, message).await > 0 {
+                        state.record_clipboard(ClipboardDirection::Sent, &text, None);
+                    }
+                }
+                _ = state.clipboard_wake.notified() => {
+                    // Re-read the switch; a disable must stop the polling.
+                    enabled = state.storage.settings().await.clipboard_sync;
+                }
             }
-
-            let message = ControlMessage::ClipboardSync {
-                clip_id: new_transfer_id(),
-                text,
-                sha256: hash,
-                origin_id: state.endpoint_id().to_string(),
-                timestamp: now_millis(),
-            };
-            broadcast_to_paired(&state, message).await;
         }
     });
 }
@@ -2430,20 +2779,24 @@ async fn send_control_message(
     remote: EndpointId,
     message: &ControlMessage,
 ) -> Result<()> {
-    let connection = timeout(CONNECT_TIMEOUT, state.endpoint.connect(remote, CONTROL_ALPN))
-        .await
-        .context("sync connection timed out")?
-        .context("connecting to peer")?;
-    let (mut send, mut recv) = connection
-        .open_bi()
-        .await
-        .context("opening sync stream")?;
+    let connection = timeout(
+        CONNECT_TIMEOUT,
+        state.endpoint.connect(remote, CONTROL_ALPN),
+    )
+    .await
+    .context("sync connection timed out")?
+    .context("connecting to peer")?;
+    let (mut send, mut recv) = connection.open_bi().await.context("opening sync stream")?;
 
     write_message(&mut send, message).await?;
     let _ = send.finish();
     // The payload already arrived; the acknowledgement only lets the peer
     // close cleanly, so a slow reader must not hold this task open.
-    let _ = timeout(SNIPPET_ACK_TIMEOUT, read_message::<ControlMessage>(&mut recv)).await;
+    let _ = timeout(
+        SNIPPET_ACK_TIMEOUT,
+        read_message::<ControlMessage>(&mut recv),
+    )
+    .await;
     connection.close(0u32.into(), b"sync");
     Ok(())
 }
@@ -2453,6 +2806,9 @@ async fn send_control_message(
 /// and otherwise ignored because sync is best-effort.
 async fn broadcast_to_paired(state: &Arc<AppState>, message: ControlMessage) -> usize {
     let peers = state.storage.paired_peers().await;
+    // One shared payload for every peer: a clipboard value is copied into the
+    // message once instead of once per paired device.
+    let message = std::sync::Arc::new(message);
     let mut sent = 0;
 
     for peer in peers.into_iter().filter(|peer| peer.is_paired) {
@@ -2467,16 +2823,31 @@ async fn broadcast_to_paired(state: &Arc<AppState>, message: ControlMessage) -> 
         let state = state.clone();
         let message = message.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(err) = send_control_message(&state, remote, &message).await {
-                eprintln!(
-                    "opendrop: sync push to {} failed: {err:#}",
-                    remote.to_string()
-                );
+            if let Err(err) = send_control_message(&state, remote, message.as_ref()).await {
+                eprintln!("opendrop: sync push to {} failed: {err:#}", remote);
             }
         });
     }
 
     sent
+}
+
+/// Drop clips past the retention window while the app stays open, so neither
+/// the Clipboard view nor the saved file keeps expired text.
+fn spawn_clipboard_expiry(state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            if state.clipboard_ttl.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            if state.prune_clipboard() && state.persist_clipboard.load(Ordering::Relaxed) {
+                state.schedule_clipboard_write();
+            }
+        }
+    });
 }
 
 /// Push a clipboard value captured on Android to every paired desktop.
@@ -2499,17 +2870,24 @@ pub async fn push_clipboard_text(state: &Arc<AppState>, text: String) -> Result<
         return Ok(0);
     }
 
-    let hash = sha256_hex(&text);
-    state.set_last_clipboard_hash(Some(hash.clone()));
+    // The Kotlin focus/tile path can report the same clip more than once;
+    // announce only a value this device has not already seen.
+    let Some(hash) = state.claim_clipboard_text(&text) else {
+        return Ok(0);
+    };
 
     let message = ControlMessage::ClipboardSync {
         clip_id: new_transfer_id(),
-        text,
+        text: text.clone(),
         sha256: hash,
         origin_id: state.endpoint_id().to_string(),
         timestamp: now_millis(),
     };
-    Ok(broadcast_to_paired(state, message).await)
+    let sent = broadcast_to_paired(state, message).await;
+    if sent > 0 {
+        state.record_clipboard(ClipboardDirection::Sent, &text, None);
+    }
+    Ok(sent)
 }
 
 /// Cap every notification field before it is serialized onto the wire.
@@ -2527,14 +2905,17 @@ fn normalize_notification(mut notification: PhoneNotification) -> PhoneNotificat
         notification.app_name.trim().to_string(),
         NOTIFICATION_LABEL_CHARS,
     );
-    notification.title = truncate(notification.title.trim().to_string(), NOTIFICATION_TEXT_CHARS);
-    notification.text = truncate(notification.text.trim().to_string(), NOTIFICATION_TEXT_CHARS);
+    notification.title = truncate(
+        notification.title.trim().to_string(),
+        NOTIFICATION_TEXT_CHARS,
+    );
+    notification.text = truncate(
+        notification.text.trim().to_string(),
+        NOTIFICATION_TEXT_CHARS,
+    );
 
     if notification.id.is_empty() {
-        notification.id = format!(
-            "{}:{}",
-            notification.package_name, notification.timestamp
-        );
+        notification.id = format!("{}:{}", notification.package_name, notification.timestamp);
     }
     notification
 }
@@ -2575,21 +2956,26 @@ async fn prepare_transfer(state: &AppState, paths: &[String]) -> Result<Prepared
     // and the disk idle most of the time — which is what "Preparing files…" was
     // actually waiting on.
     let store = &state.store;
-    let imported = stream::iter(files.into_iter().enumerate().map(|(index, file)| async move {
-        let outcome = store
-            .blobs()
-            .add_path_with_opts(AddPathOptions {
-                path: file.absolute.clone(),
-                format: BlobFormat::Raw,
-                // Reference files in place instead of duplicating multi-GB
-                // content inside the cache. The store may fall back to copying.
-                mode: ImportMode::TryReference,
-            })
-            .temp_tag()
-            .await
-            .with_context(|| format!("importing {}", file.absolute.display()));
-        (index, outcome.map(|tag| (file, tag)))
-    }))
+    let imported = stream::iter(
+        files
+            .into_iter()
+            .enumerate()
+            .map(|(index, file)| async move {
+                let outcome = store
+                    .blobs()
+                    .add_path_with_opts(AddPathOptions {
+                        path: file.absolute.clone(),
+                        format: BlobFormat::Raw,
+                        // Reference files in place instead of duplicating multi-GB
+                        // content inside the cache. The store may fall back to copying.
+                        mode: ImportMode::TryReference,
+                    })
+                    .temp_tag()
+                    .await
+                    .with_context(|| format!("importing {}", file.absolute.display()));
+                (index, outcome.map(|tag| (file, tag)))
+            }),
+    )
     .buffer_unordered(IMPORT_CONCURRENCY)
     .collect::<Vec<_>>()
     .await;
@@ -2794,8 +3180,7 @@ fn staged_cache_path(cache_dir: &Path, raw: &str) -> Option<PathBuf> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    let is_staged =
-        file_name.starts_with("staged_") || path.parent() == Some(shared_dir.as_path());
+    let is_staged = file_name.starts_with("staged_") || path.parent() == Some(shared_dir.as_path());
     is_staged.then_some(path)
 }
 
@@ -3124,6 +3509,186 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_clipboard_values_are_announced_once() {
+        let mut last = None;
+
+        assert!(
+            take_fresh_clipboard(&mut last, "first clip").is_some(),
+            "a new value is announced"
+        );
+        assert!(
+            take_fresh_clipboard(&mut last, "first clip").is_none(),
+            "the same value is not announced twice"
+        );
+        assert!(
+            take_fresh_clipboard(&mut last, "second clip").is_some(),
+            "a changed value is announced"
+        );
+    }
+
+    #[test]
+    fn clipboard_log_is_bounded_and_collapses_repeats() {
+        let mut log = VecDeque::new();
+        let limit = CLIPBOARD_LOG_LIMIT;
+
+        for index in 0..(limit + 5) {
+            store_clip(
+                &mut log,
+                ClipboardDirection::Sent,
+                &format!("clip {index}"),
+                None,
+            );
+        }
+
+        let newest = format!("clip {}", limit + 4);
+        assert_eq!(log.len(), limit, "the log is capped");
+        assert_eq!(
+            log.front().map(|entry| entry.text.as_str()),
+            Some(newest.as_str()),
+            "newest clip is first"
+        );
+
+        let head_id = log
+            .front()
+            .map(|entry| entry.id.clone())
+            .unwrap_or_default();
+        let repeated = store_clip(&mut log, ClipboardDirection::Sent, &newest, None);
+        assert_eq!(log.len(), limit, "a repeat does not grow the log");
+        assert_eq!(
+            repeated.id, head_id,
+            "the head row is refreshed, not replaced"
+        );
+
+        let received = store_clip(
+            &mut log,
+            ClipboardDirection::Received,
+            &newest,
+            Some("peer"),
+        );
+        assert_eq!(received.direction, ClipboardDirection::Received);
+        assert_eq!(log.len(), limit, "the log stays capped in both directions");
+    }
+
+    #[test]
+    fn persisted_clipboard_history_round_trips_and_ignores_bad_files() {
+        let dir = std::env::temp_dir().join(format!("opendrop-clip-{}", Uuid::new_v4()));
+        let path = dir.join("clipboard-history.json");
+
+        let entries = vec![
+            ClipboardEntry {
+                id: "newest".into(),
+                text: "second value".into(),
+                direction: ClipboardDirection::Received,
+                peer_id: Some("peer".into()),
+                timestamp: 2,
+            },
+            ClipboardEntry {
+                id: "older".into(),
+                text: "first value".into(),
+                direction: ClipboardDirection::Sent,
+                peer_id: None,
+                timestamp: 1,
+            },
+        ];
+        write_clipboard_file(&path, &entries).expect("history is written");
+
+        let loaded = read_clipboard_file(&path);
+        assert_eq!(loaded.len(), 2, "every entry survives a round trip");
+        assert_eq!(loaded[0].text, "second value");
+        assert_eq!(loaded[1].direction, ClipboardDirection::Sent);
+
+        // A newer format is ignored rather than misread.
+        let wrong_version = ClipboardFile {
+            version: CLIPBOARD_FILE_VERSION + 1,
+            entries: entries.clone(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&wrong_version).unwrap()).unwrap();
+        assert!(read_clipboard_file(&path).is_empty());
+
+        // Blank and oversized values never come back.
+        let junk = ClipboardFile {
+            version: CLIPBOARD_FILE_VERSION,
+            entries: vec![
+                ClipboardEntry {
+                    id: "blank".into(),
+                    text: "   ".into(),
+                    direction: ClipboardDirection::Sent,
+                    peer_id: None,
+                    timestamp: 3,
+                },
+                ClipboardEntry {
+                    id: "huge".into(),
+                    text: "a".repeat(MAX_SNIPPET_BYTES + 1),
+                    direction: ClipboardDirection::Sent,
+                    peer_id: None,
+                    timestamp: 4,
+                },
+            ],
+        };
+        std::fs::write(&path, serde_json::to_vec(&junk).unwrap()).unwrap();
+        assert!(read_clipboard_file(&path).is_empty());
+
+        // Corrupt JSON does not take the engine down.
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(read_clipboard_file(&path).is_empty());
+
+        remove_clipboard_file(&path).expect("history is removed");
+        assert!(!path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clips_expire_past_the_retention_window() {
+        let now = 1_800_000_000_000u64;
+        let hour = 3_600_000u64;
+        let mut log = VecDeque::from(vec![
+            ClipboardEntry {
+                id: "recent".into(),
+                text: "recent".into(),
+                direction: ClipboardDirection::Sent,
+                peer_id: None,
+                timestamp: now - hour,
+            },
+            ClipboardEntry {
+                id: "old".into(),
+                text: "old".into(),
+                direction: ClipboardDirection::Received,
+                peer_id: Some("peer".into()),
+                timestamp: now - 25 * hour,
+            },
+        ]);
+
+        assert_eq!(expire_clips(&mut log, 24, now), 1);
+        assert_eq!(log.len(), 1, "only the clip inside the window remains");
+        assert_eq!(log.front().map(|entry| entry.text.as_str()), Some("recent"));
+
+        assert_eq!(
+            expire_clips(&mut log, 0, now),
+            0,
+            "zero hours never expires"
+        );
+        assert_eq!(log.len(), 1);
+
+        // Everything can expire, leaving an empty view.
+        assert_eq!(expire_clips(&mut log, 1, now + 48 * hour), 1);
+        assert!(log.is_empty());
+    }
+
+    #[test]
+    fn empty_and_oversized_clipboard_values_are_ignored() {
+        let mut last = None;
+
+        assert!(take_fresh_clipboard(&mut last, "   \n").is_none());
+        let oversized = "x".repeat(MAX_SNIPPET_BYTES + 1);
+        assert!(take_fresh_clipboard(&mut last, &oversized).is_none());
+        assert!(
+            last.is_none(),
+            "a rejected value must not become the baseline"
+        );
+    }
+
+    #[test]
     fn safe_relative_path_accepts_nested_files() {
         assert_eq!(
             safe_relative_path("folder/sub/file.txt").unwrap(),
@@ -3201,7 +3766,10 @@ mod tests {
         let b = "deadbeef99aabbcc";
 
         assert_eq!(compute_sas_code(a, b), compute_sas_code(b, a));
-        assert_eq!(compute_sas_code(a, b), compute_sas_code(" abcd1234ef567890 ", b));
+        assert_eq!(
+            compute_sas_code(a, b),
+            compute_sas_code(" abcd1234ef567890 ", b)
+        );
 
         let code = compute_sas_code(a, b);
         assert_eq!(code.len(), 4);
@@ -3239,17 +3807,12 @@ mod tests {
         let expected = vec![item("photo.jpg", 10)];
 
         // Different size.
-        assert!(
-            verify_offer_manifest(&expected, &[("photo.jpg".to_string(), 11)], 10).is_err()
-        );
+        assert!(verify_offer_manifest(&expected, &[("photo.jpg".to_string(), 11)], 10).is_err());
         // Extra file that was never offered.
         assert!(
             verify_offer_manifest(
                 &expected,
-                &[
-                    ("photo.jpg".to_string(), 10),
-                    ("extra.sh".to_string(), 1)
-                ],
+                &[("photo.jpg".to_string(), 10), ("extra.sh".to_string(), 1)],
                 10
             )
             .is_err()
@@ -3257,9 +3820,7 @@ mod tests {
         // Missing file.
         assert!(verify_offer_manifest(&expected, &[], 10).is_err());
         // Renamed file.
-        assert!(
-            verify_offer_manifest(&expected, &[("other.jpg".to_string(), 10)], 10).is_err()
-        );
+        assert!(verify_offer_manifest(&expected, &[("other.jpg".to_string(), 10)], 10).is_err());
         // Total larger than what was offered (identical entries summed).
         assert!(
             verify_offer_manifest(

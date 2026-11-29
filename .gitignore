@@ -17,6 +17,10 @@ src-tauri/gen/android/keystore.properties
 *.keystore
 *.jks
 
+# Agent worktrees and local state (Kilo Code)
+.kilo/
+.kilocode/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

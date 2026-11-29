@@ -19,9 +19,7 @@ use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
 use tokio::sync::RwLock;
 
-use crate::models::{
-    AppSettings, PeerDevice, TransferRecord, default_device_name, now_millis,
-};
+use crate::models::{AppSettings, PeerDevice, TransferRecord, default_device_name, now_millis};
 
 const SETTINGS_FILE: &str = "settings.json";
 const PEERS_FILE: &str = "paired_peers.json";
@@ -227,7 +225,7 @@ impl Storage {
     /// Transfer history, newest first.
     pub async fn transfer_history(&self) -> Vec<TransferRecord> {
         let mut history = self.transfer_history.read().await.clone();
-        history.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        history.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp));
         history
     }
 
@@ -236,8 +234,7 @@ impl Storage {
     pub async fn append_transfer_record(&self, record: TransferRecord) -> Result<()> {
         let mut guard = self.transfer_history.write().await;
         guard.retain(|existing| {
-            !(existing.transfer_id == record.transfer_id
-                && existing.direction == record.direction)
+            !(existing.transfer_id == record.transfer_id && existing.direction == record.direction)
         });
         guard.push(record);
         guard.sort_by_key(|entry| entry.timestamp);
@@ -482,10 +479,7 @@ mod tests {
     }
 
     fn temp_dir(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "opendrop-{label}-{}",
-            uuid::Uuid::new_v4()
-        ))
+        std::env::temp_dir().join(format!("opendrop-{label}-{}", uuid::Uuid::new_v4()))
     }
 
     fn peer(endpoint_id: &str, is_paired: bool) -> PeerDevice {

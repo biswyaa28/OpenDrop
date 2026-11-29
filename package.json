@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --lib",
+    "clean": "rm -rf dist src-tauri/target src-tauri/gen/android/app/build src-tauri/gen/android/build src-tauri/gen/android/buildSrc/build src-tauri/gen/android/.gradle",
     "preview": "vite preview",
     "tauri": "tauri"
   },
@@ -15,9 +18,11 @@
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-fs": "^2.7.1",
+    "@tauri-apps/plugin-http": "^2.9.0",
     "@tauri-apps/plugin-opener": "^2.7.3",
     "@tauri-apps/plugin-os": "^2.4.0",
-    "@tauri-apps/plugin-store": "^2.5.1",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.73.0",
     "qrcode.react": "^4.2.0",

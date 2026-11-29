@@ -21,6 +21,10 @@ export interface AppSettings {
   download_dir: string | null;
   /** Mirror the OS clipboard across paired devices. */
   clipboard_sync: boolean;
+  /** Keep recent synced clips on disk so the Clipboard view survives restarts. */
+  clipboard_history_persist: boolean;
+  /** Hours a remembered clip stays available; `0` never expires. */
+  clipboard_history_ttl_hours: number;
   /** Mirror Android notifications onto paired desktops. */
   notification_sync: boolean;
   /** Android package names whose notifications are never mirrored. */
@@ -148,7 +152,19 @@ export interface StagedItem {
   complete: boolean;
 }
 
-export type TabId = "send" | "receive" | "devices" | "studio";
+export type TabId = "send" | "receive" | "clipboard" | "devices" | "studio";
+
+export type ClipboardDirection = "sent" | "received";
+
+/** One recently synced clipboard value, as shown in the Clipboard view. */
+export interface ClipboardEntry {
+  id: string;
+  text: string;
+  direction: ClipboardDirection;
+  /** Authenticated peer endpoint id, when the clip crossed the network. */
+  peer_id: string | null;
+  timestamp: number;
+}
 
 export interface ToastMessage {
   id: number;

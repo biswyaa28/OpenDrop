@@ -14,10 +14,12 @@ import Header from "./components/Header";
 import Navigation from "./components/Navigation";
 import SendView from "./components/SendView";
 import ReceiveView from "./components/ReceiveView";
+import ClipboardView from "./components/ClipboardView";
 import DevicesView from "./components/DevicesView";
 import PairRequestModal from "./components/PairRequestModal";
 import OfferModal from "./components/OfferModal";
 import TransferBanner from "./components/TransferBanner";
+import UpdateBanner from "./components/UpdateBanner";
 import SnippetCard from "./components/SnippetCard";
 import ToastStack from "./components/ToastStack";
 import type {
@@ -38,6 +40,7 @@ import type {
   TransferRecord,
 } from "./types";
 import { isThemeId } from "./themes";
+import { useUpdater } from "./lib/updater";
 import {
   isDirectoryPath,
   measurePath,
@@ -80,7 +83,13 @@ const MAX_PENDING_OFFERS = 4;
 const SHAPES = ["pill", "squircle", "sharp"];
 const SURFACES = ["tonal", "outlined", "hybrid"];
 
-const TAB_IDS: TabId[] = ["send", "receive", "devices", "studio"];
+const TAB_IDS: TabId[] = [
+  "send",
+  "receive",
+  "clipboard",
+  "devices",
+  "studio",
+];
 const TAB_STORAGE_KEY = "opendrop:tab";
 
 /** Last tab the user was on, so a relaunch does not always land on Send. */
@@ -158,6 +167,9 @@ export default function App() {
   const timers = useRef<number[]>([]);
 
   const feedback = useFeedback(settings);
+  // One shared controller: the launch check, the banner and Settings all see
+  // the same update handle, so a dismissed banner cannot desync a download.
+  const updater = useUpdater();
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -1262,6 +1274,17 @@ export default function App() {
               />
             )}
 
+            {tab === "clipboard" && (
+              <ClipboardView
+                settings={settings}
+                feedback={feedback}
+                onSave={saveSettings}
+                onError={(message) =>
+                  pushToast("Something went wrong", humanizeError(message), "danger")
+                }
+              />
+            )}
+
             {tab === "devices" && (
               <DevicesView
                 peers={peers}
@@ -1288,6 +1311,7 @@ export default function App() {
                 <StudioView
                   settings={settings}
                   feedback={feedback}
+                  updater={updater}
                   onSave={saveSettings}
                   onError={(message) =>
                     pushToast(
@@ -1315,6 +1339,8 @@ export default function App() {
         transfer={currentTransfer}
         onCancel={(transferId) => void cancelTransfer(transferId)}
       />
+
+      <UpdateBanner updater={updater} raised={Boolean(currentTransfer)} />
 
       {snippets[0] && (
         <SnippetCard

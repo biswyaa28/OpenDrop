@@ -6,7 +6,9 @@ import {
   Clipboard,
   Download,
   FolderOpen,
+  Loader2,
   Palette,
+  RefreshCw,
   RotateCcw,
   Save,
   Shapes,
@@ -24,6 +26,7 @@ import {
   SURFACE_OPTIONS,
   THEMES,
 } from "../themes";
+import type { Updater } from "../lib/updater";
 import type { Feedback } from "../utils/feedback";
 import {
   hasAndroidBridge,
@@ -37,6 +40,8 @@ import SegmentedControl from "./ui/SegmentedControl";
 interface StudioViewProps {
   settings: AppSettings | null;
   feedback: Feedback;
+  /** Shared with the launch check and the banner in App. */
+  updater: Updater;
   onSave: (patch: Partial<AppSettings>) => void;
   onError: (message: string) => void;
 }
@@ -78,6 +83,7 @@ function SwitchRow({
 export default function StudioView({
   settings,
   feedback,
+  updater,
   onSave,
   onError,
 }: StudioViewProps) {
@@ -502,6 +508,95 @@ export default function StudioView({
         </section>
       )}
 
+      <section className="m3-card update-panel">
+        <div className="section-heading">
+          <div className="heading-with-icon">
+            <RefreshCw size={17} />
+            <div>
+              <h2>Updates</h2>
+              <p className="section-caption">
+                Signed releases from GitHub. Checked silently at launch.
+              </p>
+            </div>
+          </div>
+          <span className="count-pill update-version">
+            {updater.currentVersion ? `v${updater.currentVersion}` : "v—"}
+          </span>
+        </div>
+
+        <div className="update-status-row">
+          <div className="setting-copy">
+            <span className="setting-title">
+              {updateTitle(updater)}
+              {updater.platform !== "other" && (
+                <span className="soft-badge">
+                  {updater.platform === "android" ? "Android" : "macOS"}
+                </span>
+              )}
+            </span>
+            <span className="setting-description">
+              {updateDescription(updater)}
+            </span>
+            {updater.phase === "available" && updater.info?.notes && (
+              <p className="update-notes" title={updater.info.notes}>
+                {updater.info.notes}
+              </p>
+            )}
+            {updater.phase === "downloading" && (
+              <span
+                className={`update-progress ${
+                  updater.progress?.percent === null ? "is-indeterminate" : ""
+                }`}
+                aria-hidden
+              >
+                <span
+                  style={
+                    updater.progress?.percent === null
+                      ? undefined
+                      : { width: `${updater.progress?.percent ?? 0}%` }
+                  }
+                />
+              </span>
+            )}
+            {updater.error && updater.phase === "error" && (
+              <span className="update-error">{updater.error}</span>
+            )}
+          </div>
+
+          <div className="update-actions">
+            {updater.phase === "available" && (
+              <button
+                type="button"
+                className="m3-button m3-button-filled"
+                onClick={() => void updater.installAndRelaunch()}
+              >
+                <Download size={15} />
+                {updater.platform === "android"
+                  ? "Install Update"
+                  : "Install & Relaunch"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="m3-button m3-button-outlined"
+              onClick={() => void updater.check(true)}
+              disabled={
+                updater.phase === "checking" ||
+                updater.phase === "downloading" ||
+                updater.phase === "installing"
+              }
+            >
+              {updater.phase === "checking" ? (
+                <Loader2 size={15} className="spin" />
+              ) : (
+                <RefreshCw size={15} />
+              )}
+              Check for Updates
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section className="m3-card reset-note">
         <RotateCcw size={17} />
         <div>
@@ -515,6 +610,48 @@ export default function StudioView({
       </section>
     </div>
   );
+}
+
+function updateTitle(updater: Updater): string {
+  switch (updater.phase) {
+    case "checking":
+      return "Checking for updates…";
+    case "available":
+      return `OpenDrop ${updater.info?.version ?? ""} is available`;
+    case "downloading":
+      return `Downloading OpenDrop ${updater.info?.version ?? ""}`;
+    case "installing":
+      return "Installing update";
+    case "error":
+      return "Could not check for updates";
+    case "up-to-date":
+      return "You are up to date";
+    default:
+      return "Current version";
+  }
+}
+
+function updateDescription(updater: Updater): string {
+  switch (updater.phase) {
+    case "checking":
+      return "Looking for a signed release on GitHub.";
+    case "available":
+      return updater.platform === "android"
+        ? "The signed APK opens in your browser for an in-place install."
+        : "The update downloads, installs and relaunches OpenDrop.";
+    case "downloading":
+      return updater.progress?.percent === null
+        ? "Downloading the signed update…"
+        : `${updater.progress?.percent ?? 0}% downloaded`;
+    case "installing":
+      return "OpenDrop will relaunch as soon as the update is in place.";
+    case "error":
+      return "The update check did not finish. Try again in a moment.";
+    case "up-to-date":
+      return `OpenDrop ${updater.currentVersion ?? ""} is the latest release.`;
+    default:
+      return `OpenDrop ${updater.currentVersion ?? ""} · automatic checks run at launch.`;
+  }
 }
 
 function ShieldIcon() {

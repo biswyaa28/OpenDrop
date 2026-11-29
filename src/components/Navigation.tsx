@@ -1,4 +1,5 @@
 import {
+  Clipboard,
   Download,
   Send,
   SlidersHorizontal,
@@ -11,6 +12,7 @@ import type { TabId } from "../types";
 const ICONS: Record<TabId, LucideIcon> = {
   send: Send,
   receive: Download,
+  clipboard: Clipboard,
   devices: Smartphone,
   studio: SlidersHorizontal,
 };

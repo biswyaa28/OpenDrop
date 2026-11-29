@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ArrowDownLeft,
@@ -107,18 +107,41 @@ export default function ReceiveView({
   }
 
   // Search covers everything a user might remember: who sent it, the file
-  // name inside a collection, and the snippet text.
+  // name inside a collection, and the snippet text. Both that haystack and the
+  // per-row name summary walk every item of every record, and an active
+  // transfer repaints this view several times a second. Build them once per
+  // history change instead of on every render, so a folder with thousands of
+  // files costs nothing while a transfer is running.
+  const rows = useMemo(
+    () =>
+      history.map((record) => ({
+        record,
+        haystack: [
+          record.peer_name,
+          record.preview ?? "",
+          ...record.items.map((item) => item.relative_path),
+        ]
+          .join(" ")
+          .toLowerCase(),
+        itemTitle: record.items.map((item) => item.relative_path).join("\n"),
+        itemNames: record.items
+          .slice(0, 2)
+          .map((item) => item.relative_path.split("/").pop())
+          .filter(Boolean)
+          .join(", "),
+        extraItems: Math.max(record.items.length - 2, 0),
+      })),
+    [history],
+  );
+
   const needle = query.trim().toLowerCase();
-  const visible = history.filter((record) => {
+  const visible = rows.filter(({ record, haystack }) => {
     if (filter === "received" && record.direction !== "receive") return false;
     if (filter === "sent" && record.direction !== "send") return false;
     if (filter === "failed" && record.status === "completed") return false;
     if (!needle) return true;
 
-    return [record.peer_name, record.preview ?? "", ...record.items.map((item) => item.relative_path)]
-      .join(" ")
-      .toLowerCase()
-      .includes(needle);
+    return haystack.includes(needle);
   });
 
   async function copyRecordPath(record: TransferRecord) {
@@ -422,7 +445,7 @@ export default function ReceiveView({
           </div>
         ) : (
           <ul className="history-list">
-            {visible.map((record) => {
+            {visible.map(({ record, itemTitle, itemNames, extraItems }) => {
               const Icon =
                 record.direction === "receive" ? ArrowDownLeft : ArrowUpRight;
               const busy = openingId === record.transfer_id;
@@ -445,13 +468,9 @@ export default function ReceiveView({
                       {relativeTime(record.timestamp)}
                     </span>
                     {record.items.length > 0 && (
-                      <span className="history-item-names" title={record.items.map((item) => item.relative_path).join("\n")}>
-                        {record.items
-                          .slice(0, 2)
-                          .map((item) => item.relative_path.split("/").pop())
-                          .filter(Boolean)
-                          .join(", ")}
-                        {record.items.length > 2 ? ` +${record.items.length - 2}` : ""}
+                      <span className="history-item-names" title={itemTitle}>
+                        {itemNames}
+                        {extraItems > 0 ? ` +${extraItems}` : ""}
                       </span>
                     )}
                     {record.preview && (

@@ -25,6 +25,14 @@ pub struct AppSettings {
     /// Mirror the OS clipboard across paired devices.
     #[serde(default = "default_true")]
     pub clipboard_sync: bool,
+    /// Write recent synced clips to disk so the Clipboard view survives a
+    /// restart. Off by default: clipboard text often contains secrets.
+    #[serde(default)]
+    pub clipboard_history_persist: bool,
+    /// How long remembered clips stay available, in hours. `0` never expires
+    /// them; anything older is dropped from the view and the saved file.
+    #[serde(default = "default_clipboard_ttl_hours")]
+    pub clipboard_history_ttl_hours: u32,
     /// Mirror phone notifications onto paired desktop devices.
     #[serde(default = "default_true")]
     pub notification_sync: bool,
@@ -37,6 +45,12 @@ pub struct AppSettings {
 /// enabled instead of silently losing the capability after an upgrade.
 fn default_true() -> bool {
     true
+}
+
+/// A day is long enough to be useful and short enough that a forgotten clip
+/// does not linger on disk.
+fn default_clipboard_ttl_hours() -> u32 {
+    24
 }
 
 impl Default for AppSettings {
@@ -54,6 +68,8 @@ impl Default for AppSettings {
             haptics: true,
             download_dir: None,
             clipboard_sync: true,
+            clipboard_history_persist: false,
+            clipboard_history_ttl_hours: default_clipboard_ttl_hours(),
             notification_sync: true,
             muted_notification_apps: Vec::new(),
         }
@@ -227,6 +243,32 @@ pub struct ClipboardSyncedEvent {
     pub text: String,
     /// Endpoint that originally copied the text.
     pub origin_id: String,
+    /// Unix epoch milliseconds.
+    pub timestamp: u64,
+}
+
+/// Which way a synced clipboard value travelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipboardDirection {
+    /// This device copied the text and pushed it to paired peers.
+    Sent,
+    /// A paired peer copied the text and this device wrote it locally.
+    Received,
+}
+
+/// One recently synced clipboard value, shown in the Clipboard view.
+///
+/// The log exists only in memory: clipboard text frequently contains secrets,
+/// so it is never written to the settings or history files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardEntry {
+    pub id: String,
+    /// Full clipboard text, capped at the snippet limit when it was recorded.
+    pub text: String,
+    pub direction: ClipboardDirection,
+    /// Authenticated endpoint id of the peer involved, when there is one.
+    pub peer_id: Option<String>,
     /// Unix epoch milliseconds.
     pub timestamp: u64,
 }

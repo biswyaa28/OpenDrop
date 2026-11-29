@@ -13,7 +13,9 @@ use tokio::sync::{Mutex as TokioMutex, oneshot};
 
 use crate::{
     engine::Engine,
-    models::{AppSettings, Identity, PeerDevice, PhoneNotification, TransferRecord},
+    models::{
+        AppSettings, ClipboardEntry, Identity, PeerDevice, PhoneNotification, TransferRecord,
+    },
     p2p::{self, AppState},
 };
 
@@ -226,6 +228,24 @@ pub async fn push_clipboard_text(
     p2p::push_clipboard_text(&state, text)
         .await
         .map_err(display_error)
+}
+
+/// Recent clipboard values synced in either direction, newest first.
+///
+/// The log is memory-only and bounded; it disappears when the engine stops.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_clipboard_history(
+    state: State<'_, Arc<Engine>>,
+) -> CommandResult<Vec<ClipboardEntry>> {
+    let state = engine(&state).await?;
+    Ok(state.clipboard_entries())
+}
+
+/// Forget every remembered clip and delete the persisted log, if any.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn clear_clipboard_history(state: State<'_, Arc<Engine>>) -> CommandResult<()> {
+    let state = engine(&state).await?;
+    state.clear_clipboard().await.map_err(display_error)
 }
 
 /// Push one notification from Android's `NotificationListenerService` to every

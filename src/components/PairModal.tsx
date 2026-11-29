@@ -321,7 +321,7 @@ export default function PairModal({
       feedback.success();
       onPaired(peer, nickname.trim() || undefined);
     } catch (err) {
-      setError(String(err));
+      setError(humanizeError(String(err)));
       feedback.error();
     } finally {
       setPending(false);

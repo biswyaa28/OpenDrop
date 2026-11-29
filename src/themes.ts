@@ -138,6 +138,7 @@ export interface TabOption {
 export const TABS: TabOption[] = [
   { id: "send", label: "Send" },
   { id: "receive", label: "Receive" },
+  { id: "clipboard", label: "Clipboard" },
   { id: "devices", label: "Devices" },
   { id: "studio", label: "Studio" },
 ];

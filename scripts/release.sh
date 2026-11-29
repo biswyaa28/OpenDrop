@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# Build, sign and publish an OpenDrop release with a static latest.json.
+#
+#   ./scripts/release.sh 0.3.0
+#
+# Requires: node, npx (Tauri CLI), gh (authenticated), the updater private key
+# at ~/.tauri/opendrop.key, and src-tauri/gen/android/keystore.properties.
+set -euo pipefail
+
+VERSION="${1:-}"
+VERSION="${VERSION#v}"
+
+if [[ -z "$VERSION" ]]; then
+  echo "usage: $0 <version>   (for example: ./scripts/release.sh 0.3.0)" >&2
+  exit 1
+fi
+
+if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "error: '$VERSION' is not a semantic version like 0.3.0" >&2
+  exit 1
+fi
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+REPO="biswyaa28/OpenDrop"
+TAG="v${VERSION}"
+OUT_DIR="/tmp/opendrop-release"
+KEY_PATH="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/opendrop.key}"
+NOTES="${RELEASE_NOTES:-OpenDrop ${VERSION}}"
+
+for command in node npx gh; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "error: '$command' is required but was not found on PATH" >&2
+    exit 1
+  fi
+done
+
+if [[ ! -f "$KEY_PATH" ]]; then
+  echo "error: updater signing key not found at $KEY_PATH" >&2
+  echo "       generate one with: npx tauri signer generate -w ~/.tauri/opendrop.key" >&2
+  exit 1
+fi
+
+if [[ ! -f src-tauri/gen/android/keystore.properties ]]; then
+  echo "error: Android release signing is not configured." >&2
+  echo "       expected src-tauri/gen/android/keystore.properties" >&2
+  exit 1
+fi
+
+# Optional shell file holding TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+if [[ -f "$HOME/.tauri/opendrop.env" ]]; then
+  # shellcheck disable=SC1090
+  source "$HOME/.tauri/opendrop.env"
+fi
+
+export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_PATH")"
+
+echo "==> Bumping version to ${VERSION}"
+node -e '
+const fs = require("node:fs");
+const version = process.argv[1];
+
+function update(file, mutate) {
+  if (!fs.existsSync(file)) return;
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  mutate(data);
+  fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
+}
+
+update("package.json", (pkg) => {
+  pkg.version = version;
+});
+update("src-tauri/tauri.conf.json", (conf) => {
+  conf.version = version;
+});
+update("package-lock.json", (lock) => {
+  lock.version = version;
+  if (lock.packages && lock.packages[""]) {
+    lock.packages[""].version = version;
+  }
+});
+' "$VERSION"
+
+echo "==> Building macOS app + DMG (updater artifacts enabled)"
+npx tauri build --bundles dmg,app
+
+DMG="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' -print -quit)"
+APP_TAR="$(find src-tauri/target/release/bundle/macos -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit)"
+APP_SIG="${APP_TAR}.sig"
+
+if [[ -z "$DMG" || ! -f "$DMG" ]]; then
+  echo "error: no DMG was produced under src-tauri/target/release/bundle/dmg" >&2
+  exit 1
+fi
+if [[ -z "$APP_TAR" || ! -f "$APP_TAR" ]]; then
+  echo "error: no updater archive was produced (expected OpenDrop.app.tar.gz)" >&2
+  exit 1
+fi
+if [[ ! -s "$APP_SIG" ]]; then
+  echo "error: missing updater signature at $APP_SIG" >&2
+  exit 1
+fi
+
+echo "==> Building Android APK (arm64)"
+npx tauri android build --apk --target aarch64
+
+APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f \
+  -name '*release*.apk' ! -name '*unsigned*' \
+  \( -path '*arm64*' -o -path '*aarch64*' \) -print -quit)"
+if [[ -z "$APK" ]]; then
+  APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f \
+    -name '*release*.apk' ! -name '*unsigned*' -print -quit)"
+fi
+if [[ -z "$APK" || ! -f "$APK" ]]; then
+  echo "error: no signed release APK was produced under src-tauri/gen/android" >&2
+  exit 1
+fi
+
+echo "==> Collecting release assets in ${OUT_DIR}"
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
+
+DMG_NAME="OpenDrop-v${VERSION}-macos-arm64.dmg"
+APK_NAME="OpenDrop-v${VERSION}-android-arm64.apk"
+
+cp "$DMG" "$OUT_DIR/$DMG_NAME"
+cp "$APP_TAR" "$OUT_DIR/OpenDrop.app.tar.gz"
+cp "$APK" "$OUT_DIR/$APK_NAME"
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+DMG_SHA="$(sha256_of "$OUT_DIR/$DMG_NAME")"
+APP_SHA="$(sha256_of "$OUT_DIR/OpenDrop.app.tar.gz")"
+APK_SHA="$(sha256_of "$OUT_DIR/$APK_NAME")"
+
+{
+  printf '%s  %s\n' "$DMG_SHA" "$DMG_NAME"
+  printf '%s  %s\n' "$APP_SHA" "OpenDrop.app.tar.gz"
+  printf '%s  %s\n' "$APK_SHA" "$APK_NAME"
+} > "$OUT_DIR/SHA256SUMS.txt"
+
+echo "==> Writing latest.json"
+SIGNATURE="$(cat "$APP_SIG")"
+export VERSION SIGNATURE OUT_DIR NOTES APK_SHA
+
+node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+
+const version = process.env.VERSION;
+const base = `https://github.com/biswyaa28/OpenDrop/releases/download/v${version}`;
+
+const manifest = {
+  version,
+  notes: process.env.NOTES,
+  pub_date: new Date().toISOString(),
+  platforms: {
+    "darwin-aarch64": {
+      signature: process.env.SIGNATURE,
+      url: `${base}/OpenDrop.app.tar.gz`,
+    },
+    "android-aarch64": {
+      version,
+      // Android APKs are verified by the Android package manager against the
+      // release keystore; the updater signature field stays empty here.
+      signature: "",
+      url: `${base}/OpenDrop-v${version}-android-arm64.apk`,
+      sha256: process.env.APK_SHA,
+    },
+  },
+};
+
+fs.writeFileSync(
+  path.join(process.env.OUT_DIR, "latest.json"),
+  JSON.stringify(manifest, null, 2) + "\n",
+);
+'
+
+echo "==> Publishing GitHub release ${TAG}"
+ASSETS=(
+  "$OUT_DIR/$DMG_NAME"
+  "$OUT_DIR/OpenDrop.app.tar.gz"
+  "$OUT_DIR/$APK_NAME"
+  "$OUT_DIR/latest.json"
+  "$OUT_DIR/SHA256SUMS.txt"
+)
+
+if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO" --clobber
+  gh release edit "$TAG" --repo "$REPO" --latest
+else
+  gh release create "$TAG" "${ASSETS[@]}" \
+    --repo "$REPO" \
+    --title "OpenDrop ${TAG}" \
+    --notes "$NOTES" \
+    --latest
+fi
+
+echo
+echo "Released ${TAG}"
+echo "  ${OUT_DIR}/latest.json"
+echo "  https://github.com/${REPO}/releases/latest/download/latest.json"

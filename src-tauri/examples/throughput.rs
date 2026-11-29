@@ -34,9 +34,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr, RelayMode, SecretKey, TransportAddr,
-    address_lookup::memory::MemoryLookup,
-    endpoint::presets,
-    protocol::Router,
+    address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router,
 };
 use iroh_blobs::{
     BlobFormat, BlobsProtocol,
@@ -182,7 +180,8 @@ async fn serve() -> Result<()> {
     let controller = controller_arg();
 
     let source = temp_payload(size_mb).await?;
-    let server_dir = std::env::temp_dir().join(format!("opendrop-bench-serve-{}", std::process::id()));
+    let server_dir =
+        std::env::temp_dir().join(format!("opendrop-bench-serve-{}", std::process::id()));
     tokio::fs::create_dir_all(&server_dir).await?;
 
     let (server, _router, tag, addr) = start_server(controller, &server_dir, &source).await?;
@@ -191,7 +190,10 @@ async fn serve() -> Result<()> {
         size_mb,
         controller.label()
     );
-    println!("TICKET={}", BlobTicket::new(addr, tag.hash(), BlobFormat::Raw));
+    println!(
+        "TICKET={}",
+        BlobTicket::new(addr, tag.hash(), BlobFormat::Raw)
+    );
     println!(
         "\nOn the other device:\n  cargo run --profile bench --example throughput -- \
          --pull '<TICKET=...>' --runs 5 --controller {}\n\nCtrl-C to stop.\n",
@@ -237,10 +239,8 @@ async fn pull(ticket: &str) -> Result<()> {
     for run in 1..=runs {
         // A fresh store per run, otherwise a second pull of the same blob is a
         // cache hit rather than a transfer.
-        let dir = std::env::temp_dir().join(format!(
-            "opendrop-bench-pull-{}-{run}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("opendrop-bench-pull-{}-{run}", std::process::id()));
         tokio::fs::create_dir_all(&dir).await?;
         let store = open_store(&dir).await?;
 
@@ -425,7 +425,7 @@ fn median(samples: &[f64]) -> f64 {
     let mut sorted = samples.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let mid = sorted.len() / 2;
-    if sorted.len() % 2 == 0 {
+    if sorted.len().is_multiple_of(2) {
         (sorted[mid - 1] + sorted[mid]) / 2.0
     } else {
         sorted[mid]

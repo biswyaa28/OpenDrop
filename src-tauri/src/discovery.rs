@@ -185,8 +185,27 @@ async fn run(state: Arc<AppState>) -> Result<()> {
                         };
 
                         fullnames.insert(info.get_fullname().to_string(), id.clone());
-                        state.lan_peers.write().await.insert(id, peer);
-                        broadcast(&state).await;
+                        // mDNS refreshes re-resolve the same service repeatedly;
+                        // repaint only when the device itself changed.
+                        let changed = {
+                            let mut peers = state.lan_peers.write().await;
+                            match peers.get_mut(&id) {
+                                Some(existing) => {
+                                    let changed = existing.name != peer.name
+                                        || existing.os != peer.os
+                                        || existing.is_paired != peer.is_paired;
+                                    *existing = peer;
+                                    changed
+                                }
+                                None => {
+                                    peers.insert(id, peer);
+                                    true
+                                }
+                            }
+                        };
+                        if changed {
+                            broadcast(&state).await;
+                        }
                     }
                     ServiceEvent::ServiceRemoved(_, fullname) => {
                         if let Some(id) = fullnames.remove(&fullname) {
@@ -266,9 +285,7 @@ async fn run_beacon(state: Arc<AppState>) -> Result<()> {
         Err(err) => {
             // A second instance (or a dev build beside the release app) may own
             // the port. Broadcasting still lets peers find this device.
-            eprintln!(
-                "opendrop: LAN beacon listener unavailable on {BEACON_PORT}: {err}"
-            );
+            eprintln!("opendrop: LAN beacon listener unavailable on {BEACON_PORT}: {err}");
             None
         }
     };
@@ -372,18 +389,23 @@ async fn handle_beacon(state: &AppState, self_id: &str, payload: &[u8], from: So
         last_seen: now_millis(),
     };
 
+    // Hello packets arrive every couple of seconds; only repaint the UI when
+    // the peer is new or its advertised details actually changed.
     let changed = {
         let mut peers = state.lan_peers.write().await;
-        let changed = match peers.get(&id) {
+        match peers.get_mut(&id) {
             Some(existing) => {
-                existing.name != peer.name
+                let changed = existing.name != peer.name
                     || existing.os != peer.os
-                    || existing.is_paired != peer.is_paired
+                    || existing.is_paired != peer.is_paired;
+                *existing = peer;
+                changed
             }
-            None => true,
-        };
-        peers.insert(id, peer);
-        changed
+            None => {
+                peers.insert(id, peer);
+                true
+            }
+        }
     };
 
     // Hello packets arrive every couple of seconds; only repaint the UI when
@@ -476,10 +498,12 @@ pub(crate) fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
         let Ok(local) = socket.local_addr() else {
             continue;
         };
-        if let IpAddr::V4(ip) = local.ip() {
-            if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_link_local() {
-                found.push(ip);
-            }
+        if let IpAddr::V4(ip) = local.ip()
+            && !ip.is_unspecified()
+            && !ip.is_loopback()
+            && !ip.is_link_local()
+        {
+            found.push(ip);
         }
     }
 

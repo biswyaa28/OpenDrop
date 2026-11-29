@@ -21,6 +21,11 @@ concurrency:
 jobs:
   build-macos:
     runs-on: macos-latest
+    env:
+      # Tauri signs the updater archive (.app.tar.gz) at build time; without
+      # these the in-app updater has nothing to verify against.
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -44,24 +49,39 @@ jobs:
           version=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - run: npx tauri build --bundles dmg
+      - name: Require updater signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${TAURI_SIGNING_PRIVATE_KEY}" || { echo 'TAURI_SIGNING_PRIVATE_KEY secret is required to sign updater artifacts' >&2; exit 1; }
 
-      - name: Rename DMG
-        id: rename
+      - run: npx tauri build --bundles dmg,app
+
+      - name: Collect DMG + updater artifacts
+        id: collect
         shell: bash
         run: |
           set -euo pipefail
           version="${{ steps.version.outputs.version }}"
           dmg=$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n1)
           test -n "$dmg" || { echo "No DMG produced" >&2; exit 1; }
-          out="MonoDrop-${version}-macos-arm64.dmg"
-          cp "$dmg" "$out"
-          echo "dmg=$out" >> "$GITHUB_OUTPUT"
+          cp "$dmg" "OpenDrop-${version}-macos-arm64.dmg"
+
+          app_tar=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.app.tar.gz' | head -n1)
+          test -n "$app_tar" || { echo "No updater archive produced" >&2; exit 1; }
+          test -s "${app_tar}.sig" || { echo "Missing updater signature at ${app_tar}.sig" >&2; exit 1; }
+          cp "$app_tar" OpenDrop.app.tar.gz
+          cp "${app_tar}.sig" OpenDrop.app.tar.gz.sig
+
+          echo "dmg=OpenDrop-${version}-macos-arm64.dmg" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-dmg
-          path: MonoDrop-*-macos-arm64.dmg
+          name: macos
+          path: |
+            OpenDrop-*-macos-arm64.dmg
+            OpenDrop.app.tar.gz
+            OpenDrop.app.tar.gz.sig
           if-no-files-found: error
 
   build-android:
@@ -131,20 +151,26 @@ jobs:
           apk=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | head -n1)
           test -n "$apk" || { echo "No release APK produced" >&2; exit 1; }
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk"
-          out="MonoDrop-${version}-android-arm64.apk"
+          out="OpenDrop-${version}-android-arm64.apk"
           cp "$apk" "$out"
           echo "apk=$out" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: MonoDrop-*-android-arm64.apk
+          path: OpenDrop-*-android-arm64.apk
           if-no-files-found: error
 
   publish-release:
     needs: [build-macos, build-android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -154,13 +180,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          if [ -n "${{ inputs.tag_name }}" ]; then
-            version="${{ inputs.tag_name }}"
-            version="${version#v}"
-          else
-            version=$(git ls-remote --tags origin | awk -F/ '{print $NF}' | grep -v '\^{}' | sort -V | tail -n1)
-            version="${version#v}"
-          fi
+          version=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Generate SHA256SUMS
@@ -168,8 +188,45 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum MonoDrop-*-macos-arm64.dmg MonoDrop-*-android-arm64.apk > SHA256SUMS.txt
+          sha256sum OpenDrop-*-macos-arm64.dmg OpenDrop-*-android-arm64.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Write latest.json
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -s dist/OpenDrop.app.tar.gz.sig || { echo 'missing updater signature (dist/OpenDrop.app.tar.gz.sig)' >&2; exit 1; }
+          signature="$(cat dist/OpenDrop.app.tar.gz.sig)"
+          apk="$(find dist -maxdepth 1 -name 'OpenDrop-*-android-arm64.apk' | head -n1)"
+          test -n "$apk" || { echo 'missing Android APK' >&2; exit 1; }
+          apk_sha="$(sha256sum "$apk" | awk '{print $1}')"
+          export VERSION SIGNATURE="$signature" APK_SHA="$apk_sha"
+          node -e '
+            const fs = require("node:fs");
+            const version = process.env.VERSION;
+            const base = `https://github.com/biswyaa28/OpenDrop/releases/download/v${version}`;
+            const manifest = {
+              version,
+              notes: `OpenDrop ${version}`,
+              pub_date: new Date().toISOString(),
+              platforms: {
+                "darwin-aarch64": {
+                  signature: process.env.SIGNATURE,
+                  url: `${base}/OpenDrop.app.tar.gz`,
+                },
+                "android-aarch64": {
+                  version,
+                  signature: "",
+                  url: `${base}/OpenDrop-v${version}-android-arm64.apk`,
+                  sha256: process.env.APK_SHA,
+                },
+              },
+            };
+            fs.writeFileSync("dist/latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+          cat dist/latest.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -179,15 +236,18 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            dist/MonoDrop-*-macos-arm64.dmg
-            dist/MonoDrop-*-android-arm64.apk
+            dist/OpenDrop-*-macos-arm64.dmg
+            dist/OpenDrop-*-android-arm64.apk
+            dist/OpenDrop.app.tar.gz
+            dist/OpenDrop.app.tar.gz.sig
+            dist/latest.json
             dist/SHA256SUMS.txt
           body: |
             ## Downloads
 
-            - **macOS (Apple silicon):** Download the `.dmg`, open it, and drag MonoDrop to Applications. If Gatekeeper blocks first launch, run:
+            - **macOS (Apple silicon):** Download the `.dmg`, open it, and drag OpenDrop to Applications. If Gatekeeper blocks first launch, run:
               ```bash
-              xattr -cr /Applications/MonoDrop.app
+              xattr -cr /Applications/OpenDrop.app
               ```
             - **Android (arm64, Android 8.0+):** Download the `.apk`. On first install, Android will prompt for **Restricted Settings** — open **Settings > Apps > Special app access > Install unknown apps**, enable it for your browser/file manager, then install. Notification access is optional and enables notification sync.
             - **SHA256SUMS.txt:** Verify downloads with:
@@ -195,4 +255,4 @@ jobs:
               sha256sum -c SHA256SUMS.txt
               ```
 
-            Both devices need MonoDrop to pair and transfer files. See the README for setup and known limits.
+            Both devices need OpenDrop to pair and transfer files. See the README for setup and known limits.
