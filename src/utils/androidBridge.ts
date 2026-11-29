@@ -56,12 +56,29 @@ export interface OpenDropAndroidBridge {
   isNotificationAccessEnabled?(): boolean;
   /** Open the system Notification Access screen. */
   openNotificationAccessSettings?(): void;
+  /** Whether Android will let OpenDrop launch the package installer. */
+  canInstallPackages?(): boolean;
+  /** Open the per-app "Install unknown apps" screen. */
+  openInstallPermissionSettings?(): void;
+  /**
+   * Hand a downloaded APK to the system package installer. The shell wraps the
+   * cache path in a FileProvider URI; the installer process cannot read the
+   * app's private cache directly. Returns false when nothing was launched.
+   */
+  installApk?(apkPath: string): boolean;
 }
 
 /** Callbacks the Android shell invokes on `window.__opendropNative`. */
 export interface OpenDropNativeCallbacks {
   onNotification?: (payload: unknown) => void;
   onClipboardChanged?: (text: unknown) => void;
+  /**
+   * Installer helpers. The shell registers the same bridge instance under both
+   * `__opendropNative` and `OpenDropAndroid`, so these answer from either.
+   */
+  canInstallPackages?: () => boolean;
+  openInstallPermissionSettings?: () => void;
+  installApk?: (apkPath: string) => boolean;
 }
 
 declare global {
@@ -430,10 +447,32 @@ function dispatchNativeEvent(kind: string, payload: unknown) {
 function ensureNativeCallbacks() {
   if (nativeCallbacksInstalled || typeof window === "undefined") return;
   nativeCallbacksInstalled = true;
-  window.__opendropNative = {
+
+  const callbacks: OpenDropNativeCallbacks = {
     onNotification: (payload) => dispatchNativeEvent("notification", payload),
     onClipboardChanged: (text) => dispatchNativeEvent("clipboard", text),
   };
+
+  // On Android the shell injects `__opendropNative` as a Java-backed object,
+  // and those can refuse new properties. Merge onto it when the assignment
+  // takes, and otherwise replace it with a plain object: the shell registers
+  // the same bridge under `OpenDropAndroid`, so its installer methods stay
+  // reachable either way.
+  const host = window as unknown as {
+    __opendropNative?: OpenDropNativeCallbacks;
+  };
+  const existing = host.__opendropNative;
+  if (existing) {
+    try {
+      existing.onNotification = callbacks.onNotification;
+      existing.onClipboardChanged = callbacks.onClipboardChanged;
+      if (existing.onNotification === callbacks.onNotification) return;
+    } catch {
+      // Fall through to the plain-object replacement below.
+    }
+  }
+
+  host.__opendropNative = { ...existing, ...callbacks };
 }
 
 /** Replay anything the shell queued before the callbacks existed. */

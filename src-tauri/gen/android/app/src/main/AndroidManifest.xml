@@ -13,6 +13,10 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- In-app updates hand the downloaded APK to the system package installer.
+         API 26+ additionally requires the per-app "install unknown apps"
+         grant, which the shell asks for before launching the installer. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />

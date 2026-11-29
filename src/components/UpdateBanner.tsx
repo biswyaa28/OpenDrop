@@ -23,8 +23,35 @@ export default function UpdateBanner({
   const percent = progress?.percent ?? null;
   const downloading = phase === "downloading";
   const installing = phase === "installing";
-  const failed = phase === "error";
+  const waiting = phase === "permission";
+  // macOS keeps the retry button after a failed download, so the phase stays
+  // "available" while the error still has to be shown.
+  const failed = phase === "error" || Boolean(error);
   const installLabel = platform === "android" ? "Install Update" : "Install & Relaunch";
+
+  const heading = failed
+    ? "Update failed"
+    : waiting
+      ? "Waiting for install permission"
+      : installing
+        ? `Installing OpenDrop ${info?.version ?? ""}`.trim()
+        : `OpenDrop ${info?.version ?? ""} is available`;
+
+  const meta = failed
+    ? error
+    : waiting
+      ? "Allow OpenDrop to install apps in Settings, then come back."
+      : installing
+        ? platform === "android"
+          ? "Finish the install in Android's package installer."
+          : "Installing — OpenDrop will relaunch."
+        : downloading
+          ? percent === null
+            ? "Downloading the signed update…"
+            : `Downloading ${percent}%`
+          : platform === "android"
+            ? "Tap Install Update to download the signed APK."
+            : "Signed with the OpenDrop release key.";
 
   return (
     <aside
@@ -37,7 +64,7 @@ export default function UpdateBanner({
       <span className="update-banner-icon" aria-hidden>
         {failed ? (
           <TriangleAlert size={15} />
-        ) : downloading || installing ? (
+        ) : downloading || installing || waiting ? (
           <Loader2 size={15} className="spin" />
         ) : (
           <Download size={15} />
@@ -48,24 +75,8 @@ export default function UpdateBanner({
         className="update-banner-copy"
         title={info?.notes ?? undefined}
       >
-        <strong>
-          {failed
-            ? "Update check failed"
-            : `OpenDrop ${info?.version ?? ""} is available`}
-        </strong>
-        <span className="update-banner-meta">
-          {failed
-            ? error
-            : installing
-              ? "Installing — OpenDrop will relaunch."
-              : downloading
-                ? percent === null
-                  ? "Downloading the signed update…"
-                  : `Downloading ${percent}%`
-                : platform === "android"
-                  ? "Tap Install Update to download the signed APK."
-                  : "Signed with the OpenDrop release key."}
-        </span>
+        <strong>{heading}</strong>
+        <span className="update-banner-meta">{meta}</span>
         {downloading && (
           <span
             className={`update-progress ${percent === null ? "is-indeterminate" : ""}`}

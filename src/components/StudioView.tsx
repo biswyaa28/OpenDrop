@@ -558,7 +558,7 @@ export default function StudioView({
                 />
               </span>
             )}
-            {updater.error && updater.phase === "error" && (
+            {updater.error && (
               <span className="update-error">{updater.error}</span>
             )}
           </div>
@@ -583,7 +583,8 @@ export default function StudioView({
               disabled={
                 updater.phase === "checking" ||
                 updater.phase === "downloading" ||
-                updater.phase === "installing"
+                updater.phase === "installing" ||
+                updater.phase === "permission"
               }
             >
               {updater.phase === "checking" ? (
@@ -622,8 +623,10 @@ function updateTitle(updater: Updater): string {
       return `Downloading OpenDrop ${updater.info?.version ?? ""}`;
     case "installing":
       return "Installing update";
+    case "permission":
+      return "Waiting for install permission";
     case "error":
-      return "Could not check for updates";
+      return "Update failed";
     case "up-to-date":
       return "You are up to date";
     default:
@@ -637,16 +640,20 @@ function updateDescription(updater: Updater): string {
       return "Looking for a signed release on GitHub.";
     case "available":
       return updater.platform === "android"
-        ? "The signed APK opens in your browser for an in-place install."
+        ? "The signed APK downloads in-app, then Android's package installer takes over."
         : "The update downloads, installs and relaunches OpenDrop.";
     case "downloading":
       return updater.progress?.percent === null
         ? "Downloading the signed update…"
         : `${updater.progress?.percent ?? 0}% downloaded`;
     case "installing":
-      return "OpenDrop will relaunch as soon as the update is in place.";
+      return updater.platform === "android"
+        ? "Finish the install in Android's package installer."
+        : "OpenDrop will relaunch as soon as the update is in place.";
+    case "permission":
+      return "Allow OpenDrop to install unknown apps in Settings, then return here.";
     case "error":
-      return "The update check did not finish. Try again in a moment.";
+      return "The update did not finish. Try again in a moment.";
     case "up-to-date":
       return `OpenDrop ${updater.currentVersion ?? ""} is the latest release.`;
     default:

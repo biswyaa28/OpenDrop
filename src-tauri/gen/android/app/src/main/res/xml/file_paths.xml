@@ -8,4 +8,9 @@
        exposed the whole of external storage. -->
   <external-path name="opendrop_downloads" path="Download/OpenDrop/" />
   <cache-path name="opendrop_cache" path="shared_in/" />
+  <!-- In-app updates stage the release APK in cache/updates/ and hand it to
+       the system package installer through this same provider. A second
+       <provider> with the FileProvider class would be collapsed into this one
+       by the platform (same ComponentName), so the APK path lives here. -->
+  <cache-path name="apk_updates" path="updates/" />
 </paths>

@@ -61,12 +61,23 @@ futures-util = "0.3"
 fs2 = "0.4"
 libc = "0.2.191"
 
-# In-app updates are a desktop concern: the updater replaces the .app bundle
-# and Android installs a downloaded APK through the system package installer,
-# so neither crate is compiled into the mobile library.
+# macOS in-app updates replace the .app bundle in place, so the plugin is
+# desktop-only. Android streams and verifies its APK itself in
+# `android_update.rs`.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+
+# Android downloads the release APK straight from GitHub into the app cache
+# and verifies its SHA-256 before handing it to the package installer. Only
+# this target needs reqwest's streaming client; the desktop build already has
+# an HTTP stack for P2P, and the WebView cannot write to the cache directory.
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "stream",
+] }
+sha2 = "0.10"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

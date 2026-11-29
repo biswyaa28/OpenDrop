@@ -161,7 +161,12 @@ class MainActivity : TauriActivity() {
     }
     // Do not replace webView.webViewClient: Tauri's https://tauri.localhost/
     // asset loader depends on it.
-    webView.addJavascriptInterface(NativeBridge(), "OpenDropAndroid")
+    // One instance answers under both names: `OpenDropAndroid` is the app's own
+    // bridge, and `__opendropNative` is the object the TypeScript bridge also
+    // merges its notification/clipboard callbacks into.
+    val nativeBridge = NativeBridge()
+    webView.addJavascriptInterface(nativeBridge, "OpenDropAndroid")
+    webView.addJavascriptInterface(nativeBridge, "__opendropNative")
     configureMediaCapture(webView)
     // Replay notifications/clips captured while the WebView was rebuilding.
     OpenDropBridge.attach(this)
@@ -547,6 +552,109 @@ class MainActivity : TauriActivity() {
           .contains(this@MainActivity.packageName)
       } catch (err: Exception) {
         Log.w(TAG, "Could not read notification access", err)
+        false
+      }
+    }
+
+    /**
+     * Whether Android will let OpenDrop hand an APK to the package installer.
+     * Before API 26 the install was always allowed outright.
+     */
+    @JavascriptInterface
+    fun canInstallPackages(): Boolean {
+      return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          this@MainActivity.packageManager.canRequestPackageInstalls()
+        } else {
+          true
+        }
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not read the install-packages permission", err)
+        false
+      }
+    }
+
+    /** Open the per-app "install unknown apps" screen (or app settings). */
+    @JavascriptInterface
+    fun openInstallPermissionSettings() {
+      runOnUiThread {
+        val intent =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+              data = Uri.fromParts("package", this@MainActivity.packageName, null)
+            }
+          } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+              data = Uri.fromParts("package", this@MainActivity.packageName, null)
+            }
+          }
+        try {
+          startActivity(intent)
+        } catch (err: Exception) {
+          Log.w(TAG, "Could not open unknown-sources settings", err)
+        }
+      }
+    }
+
+    /**
+     * Hand a downloaded APK to the system package installer.
+     *
+     * The APK lives in the app cache, which no installer process can read, so
+     * it is shared through the app's FileProvider (`cache/updates/` is declared
+     * in `res/xml/file_paths.xml`).
+     *
+     * A second <provider> with the FileProvider class is not an option: the
+     * platform keys providers by ComponentName, so both entries collapse into
+     * one instance whose authority is whichever declaration wins, and the
+     * installer then rejects the URI with "authority ... does not match".
+     */
+    @JavascriptInterface
+    fun installApk(apkPath: String): Boolean {
+      if (apkPath.isBlank()) return false
+      val apk = File(apkPath)
+      if (!apk.isFile) {
+        Log.w(TAG, "Downloaded APK is missing: $apkPath")
+        return false
+      }
+      return try {
+        val uri =
+          FileProvider.getUriForFile(
+            this@MainActivity,
+            "${this@MainActivity.packageName}.fileprovider",
+            apk,
+          )
+        val intent =
+          Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            // The ClipData entry is what carries the URI grant through the
+            // installer's InstallStart -> InstallStaging hand-off; the data
+            // URI alone loses it.
+            clipData = ClipData.newRawUri("OpenDrop update", uri)
+            addFlags(
+              Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK,
+            )
+          }
+        // A grant issued through an intent flag lives only as long as the
+        // activity that received it. InstallStart finishes before
+        // InstallStaging opens the APK, which left the installer unable to
+        // read the provider ("not exported from UID"). An explicit grant is
+        // bound to the package instead and survives that hand-off.
+        val installerPackage =
+          packageManager
+            .resolveActivity(Intent(intent), PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo
+            ?.packageName
+        if (installerPackage != null) {
+          grantUriPermission(
+            installerPackage,
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
+        startActivity(intent)
+        true
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not launch the package installer", err)
         false
       }
     }

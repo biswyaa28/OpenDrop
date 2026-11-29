@@ -9,9 +9,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { executableDir } from "@tauri-apps/api/path";
 import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { platform } from "@tauri-apps/plugin-os";
 import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";
 
@@ -33,6 +35,8 @@ export type UpdatePhase =
   | "up-to-date"
   | "downloading"
   | "installing"
+  /** Android is waiting for the user to grant "install unknown apps". */
+  | "permission"
   | "error";
 
 export interface UpdateInfo {
@@ -41,6 +45,10 @@ export interface UpdateInfo {
   releasedAt: string | null;
   /** Signed APK download for Android; null on desktop. */
   downloadUrl: string | null;
+  /** Expected APK digest from the release manifest; Android only. */
+  sha256: string | null;
+  /** Exact artifact bytes, so progress is a real percentage from the start. */
+  size: number | null;
 }
 
 export interface UpdateProgress {
@@ -69,7 +77,12 @@ interface LatestManifest {
   pub_date?: unknown;
   platforms?: Record<
     string,
-    { version?: unknown; url?: unknown; sha256?: unknown } | undefined
+    {
+      version?: unknown;
+      url?: unknown;
+      sha256?: unknown;
+      size?: unknown;
+    } | undefined
   >;
 }
 
@@ -116,6 +129,45 @@ function readString(value: unknown): string | null {
     : null;
 }
 
+function readSize(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
+/** Payload the Rust download command emits while streaming the APK. */
+interface AndroidUpdateProgress {
+  downloaded?: unknown;
+  total?: unknown;
+}
+
+type AndroidInstallerBridge = {
+  canInstallPackages?: () => boolean;
+  openInstallPermissionSettings?: () => void;
+  installApk?: (apkPath: string) => boolean;
+};
+
+/**
+ * The Android shell registers the same bridge under `__opendropNative` and
+ * `OpenDropAndroid`, so either carrier can answer for the installer.
+ */
+function androidInstaller(): AndroidInstallerBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return window.__opendropNative ?? window.OpenDropAndroid;
+}
+
+/** Returns false when the APK is gone or no installer could be launched. */
+function launchAndroidInstaller(apkPath: string): boolean {
+  const install = androidInstaller()?.installApk;
+  if (!install) return false;
+  try {
+    return install(apkPath) === true;
+  } catch (error) {
+    console.warn("opendrop: could not start the Android installer", error);
+    return false;
+  }
+}
+
 export function useUpdater(): Updater {
   const [phase, setPhase] = useState<UpdatePhase>("idle");
   const [currentVersion, setCurrentVersion] = useState<string | null>(null);
@@ -130,6 +182,8 @@ export function useUpdater(): Updater {
   const checkingRef = useRef(false);
   const installingRef = useRef(false);
   const infoRef = useRef<UpdateInfo | null>(null);
+  /** Drops the return-from-Settings listeners once the install is launched. */
+  const pendingInstallCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -151,6 +205,7 @@ export function useUpdater(): Updater {
       const update = updateRef.current;
       updateRef.current = null;
       void update?.close().catch(() => undefined);
+      pendingInstallCleanupRef.current?.();
     },
     [],
   );
@@ -216,6 +271,8 @@ export function useUpdater(): Updater {
             notes: readString(manifest.notes),
             releasedAt: readString(manifest.pub_date),
             downloadUrl,
+            sha256: readString(androidEntry?.sha256),
+            size: readSize(androidEntry?.size),
           };
           infoRef.current = next;
           setInfo(next);
@@ -246,11 +303,27 @@ export function useUpdater(): Updater {
         updateRef.current = update;
         versionRef.current = update.currentVersion;
         setCurrentVersion(update.currentVersion);
+        // The plugin only exposes the verified version and body; the byte size
+        // lives in the raw manifest entry for this target.
+        const rawPlatforms =
+          update.rawJson && typeof update.rawJson === "object"
+            ? (update.rawJson.platforms as
+                | Record<string, { size?: unknown } | undefined>
+                | undefined)
+            : undefined;
+        const darwinEntry =
+          rawPlatforms?.["darwin-aarch64"] ??
+          Object.entries(rawPlatforms ?? {}).find(([target]) =>
+            target.startsWith("darwin-"),
+          )?.[1];
+
         const next: UpdateInfo = {
           version: update.version,
           notes: update.body ?? null,
           releasedAt: update.date ?? null,
           downloadUrl: null,
+          sha256: null,
+          size: readSize(darwinEntry?.size),
         };
         infoRef.current = next;
         setInfo(next);
@@ -272,27 +345,121 @@ export function useUpdater(): Updater {
     [updatePlatform],
   );
 
+  /**
+   * Install as soon as the user comes back from the "install unknown apps"
+   * screen. Android only applies that grant when the screen is left, so the
+   * installer cannot be launched in the same turn as the settings intent.
+   */
+  const armAndroidInstall = useCallback((apkPath: string) => {
+    if (typeof window === "undefined") return;
+    pendingInstallCleanupRef.current?.();
+
+    // Focus and visibilitychange can both fire on the way back, and each one
+    // schedules its own attempt. Without this latch the package installer
+    // would be launched twice.
+    let launched = false;
+
+    const cleanup = () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+      pendingInstallCleanupRef.current = null;
+    };
+
+    const attempt = () => {
+      if (launched) return;
+      if (androidInstaller()?.canInstallPackages?.() !== true) return;
+      launched = true;
+      cleanup();
+      if (launchAndroidInstaller(apkPath)) {
+        setPhase("installing");
+        return;
+      }
+      setError("The Android package installer could not be opened.");
+      setPhase("error");
+      setBannerVisible(true);
+    };
+
+    function onReturn() {
+      // The grant lands a beat after the app regains focus.
+      window.setTimeout(attempt, 350);
+    }
+
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    pendingInstallCleanupRef.current = cleanup;
+  }, []);
+
   const installAndRelaunch = useCallback(async () => {
     if (installingRef.current) return;
     setError(null);
 
     if (updatePlatform === "android") {
-      const url = infoRef.current?.downloadUrl;
+      const current = infoRef.current;
+      const url = current?.downloadUrl;
       if (!url) return;
+
       installingRef.current = true;
+      setPhase("downloading");
+      setProgress({ downloaded: 0, total: null, percent: null });
+
+      let unlisten: UnlistenFn | undefined;
       try {
-        // The opener plugin hands the URL to Android's browser, which downloads
-        // the signed APK and launches the system installer.
-        await openUrl(url);
-        setPhase("available");
-      } catch {
-        try {
-          window.open(url, "_blank", "noopener,noreferrer");
-        } catch (error) {
-          setError(errorMessage(error));
-          setPhase("error");
+        // The APK is streamed and hashed in Rust: the WebView cannot write to
+        // the cache directory, and a browser download would bypass the digest
+        // check entirely.
+        unlisten = await listen<AndroidUpdateProgress>(
+          "android-update-progress",
+          (event) => {
+            const downloaded =
+              typeof event.payload?.downloaded === "number"
+                ? event.payload.downloaded
+                : 0;
+            const total = readSize(event.payload?.total);
+            setProgress({
+              downloaded,
+              total,
+              percent:
+                total && downloaded > 0
+                  ? Math.min(100, Math.round((downloaded / total) * 100))
+                  : null,
+            });
+          },
+        );
+
+        const apkPath = await invoke<string>("download_android_update", {
+          url,
+          expectedSha256: current?.sha256 ?? null,
+        });
+
+        setPhase("installing");
+        setProgress({
+          downloaded: current?.size ?? 0,
+          total: current?.size ?? null,
+          percent: 100,
+        });
+
+        const installer = androidInstaller();
+        if (installer?.canInstallPackages?.() === true) {
+          if (!launchAndroidInstaller(apkPath)) {
+            throw new Error(
+              "The Android package installer could not be opened.",
+            );
+          }
+        } else if (installer?.openInstallPermissionSettings) {
+          armAndroidInstall(apkPath);
+          setPhase("permission");
+          installer.openInstallPermissionSettings();
+        } else {
+          throw new Error(
+            "This build cannot install updates; install the APK from the release page.",
+          );
         }
+      } catch (error) {
+        setError(errorMessage(error));
+        setPhase("error");
+        setBannerVisible(true);
       } finally {
+        unlisten?.();
         installingRef.current = false;
       }
       return;
@@ -317,7 +484,13 @@ export function useUpdater(): Updater {
     try {
       await update.downloadAndInstall((event: DownloadEvent) => {
         if (event.event === "Started") {
-          total = event.data.contentLength ?? null;
+          // CDNs that omit Content-Length leave the plugin without a size; the
+          // manifest's exact byte count still gives a real percentage.
+          const reported = event.data.contentLength;
+          total =
+            typeof reported === "number" && reported > 0
+              ? reported
+              : (infoRef.current?.size ?? null);
           setProgress({ downloaded, total, percent: 0 });
           return;
         }
@@ -341,13 +514,25 @@ export function useUpdater(): Updater {
       const { relaunch } = await import("@tauri-apps/plugin-process");
       await relaunch();
     } catch (error) {
-      setError(errorMessage(error));
+      let message = errorMessage(error);
+      try {
+        // The updater replaces the bundle in place, which cannot work while
+        // OpenDrop is still running from a mounted DMG.
+        const dir = await executableDir();
+        if (dir.startsWith("/Volumes/")) {
+          message =
+            "Move OpenDrop.app into /Applications first to enable in-app updates.";
+        }
+      } catch {
+        // Best effort: keep the original error when the path is unavailable.
+      }
+      setError(message);
       setPhase("available");
       setBannerVisible(true);
     } finally {
       installingRef.current = false;
     }
-  }, [check, updatePlatform]);
+  }, [armAndroidInstall, check, updatePlatform]);
 
   const dismiss = useCallback(() => setBannerVisible(false), []);
 

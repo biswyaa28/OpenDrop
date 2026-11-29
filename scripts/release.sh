@@ -141,6 +141,13 @@ DMG_SHA="$(sha256_of "$OUT_DIR/$DMG_NAME")"
 APP_SHA="$(sha256_of "$OUT_DIR/OpenDrop.app.tar.gz")"
 APK_SHA="$(sha256_of "$OUT_DIR/$APK_NAME")"
 
+# Exact artifact sizes: the desktop updater needs them when the CDN omits
+# Content-Length, and Android uses them for progress from the first chunk.
+# `wc -c` is portable across macOS and Linux; the source files are the exact
+# bytes that were just copied into OUT_DIR.
+APP_SIZE="$(wc -c < "$APP_TAR" | tr -d ' ')"
+APK_SIZE="$(wc -c < "$APK" | tr -d ' ')"
+
 {
   printf '%s  %s\n' "$DMG_SHA" "$DMG_NAME"
   printf '%s  %s\n' "$APP_SHA" "OpenDrop.app.tar.gz"
@@ -149,7 +156,7 @@ APK_SHA="$(sha256_of "$OUT_DIR/$APK_NAME")"
 
 echo "==> Writing latest.json"
 SIGNATURE="$(cat "$APP_SIG")"
-export VERSION SIGNATURE OUT_DIR NOTES APK_SHA
+export VERSION SIGNATURE OUT_DIR NOTES APK_SHA APP_SIZE APK_SIZE
 
 node -e '
 const fs = require("node:fs");
@@ -166,6 +173,7 @@ const manifest = {
     "darwin-aarch64": {
       signature: process.env.SIGNATURE,
       url: `${base}/OpenDrop.app.tar.gz`,
+      size: Number(process.env.APP_SIZE),
     },
     "android-aarch64": {
       version,
@@ -174,6 +182,7 @@ const manifest = {
       signature: "",
       url: `${base}/OpenDrop-v${version}-android-arm64.apk`,
       sha256: process.env.APK_SHA,
+      size: Number(process.env.APK_SIZE),
     },
   },
 };

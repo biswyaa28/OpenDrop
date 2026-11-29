@@ -6,6 +6,9 @@ mod p2p;
 mod storage;
 pub mod transport;
 
+#[cfg(target_os = "android")]
+mod android_update;
+
 use engine::Engine;
 use std::sync::Arc;
 use tauri::Manager;
@@ -87,6 +90,52 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
+    // `tauri::generate_handler!` cannot contain `#[cfg]` attributes, so the
+    // Android-only command is spliced in through this wrapper instead of
+    // duplicating the command list for the mobile build.
+    //
+    // The extras are captured as `tt` rather than `path` on purpose: a `path`
+    // metavariable reaches the proc macro wrapped in an invisible group, which
+    // stops it rewriting `commands::name` into `commands::__cmd__name`.
+    macro_rules! opendrop_invoke_handler {
+        ($($extra:tt)*) => {
+            tauri::generate_handler![
+                commands::get_identity,
+                commands::get_settings,
+                commands::update_settings,
+                commands::get_peers,
+                commands::pair_with_peer,
+                commands::get_local_addrs,
+                commands::respond_to_pair_request,
+                commands::remove_paired_peer,
+                commands::send_paths,
+                commands::send_text_snippet,
+                commands::push_clipboard_text,
+                commands::get_clipboard_history,
+                commands::clear_clipboard_history,
+                commands::push_phone_notification,
+                commands::get_phone_notifications,
+                commands::clear_phone_notifications,
+                commands::cancel_transfer,
+                commands::respond_to_offer,
+                commands::decline_offer,
+                commands::get_transfer_history,
+                commands::clear_transfer_history,
+                commands::cleanup_staged_paths,
+                $($extra)*
+            ]
+        };
+    }
+
+    // Bound straight onto the builder: a free-standing `let` leaves the
+    // generated closure's runtime parameter uninferred.
+    #[cfg(target_os = "android")]
+    let builder = builder.invoke_handler(opendrop_invoke_handler!(
+        android_update::download_android_update
+    ));
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.invoke_handler(opendrop_invoke_handler!());
+
     builder
         .setup(|app| {
             // Never boot the network engine here: `setup` runs on the main
@@ -109,30 +158,6 @@ pub fn run() {
             #[cfg(not(desktop))]
             let _ = (window, event);
         })
-        .invoke_handler(tauri::generate_handler![
-            commands::get_identity,
-            commands::get_settings,
-            commands::update_settings,
-            commands::get_peers,
-            commands::pair_with_peer,
-            commands::get_local_addrs,
-            commands::respond_to_pair_request,
-            commands::remove_paired_peer,
-            commands::send_paths,
-            commands::send_text_snippet,
-            commands::push_clipboard_text,
-            commands::get_clipboard_history,
-            commands::clear_clipboard_history,
-            commands::push_phone_notification,
-            commands::get_phone_notifications,
-            commands::clear_phone_notifications,
-            commands::cancel_transfer,
-            commands::respond_to_offer,
-            commands::decline_offer,
-            commands::get_transfer_history,
-            commands::clear_transfer_history,
-            commands::cleanup_staged_paths,
-        ])
         .build(tauri::generate_context!())
         .expect("error while building OpenDrop")
         .run(|app_handle, event| match event {
