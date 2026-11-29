@@ -27,3 +27,7 @@ src-tauri/gen/android/keystore.properties
 *.njsproj
 *.sln
 *.sw?
+
+# Release binaries — distributed via GitHub Releases, never committed
+*.dmg
+*.apk
