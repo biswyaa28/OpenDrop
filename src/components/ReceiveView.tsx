@@ -20,6 +20,7 @@ import { useLocalAddrs } from "../utils/useLocalAddrs";
 import { qrPalette } from "../themes";
 import { openSavedPath, revealSavedPath } from "../utils/open";
 import type { Feedback } from "../utils/feedback";
+import NewtonsCradle from "./ui/NewtonsCradle";
 
 type HistoryFilter = "all" | "received" | "sent" | "failed";
 
@@ -406,7 +407,7 @@ export default function ReceiveView({
 
         {historyLoading ? (
           <div className="history-empty">
-            <Loader2 size={18} className="spin" />
+            <NewtonsCradle size={34} label="Loading transfer history" />
             Loading…
           </div>
         ) : history.length === 0 ? (
