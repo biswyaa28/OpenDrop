@@ -332,6 +332,14 @@ export default function StudioView({
             checked={settings.auto_accept_trusted}
             onChange={(value) => onSave({ auto_accept_trusted: value })}
           />
+          {!androidDownloads && (
+            <SwitchRow
+              icon={<Smartphone size={16} />}
+              title="Quick Share"
+              checked={settings.quick_share_enabled}
+              onChange={(value) => onSave({ quick_share_enabled: value })}
+            />
+          )}
           <SwitchRow
             icon={<Clipboard size={16} />}
             title="Clipboard Sync"

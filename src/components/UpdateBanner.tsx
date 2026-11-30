@@ -39,9 +39,11 @@ export default function UpdateBanner({
 
   const meta = failed
     ? error
-    : downloading && percent !== null
-      ? `${percent}%`
-      : null;
+    : waiting
+      ? 'Turn on "Allow from this source", then return to OpenDrop.'
+      : downloading && percent !== null
+        ? `${percent}%`
+        : null;
 
   return (
     <aside

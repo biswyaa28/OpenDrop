@@ -67,6 +67,15 @@ libc = "0.2.191"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+prost = "0.13"
+p256 = { version = "0.13", features = ["ecdh"] }
+hkdf = "0.12"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+hmac = "0.12"
+rand = "0.8"
+base64 = "0.22"
+thiserror = "2"
 
 # Android downloads the release APK straight from GitHub into the app cache
 # and verifies its SHA-256 before handing it to the package installer. Only

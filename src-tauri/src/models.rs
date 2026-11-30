@@ -22,6 +22,9 @@ pub struct AppSettings {
     pub sound_effects: bool,
     pub haptics: bool,
     pub download_dir: Option<String>,
+    /// Advertise this desktop as an Android Quick Share receiver.
+    #[serde(default = "default_true")]
+    pub quick_share_enabled: bool,
     /// Mirror the OS clipboard across paired devices.
     #[serde(default = "default_true")]
     pub clipboard_sync: bool,
@@ -67,6 +70,7 @@ impl Default for AppSettings {
             sound_effects: false,
             haptics: true,
             download_dir: None,
+            quick_share_enabled: true,
             clipboard_sync: true,
             clipboard_history_persist: false,
             clipboard_history_ttl_hours: default_clipboard_ttl_hours(),
@@ -153,6 +157,11 @@ pub struct TransferOffer {
     pub total_size: u64,
     /// `iroh-blobs` ticket for the collection (endpoint address + hash).
     pub ticket: String,
+    /// Four-digit verification PIN shown by Quick Share. `None` for OpenDrop's
+    /// own P2P transfers, which authenticate with a paired-device trust model
+    /// instead of an out-of-band code.
+    #[serde(default)]
+    pub pin: Option<String>,
 }
 
 /// One completed (or declined/failed) transfer, persisted for the history

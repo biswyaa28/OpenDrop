@@ -19,6 +19,9 @@ use crate::{
     p2p::{self, AppState},
 };
 
+#[cfg(desktop)]
+use tauri::Manager;
+
 type CommandResult<T> = std::result::Result<T, String>;
 
 fn display_error(error: impl std::fmt::Display) -> String {
@@ -42,16 +45,36 @@ pub async fn get_settings(state: State<'_, Arc<Engine>>) -> CommandResult<AppSet
 /// Persist settings. The save and its `settings-updated` event are serialised
 /// together in [`AppState::update_settings`], so simultaneous calls cannot
 /// reorder each other's whole-object writes.
+///
+/// Toggling `quick_share_enabled` starts or stops the desktop receiver in the
+/// same call, so the UI switch is also the listener switch.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn update_settings(
+    _app: tauri::AppHandle,
     state: State<'_, Arc<Engine>>,
     settings: AppSettings,
 ) -> CommandResult<AppSettings> {
-    engine(&state)
-        .await?
+    let current = engine(&state).await?;
+    let _was_enabled = current.storage.settings().await.quick_share_enabled;
+    let saved = current
         .update_settings(settings)
         .await
-        .map_err(display_error)
+        .map_err(display_error)?;
+
+    #[cfg(desktop)]
+    if _was_enabled != saved.quick_share_enabled
+        && let Some(manager) = _app.try_state::<Arc<crate::quickshare::QuickShareManager>>()
+    {
+        if saved.quick_share_enabled {
+            if let Err(err) = manager.start().await {
+                eprintln!("opendrop: Quick Share receiver failed to start: {err:#}");
+            }
+        } else {
+            manager.stop().await;
+        }
+    }
+
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -291,10 +314,19 @@ pub async fn cancel_transfer(
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn respond_to_offer(
+    _app: tauri::AppHandle,
     state: State<'_, Arc<Engine>>,
     transfer_id: String,
     accept: bool,
 ) -> CommandResult<()> {
+    // A Quick Share offer is owned by the receiver, not the P2P engine; the ids
+    // are opaque, so ask the receiver first and fall through when it says no.
+    #[cfg(desktop)]
+    if let Some(manager) = _app.try_state::<Arc<crate::quickshare::QuickShareManager>>()
+        && manager.resolve_offer(&transfer_id, accept)
+    {
+        return Ok(());
+    }
     engine(&state)
         .await?
         .resolve_offer(&transfer_id, accept)
@@ -303,9 +335,16 @@ pub async fn respond_to_offer(
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn decline_offer(
+    _app: tauri::AppHandle,
     state: State<'_, Arc<Engine>>,
     transfer_id: String,
 ) -> CommandResult<()> {
+    #[cfg(desktop)]
+    if let Some(manager) = _app.try_state::<Arc<crate::quickshare::QuickShareManager>>()
+        && manager.resolve_offer(&transfer_id, false)
+    {
+        return Ok(());
+    }
     engine(&state)
         .await?
         .resolve_offer(&transfer_id, false)

@@ -1,16 +1,17 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <!-- Received transfers are exported under files/Downloads on Android, which
-       lives in the app-private files directory. A FileProvider URI is the only
-       way another app can read it. -->
-  <files-path name="opendrop_files" path="." />
+  <!-- App-private files directory (received transfers and exported files).
+       A FileProvider URI is the only way another app can read them. -->
+  <files-path name="files" path="." />
+  <!-- Cache root. `android_update.rs` stages the verified release APK in
+       cache/updates/ and hands it to the system package installer through this
+       provider, so the root has to cover the whole cache directory. -->
+  <cache-path name="cache" path="." />
+  <!-- External app cache. Nothing stages an APK there today, but the root is
+       declared so a future external-cache download can use the same provider
+       without another provider entry. -->
+  <external-cache-path name="external_cache" path="." />
   <!-- Legacy (pre-MediaStore) exports land in the public Download/OpenDrop
        folder. Only that folder is shareable; the previous template entry
        exposed the whole of external storage. -->
-  <external-path name="opendrop_downloads" path="Download/OpenDrop/" />
-  <cache-path name="opendrop_cache" path="shared_in/" />
-  <!-- In-app updates stage the release APK in cache/updates/ and hand it to
-       the system package installer through this same provider. A second
-       <provider> with the FileProvider class would be collapsed into this one
-       by the platform (same ComponentName), so the APK path lives here. -->
-  <cache-path name="apk_updates" path="updates/" />
+  <external-path name="external_downloads" path="Download/OpenDrop/" />
 </paths>

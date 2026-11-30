@@ -19,6 +19,7 @@ export interface AppSettings {
   sound_effects: boolean;
   haptics: boolean;
   download_dir: string | null;
+  quick_share_enabled: boolean;
   /** Mirror the OS clipboard across paired devices. */
   clipboard_sync: boolean;
   /** Keep recent synced clips on disk so the Clipboard view survives restarts. */
@@ -53,6 +54,8 @@ export interface TransferOffer {
   items: TransferItem[];
   total_size: number;
   ticket: string;
+  /** Four-digit Quick Share PIN; absent for OpenDrop's own P2P offers. */
+  pin?: string | null;
 }
 
 export type TransferStatus =

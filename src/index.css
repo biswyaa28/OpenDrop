@@ -2499,6 +2499,31 @@ code {
   overflow: hidden;
 }
 
+.offer-pin {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+}
+
+.offer-pin span {
+  color: var(--ink-muted);
+  font-size: 0.6rem;
+  font-weight: 600;
+}
+
+.offer-pin strong {
+  color: var(--accent);
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+}
+
 .offer-stats > span {
   display: flex;
   flex-direction: column;

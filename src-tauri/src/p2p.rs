@@ -512,6 +512,7 @@ impl AppState {
 
     /// Adopt the current clipboard hash without announcing it, used when the
     /// watcher starts so launch-time clipboard contents are not broadcast.
+    #[cfg(not(target_os = "android"))]
     pub fn set_last_clipboard_hash(&self, hash: Option<String>) {
         match self.last_clipboard_hash.lock() {
             Ok(mut guard) => *guard = hash,
@@ -2147,6 +2148,7 @@ pub async fn send_transfer(
         items: prepared.items.clone(),
         total_size: prepared.total_size,
         ticket: ticket.to_string(),
+        pin: None,
     };
 
     let label = offer_label(&offer);

@@ -1,0 +1,948 @@
+//! Quick Share receive state machine for one TCP connection.
+//!
+//! Android layers three protocols: Nearby Connections (offline frames on the
+//! wire), UKEY2/SecureMessage (the encryption), and Quick Share (the file
+//! metadata and accept/reject frames, themselves carried inside `BYTES`
+//! payloads). This module drives all three from the receiving side.
+
+use std::{
+    collections::HashMap,
+    io::SeekFrom,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use prost::Message;
+use rand::RngCore;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
+    sync::{mpsc, oneshot},
+};
+use uuid::Uuid;
+
+use crate::models::TransferProgressEvent;
+
+use super::{
+    proto::{self, nc, share},
+    ukey2::{self, SessionKeys},
+};
+
+/// A single frame larger than this is treated as a protocol error instead of
+/// allocating without bound.
+const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+/// How long `OfferModal` has to answer before the sender is told no.
+const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
+/// Android drops a connection that stops answering keep-alives.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// One file advertised in the Quick Share introduction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingFile {
+    pub name: String,
+    pub size: u64,
+    pub payload_id: i64,
+}
+
+/// Everything the UI needs to show an incoming-offer sheet.
+#[derive(Debug, Clone)]
+pub struct OfferInfo {
+    pub transfer_id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub sender_os: String,
+    pub files: Vec<IncomingFile>,
+    pub total_size: u64,
+    /// The four digits derived from the UKEY2 authentication string.
+    pub pin: String,
+}
+
+/// Events the transport layer hands to the Tauri bridge.
+pub enum ReceiverEvent {
+    Offer {
+        offer: OfferInfo,
+        decision: oneshot::Sender<bool>,
+    },
+    Progress(TransferProgressEvent),
+}
+
+pub struct ReceiverConfig {
+    pub downloads_dir: PathBuf,
+}
+
+struct ReceivedFile {
+    path: PathBuf,
+    file: tokio::fs::File,
+    name: String,
+    size: u64,
+    received: u64,
+    done: bool,
+}
+
+/// Serve one inbound TCP connection until the transfer finishes, is declined
+/// or fails. The returned error always leaves the filesystem clean: any file
+/// created for this connection is removed unless it completed byte-for-byte.
+pub async fn serve<S>(
+    stream: S,
+    config: ReceiverConfig,
+    events: mpsc::UnboundedSender<ReceiverEvent>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+
+    // --- plaintext connection request + UKEY2 --------------------------------
+    let first = read_frame(&mut reader)
+        .await
+        .context("reading the first Quick Share frame")?;
+    let (sender_id, sender_name, client_init) = match parse_connection_request(&first) {
+        Some((id, name)) => (
+            id,
+            name,
+            read_frame(&mut reader)
+                .await
+                .context("reading UKEY2 ClientInit")?,
+        ),
+        None => ("quickshare".to_string(), "Nearby Device".to_string(), first),
+    };
+
+    let (handshake, server_init) =
+        ukey2::ServerHandshake::accept(&client_init).context("parsing UKEY2 ClientInit")?;
+    write_frame(&mut writer, &server_init)
+        .await
+        .context("sending UKEY2 ServerInit")?;
+    let finish = read_frame(&mut reader)
+        .await
+        .context("reading UKEY2 ClientFinish")?;
+    let keys = handshake
+        .finish(&finish)
+        .context("completing the UKEY2 handshake")?;
+    let pin = keys.pin.clone();
+
+    // --- plaintext connection response --------------------------------------
+    // Android and NearDrop both send this once the keys exist. Sending ours
+    // immediately means a client that waits for the server cannot deadlock.
+    write_frame(&mut writer, &nc_connection_response().encode_to_vec())
+        .await
+        .context("sending the Nearby Connections response")?;
+
+    let mut pending_secure = None;
+    for _ in 0..4 {
+        let raw = read_frame(&mut reader).await?;
+        if proto::SecureMessage::decode(raw.as_slice()).is_ok() {
+            pending_secure = Some(raw);
+            break;
+        }
+    }
+    let pending_secure =
+        pending_secure.ok_or_else(|| anyhow!("sender never started the encrypted channel"))?;
+
+    // --- encrypted handshake: paired key encryption/result ------------------
+    let mut send_seq = 0i32;
+    let mut recv_seq = 0i32;
+    send_sharing_frame(
+        &mut writer,
+        &keys,
+        &mut send_seq,
+        &sharing_paired_key_encryption(),
+    )
+    .await?;
+
+    let mut bytes = HashMap::<i64, Vec<u8>>::new();
+    let mut result_sent = false;
+    let mut queued = Some(pending_secure);
+    let introduction = loop {
+        let frame = read_secure_offline(&mut reader, &keys, &mut recv_seq, queued.take()).await?;
+        let v1 = frame.v1.unwrap_or_default();
+
+        if v1.keep_alive.is_some() {
+            send_offline_frame(&mut writer, &keys, &mut send_seq, &keep_alive_ack()).await?;
+            continue;
+        }
+        if v1.disconnection.is_some() {
+            bail!("sender disconnected before the introduction");
+        }
+
+        let Some(transfer) = v1.payload_transfer else {
+            continue;
+        };
+        if transfer.packet_type == Some(nc::PacketType::Control as i32) {
+            if let Some(control) = transfer.control_message
+                && is_cancel(&control)
+            {
+                bail!("sender cancelled the transfer");
+            }
+            continue;
+        }
+        let Some(header) = transfer.payload_header else {
+            continue;
+        };
+        if header.r#type.unwrap_or(nc::PayloadType::Bytes as i32)
+            != nc::PayloadType::Bytes as i32
+        {
+            continue;
+        }
+        let Some(chunk) = transfer.payload_chunk else {
+            continue;
+        };
+        let id = header.id.ok_or_else(|| anyhow!("payload without an id"))?;
+        let Some(payload) = feed_bytes(
+            &mut bytes,
+            id,
+            chunk.offset.unwrap_or(0),
+            chunk.body.as_deref().unwrap_or(&[]),
+            chunk.flags.unwrap_or(0) & nc::LAST_CHUNK != 0,
+        )?
+        else {
+            continue;
+        };
+
+        let frame =
+            share::Frame::decode(payload.as_slice()).context("decoding a Quick Share frame")?;
+        let v1 = frame.v1.unwrap_or_default();
+        if v1.paired_key_encryption.is_some()
+            || v1.r#type == Some(share::FrameType::PairedKeyEncryption as i32)
+        {
+            if !result_sent {
+                send_sharing_frame(
+                    &mut writer,
+                    &keys,
+                    &mut send_seq,
+                    &sharing_paired_key_result_unable(),
+                )
+                .await?;
+                result_sent = true;
+            }
+        } else if let Some(introduction) = v1.introduction {
+            break introduction;
+        } else if v1.r#type == Some(share::FrameType::Cancel as i32) {
+            bail!("sender cancelled the transfer");
+        }
+    };
+
+    // --- introduction -> user decision --------------------------------------
+    let files = parse_files(&introduction)?;
+    if files.is_empty() {
+        bail!("introduction contained no files");
+    }
+    let total_size = files
+        .iter()
+        .fold(0u64, |total, file| total.saturating_add(file.size));
+    let label = offer_label(&files);
+    let transfer_id = Uuid::new_v4().to_string();
+
+    emit_progress(
+        &events,
+        progress_event(&transfer_id, &label, 0, total_size, 0, "offering", None),
+    );
+
+    let (decision_tx, mut decision_rx) = oneshot::channel();
+    if events
+        .send(ReceiverEvent::Offer {
+            offer: OfferInfo {
+                transfer_id: transfer_id.clone(),
+                sender_id,
+                sender_name,
+                sender_os: "android".to_string(),
+                files: files.clone(),
+                total_size,
+                pin,
+            },
+            decision: decision_tx,
+        })
+        .is_err()
+    {
+        // No UI attached (shutdown in progress); refuse instead of hanging.
+        let _ = send_sharing_frame(
+            &mut writer,
+            &keys,
+            &mut send_seq,
+            &sharing_connection_response(share::ResponseStatus::Reject),
+        )
+        .await;
+        return Ok(());
+    }
+
+    let accepted = wait_for_decision(&mut decision_rx, &mut writer, &keys, &mut send_seq).await?;
+    if !accepted {
+        let _ = send_sharing_frame(
+            &mut writer,
+            &keys,
+            &mut send_seq,
+            &sharing_connection_response(share::ResponseStatus::Reject),
+        )
+        .await;
+        let _ = send_disconnection(&mut writer, &keys, &mut send_seq).await;
+        emit_progress(
+            &events,
+            progress_event(&transfer_id, &label, 0, total_size, 0, "declined", None),
+        );
+        return Ok(());
+    }
+
+    let mut sinks = match prepare_files(&config.downloads_dir, &files).await {
+        Ok(sinks) => sinks,
+        Err(err) => {
+            let _ = send_sharing_frame(
+                &mut writer,
+                &keys,
+                &mut send_seq,
+                &sharing_connection_response(share::ResponseStatus::NotEnoughSpace),
+            )
+            .await;
+            emit_progress(
+                &events,
+                progress_event(
+                    &transfer_id,
+                    &label,
+                    0,
+                    total_size,
+                    0,
+                    "failed",
+                    Some(err.to_string()),
+                ),
+            );
+            return Err(err);
+        }
+    };
+
+    send_sharing_frame(
+        &mut writer,
+        &keys,
+        &mut send_seq,
+        &sharing_connection_response(share::ResponseStatus::Accept),
+    )
+    .await?;
+
+    // --- file payloads -------------------------------------------------------
+    let mut transfer_bytes = HashMap::<i64, Vec<u8>>::new();
+    let started = Instant::now();
+    let mut received = 0u64;
+    let outcome: Result<()> = async {
+        loop {
+            let frame =
+                read_secure_offline(&mut reader, &keys, &mut recv_seq, None).await?;
+            let v1 = frame.v1.unwrap_or_default();
+
+            if v1.keep_alive.is_some() {
+                send_offline_frame(&mut writer, &keys, &mut send_seq, &keep_alive_ack()).await?;
+                continue;
+            }
+            if v1.disconnection.is_some() {
+                if sinks.values().all(|sink| sink.done) {
+                    return Ok(());
+                }
+                bail!("sender disconnected mid-transfer");
+            }
+
+            let Some(transfer) = v1.payload_transfer else {
+                continue;
+            };
+            if transfer.packet_type == Some(nc::PacketType::Control as i32) {
+                if let Some(control) = transfer.control_message
+                    && is_cancel(&control)
+                {
+                    bail!("sender cancelled the transfer");
+                }
+                continue;
+            }
+            let Some(header) = transfer.payload_header else {
+                continue;
+            };
+            let id = header.id.ok_or_else(|| anyhow!("payload chunk without an id"))?;
+            let payload_type = header.r#type.unwrap_or(nc::PayloadType::Bytes as i32);
+
+            if payload_type == nc::PayloadType::Bytes as i32 {
+                // Post-accept BYTES payloads are progress/ack chatter we do not
+                // consume, but they must still be drained to keep offsets sane.
+                if let Some(chunk) = transfer.payload_chunk {
+                    let _ = feed_bytes(
+                        &mut transfer_bytes,
+                        id,
+                        chunk.offset.unwrap_or(0),
+                        chunk.body.as_deref().unwrap_or(&[]),
+                        chunk.flags.unwrap_or(0) & nc::LAST_CHUNK != 0,
+                    )?;
+                }
+                continue;
+            }
+            if payload_type != nc::PayloadType::File as i32 {
+                continue;
+            }
+
+            let Some(chunk) = transfer.payload_chunk else {
+                continue;
+            };
+            let offset = chunk.offset.ok_or_else(|| anyhow!("file chunk without an offset"))?;
+            let body = chunk.body.as_deref().unwrap_or(&[]);
+            let sink = sinks
+                .get_mut(&id)
+                .ok_or_else(|| anyhow!("unknown file payload id {id}"))?;
+            if offset < 0 || offset as u64 != sink.received {
+                bail!(
+                    "out-of-order chunk for {}: got {offset}, expected {}",
+                    sink.name,
+                    sink.received
+                );
+            }
+            if sink.received + body.len() as u64 > sink.size {
+                bail!("{} exceeded its declared size", sink.name);
+            }
+
+            if !body.is_empty() {
+                sink.file.seek(SeekFrom::Start(offset as u64)).await?;
+                sink.file.write_all(body).await?;
+                sink.received += body.len() as u64;
+                received += body.len() as u64;
+                let elapsed = started.elapsed().as_secs_f64().max(0.001);
+                let speed = (received as f64 / elapsed) as u64;
+                emit_progress(
+                    &events,
+                    progress_event(
+                        &transfer_id,
+                        &sink.name,
+                        received,
+                        total_size,
+                        speed,
+                        "transferring",
+                        None,
+                    ),
+                );
+            }
+            if chunk.flags.unwrap_or(0) & nc::LAST_CHUNK != 0 {
+                sink.file.flush().await?;
+                sink.done = true;
+            }
+
+            if sinks.values().all(|sink| sink.done) {
+                return Ok(());
+            }
+        }
+    }
+    .await;
+
+    let outcome = match outcome {
+        Ok(()) => {
+            if let Some(short) = sinks
+                .values()
+                .find(|sink| sink.received != sink.size)
+                .map(|sink| (sink.name.clone(), sink.received, sink.size))
+            {
+                Err(anyhow!(
+                    "{} ended at {} of {} bytes",
+                    short.0,
+                    short.1,
+                    short.2
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        Err(err) => Err(err),
+    };
+
+    if let Err(err) = outcome {
+        cleanup_sinks(&mut sinks).await;
+        emit_progress(
+            &events,
+            progress_event(
+                &transfer_id,
+                &label,
+                0,
+                total_size,
+                0,
+                "failed",
+                Some(err.to_string()),
+            ),
+        );
+        return Err(err);
+    }
+
+    // Drop the writers without deleting anything: the files are complete.
+    sinks.clear();
+    emit_progress(
+        &events,
+        progress_event(
+            &transfer_id,
+            &label,
+            total_size,
+            total_size,
+            0,
+            "completed",
+            None,
+        ),
+    );
+    let _ = send_disconnection(&mut writer, &keys, &mut send_seq).await;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Framing and secure-message helpers
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn read_frame<R>(reader: &mut R) -> Result<Vec<u8>>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut length = [0u8; 4];
+    reader.read_exact(&mut length).await?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length == 0 || length > MAX_FRAME_BYTES {
+        bail!("invalid frame length {length}");
+    }
+    let mut payload = vec![0u8; length];
+    reader.read_exact(&mut payload).await?;
+    Ok(payload)
+}
+
+pub(crate) async fn write_frame<W>(writer: &mut W, payload: &[u8]) -> Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    writer
+        .write_all(&(payload.len() as u32).to_be_bytes())
+        .await?;
+    writer.write_all(payload).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+pub(crate) async fn send_offline_frame<W>(
+    writer: &mut W,
+    keys: &SessionKeys,
+    sequence: &mut i32,
+    frame: &nc::OfflineFrame,
+) -> Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    *sequence += 1;
+    let sealed = ukey2::seal(keys, *sequence, &frame.encode_to_vec())?;
+    write_frame(writer, &sealed).await
+}
+
+pub(crate) async fn read_secure_offline<R>(
+    reader: &mut R,
+    keys: &SessionKeys,
+    sequence: &mut i32,
+    queued: Option<Vec<u8>>,
+) -> Result<nc::OfflineFrame>
+where
+    R: AsyncRead + Unpin,
+{
+    let raw = match queued {
+        Some(raw) => raw,
+        None => read_frame(reader).await?,
+    };
+    *sequence += 1;
+    let plain = ukey2::open(keys, *sequence, &raw)?;
+    nc::OfflineFrame::decode(plain.as_slice()).context("decoding a Nearby Connections frame")
+}
+
+/// Send a Quick Share frame the way Android does: the serialized frame travels
+/// as a `BYTES` payload split into a data chunk and an empty `LAST_CHUNK`.
+pub(crate) async fn send_sharing_frame<W>(
+    writer: &mut W,
+    keys: &SessionKeys,
+    sequence: &mut i32,
+    frame: &share::Frame,
+) -> Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    let payload_id = i64::from(rand::random::<u32>());
+    let body = frame.encode_to_vec();
+    let header = nc::PayloadHeader {
+        id: Some(payload_id),
+        r#type: Some(nc::PayloadType::Bytes as i32),
+        total_size: Some(body.len() as i64),
+        ..Default::default()
+    };
+
+    let data = nc::PayloadTransferFrame {
+        packet_type: Some(nc::PacketType::Data as i32),
+        payload_header: Some(header.clone()),
+        payload_chunk: Some(nc::PayloadChunk {
+            flags: Some(0),
+            offset: Some(0),
+            body: Some(body.clone()),
+            index: None,
+        }),
+        control_message: None,
+    };
+    send_offline_frame(writer, keys, sequence, &offline_frame(payload(data))).await?;
+
+    let last = nc::PayloadTransferFrame {
+        packet_type: Some(nc::PacketType::Data as i32),
+        payload_header: Some(header),
+        payload_chunk: Some(nc::PayloadChunk {
+            flags: Some(nc::LAST_CHUNK),
+            offset: Some(body.len() as i64),
+            body: None,
+            index: None,
+        }),
+        control_message: None,
+    };
+    send_offline_frame(writer, keys, sequence, &offline_frame(payload(last))).await
+}
+
+pub(crate) fn offline_frame(v1: nc::V1Frame) -> nc::OfflineFrame {
+    nc::OfflineFrame {
+        version: Some(nc::Version::V1 as i32),
+        v1: Some(v1),
+    }
+}
+
+pub(crate) fn sharing_frame(v1: share::V1Frame) -> share::Frame {
+    share::Frame {
+        version: Some(share::Version::V1 as i32),
+        v1: Some(v1),
+    }
+}
+
+fn payload(frame: nc::PayloadTransferFrame) -> nc::V1Frame {
+    nc::V1Frame {
+        r#type: Some(nc::FrameType::PayloadTransfer as i32),
+        payload_transfer: Some(frame),
+        ..Default::default()
+    }
+}
+
+fn nc_connection_response() -> nc::OfflineFrame {
+    offline_frame(nc::V1Frame {
+        r#type: Some(nc::FrameType::ConnectionResponse as i32),
+        connection_response: Some(nc::ConnectionResponseFrame {
+            status: Some(0),
+            handshake_data: None,
+            response: Some(nc::ResponseStatus::Accept as i32),
+        }),
+        ..Default::default()
+    })
+}
+
+fn keep_alive_ack() -> nc::OfflineFrame {
+    offline_frame(nc::V1Frame {
+        r#type: Some(nc::FrameType::KeepAlive as i32),
+        keep_alive: Some(nc::KeepAliveFrame {
+            ack: Some(true),
+            seq_num: None,
+        }),
+        ..Default::default()
+    })
+}
+
+fn disconnection() -> nc::OfflineFrame {
+    offline_frame(nc::V1Frame {
+        r#type: Some(nc::FrameType::Disconnection as i32),
+        disconnection: Some(nc::DisconnectionFrame {
+            request_safe_to_disconnect: None,
+            ack_safe_to_disconnect: None,
+        }),
+        ..Default::default()
+    })
+}
+
+async fn send_disconnection<W>(
+    writer: &mut W,
+    keys: &SessionKeys,
+    sequence: &mut i32,
+) -> Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    send_offline_frame(writer, keys, sequence, &disconnection()).await
+}
+
+fn sharing_paired_key_encryption() -> share::Frame {
+    let mut signed = [0u8; 72];
+    let mut secret = [0u8; 6];
+    let mut rng = rand::thread_rng();
+    rng.fill_bytes(&mut signed);
+    rng.fill_bytes(&mut secret);
+    sharing_frame(share::V1Frame {
+        r#type: Some(share::FrameType::PairedKeyEncryption as i32),
+        paired_key_encryption: Some(share::PairedKeyEncryptionFrame {
+            signed_data: Some(signed.to_vec()),
+            secret_id_hash: Some(secret.to_vec()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+fn sharing_paired_key_result_unable() -> share::Frame {
+    sharing_frame(share::V1Frame {
+        r#type: Some(share::FrameType::PairedKeyResult as i32),
+        paired_key_result: Some(share::PairedKeyResultFrame {
+            status: Some(share::PairedKeyStatus::Unable as i32),
+            os_type: None,
+        }),
+        ..Default::default()
+    })
+}
+
+fn sharing_connection_response(status: share::ResponseStatus) -> share::Frame {
+    sharing_frame(share::V1Frame {
+        r#type: Some(share::FrameType::Response as i32),
+        connection_response: Some(share::ConnectionResponseFrame {
+            status: Some(status as i32),
+        }),
+        ..Default::default()
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Parsing helpers
+// ---------------------------------------------------------------------------
+
+fn parse_connection_request(raw: &[u8]) -> Option<(String, String)> {
+    let frame = nc::OfflineFrame::decode(raw).ok()?;
+    let request = frame.v1?.connection_request?;
+    let name = request
+        .endpoint_info
+        .as_deref()
+        .and_then(endpoint_name)
+        .or(request.endpoint_name)
+        .unwrap_or_else(|| "Nearby Device".to_string());
+    let id = request
+        .endpoint_id
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "quickshare".to_string());
+    Some((id, name))
+}
+
+/// Byte 0 is a type bitfield, bytes 1..17 are identification material, byte 17
+/// is the name length and the name follows. Same layout as the mDNS `n` TXT.
+fn endpoint_name(info: &[u8]) -> Option<String> {
+    if info.len() < 18 {
+        return None;
+    }
+    let length = info[17] as usize;
+    let name = info.get(18..18 + length)?;
+    let name = std::str::from_utf8(name).ok()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn parse_files(introduction: &share::IntroductionFrame) -> Result<Vec<IncomingFile>> {
+    let mut files = Vec::with_capacity(introduction.file_metadata.len());
+    let mut seen = std::collections::HashSet::new();
+    for metadata in &introduction.file_metadata {
+        let Some(name) = metadata
+            .name
+            .as_deref()
+            .and_then(sanitize_file_name)
+        else {
+            continue;
+        };
+        let payload_id = metadata
+            .payload_id
+            .ok_or_else(|| anyhow!("file metadata without a payload id"))?;
+        if !seen.insert(payload_id) {
+            bail!("duplicate file payload id {payload_id}");
+        }
+        files.push(IncomingFile {
+            name,
+            size: metadata.size.unwrap_or(0).max(0) as u64,
+            payload_id,
+        });
+    }
+    Ok(files)
+}
+
+fn sanitize_file_name(name: &str) -> Option<String> {
+    let name = name
+        .rsplit(|character| character == '/' || character == '\\')
+        .next()
+        .unwrap_or(name)
+        .trim();
+    if name.is_empty() || name == "." || name == ".." {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn offer_label(files: &[IncomingFile]) -> String {
+    match files {
+        [only] => only.name.clone(),
+        [] => "Transfer".to_string(),
+        many => format!("{} files", many.len()),
+    }
+}
+
+fn is_cancel(control: &nc::ControlMessage) -> bool {
+    matches!(
+        control.event,
+        Some(event)
+            if event == nc::ControlEvent::PayloadCanceled as i32
+                || event == nc::ControlEvent::PayloadError as i32
+    )
+}
+
+fn feed_bytes(
+    buffers: &mut HashMap<i64, Vec<u8>>,
+    id: i64,
+    offset: i64,
+    body: &[u8],
+    last: bool,
+) -> Result<Option<Vec<u8>>> {
+    if offset < 0 {
+        bail!("negative payload offset");
+    }
+    let expected = buffers.get(&id).map_or(0, |buffer| buffer.len() as i64);
+    if expected != offset {
+        buffers.remove(&id);
+        bail!("out-of-order payload chunk");
+    }
+    let buffer = buffers.entry(id).or_default();
+    buffer.extend_from_slice(body);
+    if last {
+        Ok(buffers.remove(&id))
+    } else {
+        Ok(None)
+    }
+}
+
+fn progress_event(
+    transfer_id: &str,
+    file_name: &str,
+    bytes_transferred: u64,
+    total_bytes: u64,
+    speed_bps: u64,
+    status: &str,
+    error: Option<String>,
+) -> TransferProgressEvent {
+    TransferProgressEvent {
+        transfer_id: transfer_id.to_string(),
+        direction: "receive".to_string(),
+        file_name: file_name.to_string(),
+        bytes_transferred,
+        total_bytes,
+        speed_bps,
+        connection_type: "direct".to_string(),
+        status: status.to_string(),
+        error,
+    }
+}
+
+fn emit_progress(
+    events: &mpsc::UnboundedSender<ReceiverEvent>,
+    event: TransferProgressEvent,
+) {
+    let _ = events.send(ReceiverEvent::Progress(event));
+}
+
+async fn wait_for_decision<W>(
+    decision: &mut oneshot::Receiver<bool>,
+    writer: &mut W,
+    keys: &SessionKeys,
+    sequence: &mut i32,
+) -> Result<bool>
+where
+    W: AsyncWrite + Unpin,
+{
+    let mut ticker = tokio::time::interval(KEEPALIVE_INTERVAL);
+    ticker.tick().await; // the first tick is immediate; skip it
+    let deadline = tokio::time::sleep(DECISION_TIMEOUT);
+    tokio::pin!(deadline);
+
+    loop {
+        tokio::select! {
+            answer = &mut *decision => return Ok(answer.unwrap_or(false)),
+            _ = ticker.tick() => {
+                if send_offline_frame(writer, keys, sequence, &keep_alive_ack()).await.is_err() {
+                    return Ok(false);
+                }
+            }
+            _ = &mut deadline => return Ok(false),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Destination files
+// ---------------------------------------------------------------------------
+
+async fn prepare_files(
+    directory: &Path,
+    files: &[IncomingFile],
+) -> Result<HashMap<i64, ReceivedFile>> {
+    tokio::fs::create_dir_all(directory)
+        .await
+        .with_context(|| format!("creating {}", directory.display()))?;
+
+    let mut sinks = HashMap::with_capacity(files.len());
+    let mut claimed = std::collections::HashSet::new();
+    let prepared: Result<()> = async {
+        for file in files {
+            let target = unique_path(directory, &file.name, &mut claimed).await;
+            let handle = tokio::fs::File::create(&target)
+                .await
+                .with_context(|| format!("creating {}", target.display()))?;
+            sinks.insert(
+                file.payload_id,
+                ReceivedFile {
+                    path: target,
+                    file: handle,
+                    name: file.name.clone(),
+                    size: file.size,
+                    received: 0,
+                    done: false,
+                },
+            );
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = prepared {
+        // A failure half-way through must not leave the earlier empty files
+        // behind: the sender is about to be told the transfer was declined.
+        cleanup_sinks(&mut sinks).await;
+        return Err(err);
+    }
+    Ok(sinks)
+}
+
+/// `name`, then `name (1).ext`, `name (2).ext`, ... Neither an existing file on
+/// disk nor another file in the same introduction may be overwritten.
+async fn unique_path(
+    directory: &Path,
+    name: &str,
+    claimed: &mut std::collections::HashSet<PathBuf>,
+) -> PathBuf {
+    let candidate = directory.join(name);
+    if !claimed.contains(&candidate) && !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
+        claimed.insert(candidate.clone());
+        return candidate;
+    }
+
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let extension = path
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+    for index in 1u32.. {
+        let candidate = directory.join(format!("{stem} ({index}){extension}"));
+        if !claimed.contains(&candidate)
+            && !tokio::fs::try_exists(&candidate).await.unwrap_or(false)
+        {
+            claimed.insert(candidate.clone());
+            return candidate;
+        }
+    }
+    unreachable!("u32 name suffixes are finite")
+}
+
+async fn cleanup_sinks(sinks: &mut HashMap<i64, ReceivedFile>) {
+    let files: Vec<ReceivedFile> = sinks.drain().map(|(_, sink)| sink).collect();
+    for sink in files {
+        drop(sink.file);
+        let _ = tokio::fs::remove_file(&sink.path).await;
+    }
+}

@@ -18,6 +18,23 @@
          grant, which the shell asks for before launching the installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Android 11+ package visibility. Without this block the shell cannot see
+         the system package installer: resolveActivity()/queryIntentActivities()
+         return null, the explicit FileProvider grant is skipped, and the
+         installer later fails to read the APK ("not exported from UID").
+         The <intent> entry is what the platform matches for the VIEW intent we
+         launch; the explicit <package> entries additionally cover OEM
+         installers (Samsung One UI) that hide behind their own filters. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+        <package android:name="com.android.packageinstaller" />
+        <package android:name="com.google.android.packageinstaller" />
+        <package android:name="com.samsung.android.packageinstaller" />
+    </queries>
+
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 

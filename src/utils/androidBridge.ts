@@ -63,9 +63,14 @@ export interface OpenDropAndroidBridge {
   /**
    * Hand a downloaded APK to the system package installer. The shell wraps the
    * cache path in a FileProvider URI; the installer process cannot read the
-   * app's private cache directly. Returns false when nothing was launched.
+   * app's private cache directly.
+   *
+   * Returns an empty string when the installer was launched, otherwise a
+   * user-facing message (missing APK, missing "install unknown apps" grant, or
+   * the real exception from `startActivity`). Older shells return a boolean,
+   * so callers must accept both shapes.
    */
-  installApk?(apkPath: string): boolean;
+  installApk?(apkPath: string): string | boolean;
 }
 
 /** Callbacks the Android shell invokes on `window.__opendropNative`. */
@@ -78,7 +83,8 @@ export interface OpenDropNativeCallbacks {
    */
   canInstallPackages?: () => boolean;
   openInstallPermissionSettings?: () => void;
-  installApk?: (apkPath: string) => boolean;
+  /** Empty string/true means launched; any other string is a user-facing error. */
+  installApk?: (apkPath: string) => string | boolean;
 }
 
 declare global {

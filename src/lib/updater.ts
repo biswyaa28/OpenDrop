@@ -26,6 +26,12 @@ const RELEASE_DOWNLOAD_BASE =
 /** Wait for the first paint and the local engine before touching the network. */
 const AUTO_CHECK_DELAY_MS = 3000;
 
+/** Android applies the per-app install grant only after Settings is left. */
+const ANDROID_INSTALL_RETURN_DELAY_MS = 350;
+/** Keep probing briefly: One UI can apply the grant after the app regains focus. */
+const ANDROID_INSTALL_RETRIES = 6;
+const ANDROID_INSTALL_RETRY_MS = 400;
+
 export type UpdatePlatform = "macos" | "android" | "other";
 
 export type UpdatePhase =
@@ -144,8 +150,13 @@ interface AndroidUpdateProgress {
 type AndroidInstallerBridge = {
   canInstallPackages?: () => boolean;
   openInstallPermissionSettings?: () => void;
-  installApk?: (apkPath: string) => boolean;
+  /** Empty string/true means launched; any other string is a user-facing error. */
+  installApk?: (apkPath: string) => string | boolean;
 };
+
+type InstallLaunchResult =
+  | { launched: true }
+  | { launched: false; message: string };
 
 /**
  * The Android shell registers the same bridge under `__opendropNative` and
@@ -156,15 +167,35 @@ function androidInstaller(): AndroidInstallerBridge | undefined {
   return window.__opendropNative ?? window.OpenDropAndroid;
 }
 
-/** Returns false when the APK is gone or no installer could be launched. */
-function launchAndroidInstaller(apkPath: string): boolean {
+/**
+ * Ask the shell to launch the system package installer.
+ *
+ * The shell returns a message when the APK is gone, the install permission was
+ * revoked, or `startActivity` threw; that message is what the banner shows, so
+ * the user never sees a generic failure with no cause.
+ */
+function launchAndroidInstaller(apkPath: string): InstallLaunchResult {
   const install = androidInstaller()?.installApk;
-  if (!install) return false;
+  if (!install) {
+    return {
+      launched: false,
+      message:
+        "This build cannot install updates; install the APK from the release page.",
+    };
+  }
   try {
-    return install(apkPath) === true;
+    const result = install(apkPath);
+    // Empty string is the current shell's success value; older shells answer
+    // with `true`. Any other string is a user-facing failure.
+    if (result === true || result === "") return { launched: true };
+    if (typeof result === "string") return { launched: false, message: result };
+    return {
+      launched: false,
+      message: "The Android package installer could not be opened.",
+    };
   } catch (error) {
     console.warn("opendrop: could not start the Android installer", error);
-    return false;
+    return { launched: false, message: errorMessage(error) };
   }
 }
 
@@ -358,30 +389,68 @@ export function useUpdater(): Updater {
     // schedules its own attempt. Without this latch the package installer
     // would be launched twice.
     let launched = false;
+    let retries = 0;
+    let timer: number | null = null;
 
-    const cleanup = () => {
+    function clearTimer() {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    }
+
+    function cleanup() {
+      clearTimer();
       document.removeEventListener("visibilitychange", onReturn);
       window.removeEventListener("focus", onReturn);
       pendingInstallCleanupRef.current = null;
-    };
+    }
 
-    const attempt = () => {
-      if (launched) return;
-      if (androidInstaller()?.canInstallPackages?.() !== true) return;
+    function schedule(delay: number) {
+      clearTimer();
+      timer = window.setTimeout(attempt, delay);
+    }
+
+    function attempt() {
+      timer = null;
+      // The user may still be in Settings; keep the retry budget for the turn
+      // that actually brings OpenDrop back to the foreground.
+      if (launched || document.visibilityState === "hidden") return;
+      if (androidInstaller()?.canInstallPackages?.() !== true) {
+        // One UI sometimes applies the grant a moment after the activity is
+        // focused. Retry briefly before giving the user a tappable retry.
+        if (retries < ANDROID_INSTALL_RETRIES) {
+          retries += 1;
+          schedule(ANDROID_INSTALL_RETRY_MS);
+          return;
+        }
+        cleanup();
+        setError(
+          'Allow OpenDrop to install unknown apps, then tap Install again.',
+        );
+        setPhase("available");
+        setBannerVisible(true);
+        return;
+      }
       launched = true;
       cleanup();
-      if (launchAndroidInstaller(apkPath)) {
+      const result = launchAndroidInstaller(apkPath);
+      if (result.launched) {
         setPhase("installing");
         return;
       }
-      setError("The Android package installer could not be opened.");
+      setError(result.message);
       setPhase("error");
       setBannerVisible(true);
-    };
+    }
 
     function onReturn() {
+      // Do not spend the retry budget while Settings is still in front; the
+      // visible/focus events fire again when the user comes back.
+      if (document.visibilityState === "hidden") return;
+      retries = 0;
       // The grant lands a beat after the app regains focus.
-      window.setTimeout(attempt, 350);
+      schedule(ANDROID_INSTALL_RETURN_DELAY_MS);
     }
 
     document.addEventListener("visibilitychange", onReturn);
@@ -439,19 +508,23 @@ export function useUpdater(): Updater {
         });
 
         const installer = androidInstaller();
-        if (installer?.canInstallPackages?.() === true) {
-          if (!launchAndroidInstaller(apkPath)) {
-            throw new Error(
-              "The Android package installer could not be opened.",
-            );
-          }
-        } else if (installer?.openInstallPermissionSettings) {
+        if (!installer?.installApk) {
+          throw new Error(
+            "This build cannot install updates; install the APK from the release page.",
+          );
+        }
+        if (installer.canInstallPackages?.() === true) {
+          const result = launchAndroidInstaller(apkPath);
+          if (!result.launched) throw new Error(result.message);
+        } else if (installer.openInstallPermissionSettings) {
+          // Android only applies the grant when Settings is left, so launch on
+          // the way back instead of in this turn.
           armAndroidInstall(apkPath);
           setPhase("permission");
           installer.openInstallPermissionSettings();
         } else {
           throw new Error(
-            "This build cannot install updates; install the APK from the release page.",
+            'Allow OpenDrop to install unknown apps, then tap Install again.',
           );
         }
       } catch (error) {

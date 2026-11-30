@@ -4,6 +4,8 @@ mod engine;
 mod models;
 mod p2p;
 mod storage;
+#[cfg(desktop)]
+mod quickshare;
 pub mod transport;
 
 #[cfg(target_os = "android")]
@@ -14,6 +16,8 @@ use std::sync::Arc;
 use tauri::Manager;
 
 /// Tray id, shared with the progress publisher that writes the menu-bar title.
+/// Desktop-only because mobile targets have no tray to address.
+#[cfg(desktop)]
 pub(crate) const TRAY_ID: &str = "opendrop";
 
 /// Bring the main window back to the foreground. Closing it hides the window
@@ -145,6 +149,31 @@ pub fn run() {
             // boot screen.
             app.manage(Arc::new(Engine::new(app.handle().clone())));
             #[cfg(desktop)]
+            {
+                // Managed before the auto-start task so an `update_settings`
+                // toggle that races boot still finds the same receiver.
+                let manager = Arc::new(quickshare::QuickShareManager::new(app.handle().clone()));
+                app.manage(manager.clone());
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let engine = handle.state::<Arc<Engine>>().inner().clone();
+                    match engine.state().await {
+                        Ok(state) => {
+                            if state.storage.settings().await.quick_share_enabled
+                                && let Err(err) = manager.start().await
+                            {
+                                eprintln!(
+                                    "opendrop: Quick Share receiver failed to start: {err:#}"
+                                );
+                            }
+                        }
+                        Err(err) => eprintln!(
+                            "opendrop: Quick Share cannot resolve its download directory: {err}"
+                        ),
+                    }
+                });
+            }
+            #[cfg(desktop)]
             setup_tray(app)?;
             Ok(())
         })
@@ -162,6 +191,10 @@ pub fn run() {
         .expect("error while building OpenDrop")
         .run(|app_handle, event| match event {
             tauri::RunEvent::Exit => {
+                #[cfg(desktop)]
+                if let Some(manager) = app_handle.try_state::<Arc<quickshare::QuickShareManager>>() {
+                    tauri::async_runtime::block_on(manager.stop());
+                }
                 if let Some(engine) = app_handle.try_state::<Arc<Engine>>()
                     && let Some(state) = engine.cached()
                 {

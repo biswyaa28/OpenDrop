@@ -66,8 +66,9 @@ pub async fn download_android_update(
         .path()
         .app_cache_dir()
         .map_err(|e| format!("Failed to resolve Android cache directory: {e}"))?;
-    // `<cache-path name="apk_updates" path="updates/" />` in
-    // `res/xml/file_paths.xml` must stay in sync with this name.
+    // `app_cache_dir()` is `Context.getCacheDir()` on Android, and
+    // `<cache-path name="cache" path="." />` in `res/xml/file_paths.xml`
+    // exposes the whole cache root so the FileProvider can serve this file.
     let updates_dir = cache_dir.join("updates");
     tokio::fs::create_dir_all(&updates_dir)
         .await

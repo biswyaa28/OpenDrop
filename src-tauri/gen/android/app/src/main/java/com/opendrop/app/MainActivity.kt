@@ -577,21 +577,29 @@ class MainActivity : TauriActivity() {
     /** Open the per-app "install unknown apps" screen (or app settings). */
     @JavascriptInterface
     fun openInstallPermissionSettings() {
-      runOnUiThread {
-        val intent =
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-              data = Uri.fromParts("package", this@MainActivity.packageName, null)
-            }
-          } else {
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-              data = Uri.fromParts("package", this@MainActivity.packageName, null)
-            }
-          }
+      runOnUiThread { openInstallSettings() }
+    }
+
+    private fun openInstallSettings() {
+      val packageUri = Uri.parse("package:${this@MainActivity.packageName}")
+      val intent =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply { data = packageUri }
+        } else {
+          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = packageUri }
+        }
+      try {
+        startActivity(intent)
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not open unknown-sources settings", err)
+        // OEM builds occasionally rename the per-app screen; app details is
+        // the one settings page every Android version keeps.
         try {
-          startActivity(intent)
-        } catch (err: Exception) {
-          Log.w(TAG, "Could not open unknown-sources settings", err)
+          startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = packageUri },
+          )
+        } catch (fallbackErr: Exception) {
+          Log.w(TAG, "Could not open app settings", fallbackErr)
         }
       }
     }
@@ -599,9 +607,14 @@ class MainActivity : TauriActivity() {
     /**
      * Hand a downloaded APK to the system package installer.
      *
+     * Returns an empty string when the installer was launched, otherwise a
+     * user-facing message. The TypeScript layer shows that message instead of
+     * a generic "could not be opened", so a provider or installer failure is
+     * diagnosable from the banner.
+     *
      * The APK lives in the app cache, which no installer process can read, so
-     * it is shared through the app's FileProvider (`cache/updates/` is declared
-     * in `res/xml/file_paths.xml`).
+     * it is shared through the app's FileProvider (`res/xml/file_paths.xml`
+     * exposes the whole cache root).
      *
      * A second <provider> with the FileProvider class is not an option: the
      * platform keys providers by ComponentName, so both entries collapse into
@@ -609,13 +622,27 @@ class MainActivity : TauriActivity() {
      * installer then rejects the URI with "authority ... does not match".
      */
     @JavascriptInterface
-    fun installApk(apkPath: String): Boolean {
-      if (apkPath.isBlank()) return false
+    fun installApk(apkPath: String): String {
+      if (apkPath.isBlank()) {
+        return "The downloaded update file is missing. Tap Install again."
+      }
       val apk = File(apkPath)
       if (!apk.isFile) {
         Log.w(TAG, "Downloaded APK is missing: $apkPath")
-        return false
+        return "The downloaded update file is missing. Tap Install to download it again."
       }
+
+      // The JS layer checks this before downloading the APK, but the grant can
+      // be revoked between that check and the tap (and some OEM builds reset it
+      // during an update), so check again immediately before launching.
+      if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        !packageManager.canRequestPackageInstalls()
+      ) {
+        runOnUiThread { openInstallSettings() }
+        return "Allow OpenDrop to install unknown apps: turn on \"Allow from this source\", then tap Install again."
+      }
+
       return try {
         val uri =
           FileProvider.getUriForFile(
@@ -625,7 +652,7 @@ class MainActivity : TauriActivity() {
           )
         val intent =
           Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
+            setDataAndType(uri, APK_MIME_TYPE)
             // The ClipData entry is what carries the URI grant through the
             // installer's InstallStart -> InstallStaging hand-off; the data
             // URI alone loses it.
@@ -634,28 +661,47 @@ class MainActivity : TauriActivity() {
               Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK,
             )
           }
-        // A grant issued through an intent flag lives only as long as the
-        // activity that received it. InstallStart finishes before
-        // InstallStaging opens the APK, which left the installer unable to
-        // read the provider ("not exported from UID"). An explicit grant is
-        // bound to the package instead and survives that hand-off.
-        val installerPackage =
+        grantInstallerReadAccess(intent, uri)
+        startActivity(intent)
+        ""
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not launch the package installer", err)
+        "The Android package installer could not be opened: " +
+          (err.message ?: err.javaClass.simpleName)
+      }
+    }
+
+    /**
+     * Grant the APK URI to every installer that can handle the VIEW intent.
+     *
+     * A grant issued through an intent flag lives only as long as the activity
+     * that received it. InstallStart finishes before InstallStaging opens the
+     * APK, which left the installer unable to read the provider ("not exported
+     * from UID"). An explicit grant is bound to the package instead and
+     * survives that hand-off. `queryIntentActivities` needs the <queries>
+     * entry in AndroidManifest.xml on Android 11+; the known package names are
+     * a belt-and-braces fallback for OEM installers (Samsung One UI).
+     */
+    private fun grantInstallerReadAccess(intent: Intent, uri: Uri) {
+      val discovered =
+        try {
           packageManager
-            .resolveActivity(Intent(intent), PackageManager.MATCH_DEFAULT_ONLY)
-            ?.activityInfo
-            ?.packageName
-        if (installerPackage != null) {
+            .queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.activityInfo.packageName }
+        } catch (err: Exception) {
+          Log.w(TAG, "Could not query package installers", err)
+          emptyList()
+        }
+      for (installerPackage in (discovered + KNOWN_INSTALLER_PACKAGES).distinct()) {
+        try {
           grantUriPermission(
             installerPackage,
             uri,
             Intent.FLAG_GRANT_READ_URI_PERMISSION,
           )
+        } catch (err: Exception) {
+          Log.w(TAG, "Could not grant APK read access to $installerPackage", err)
         }
-        startActivity(intent)
-        true
-      } catch (err: Exception) {
-        Log.w(TAG, "Could not launch the package installer", err)
-        false
       }
     }
 
@@ -987,5 +1033,14 @@ class MainActivity : TauriActivity() {
     const val CAMERA_PERMISSION_REQUEST = 4107
     const val LEGACY_WRITE_PERMISSION_REQUEST = 4108
     const val MAX_CLIPBOARD_BYTES = 64 * 1024
+    const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
+    /** Installers that may not answer `queryIntentActivities` on some OEMs. */
+    val KNOWN_INSTALLER_PACKAGES =
+      listOf(
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.samsung.android.packageinstaller",
+      )
   }
 }
