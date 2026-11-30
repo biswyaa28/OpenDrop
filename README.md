@@ -1,3 +1,12 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/logo-full-white.svg">
+  <img src="assets/branding/logo-full.svg" alt="OpenDrop logo" width="420">
+</picture>
+
+</div>
+
 # OpenDrop
 
 Zero-infrastructure file, folder and clipboard transfer between macOS and

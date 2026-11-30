@@ -401,43 +401,35 @@ code {
   min-width: 0;
 }
 
-.brand-mark {
-  position: relative;
+/* OpenDrop logo: full lockup by default, icon-only on narrow screens.
+   Light/dark pairs are mutually exclusive so only one img is ever visible. */
+.brand-logo {
   flex: none;
-  width: 30px;
-  height: 30px;
-  border: var(--theme-border-width) solid var(--ink-primary);
-  border-radius: calc(var(--radius-sm) * 0.8);
-  background: var(--canvas);
+  height: 36px;
+  width: auto;
 }
 
-.brand-mark span:first-child {
-  position: absolute;
-  inset: 4px 11px 11px 4px;
-  background: var(--ink-primary);
-  border-radius: 1px;
+.brand-logo-full.brand-logo-light { display: block; }
+.brand-logo-full.brand-logo-dark { display: none; }
+.brand-logo-icon { display: none; height: 30px; }
+
+[data-theme="oled-noir"] .brand-logo-full.brand-logo-light,
+[data-theme="graphite-studio"] .brand-logo-full.brand-logo-light {
+  display: none;
 }
 
-.brand-mark span:last-child {
-  position: absolute;
-  inset: 11px 4px 4px 11px;
-  background: var(--canvas);
-  border: 1px solid var(--ink-primary);
-  border-radius: 1px;
+[data-theme="oled-noir"] .brand-logo-full.brand-logo-dark,
+[data-theme="graphite-studio"] .brand-logo-full.brand-logo-dark {
+  display: block;
 }
 
-.brand-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.brand-copy strong {
-  font-size: 0.95rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.1;
+@media (max-width: 640px) {
+  .brand-logo-full { display: none !important; }
+  .brand-logo-icon.brand-logo-light { display: block; }
+  [data-theme="oled-noir"] .brand-logo-icon.brand-logo-light,
+  [data-theme="graphite-studio"] .brand-logo-icon.brand-logo-light { display: none; }
+  [data-theme="oled-noir"] .brand-logo-icon.brand-logo-dark,
+  [data-theme="graphite-studio"] .brand-logo-icon.brand-logo-dark { display: block; }
 }
 
 .header-pills {

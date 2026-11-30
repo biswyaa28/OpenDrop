@@ -31,6 +31,9 @@ export default defineConfig(() => ({
     port: 1420,
     strictPort: true,
     host: host || false,
+    // Allow the sandbox preview host (and TAURI_DEV_HOST) through Vite's
+    // dev-server Host header check so the app can be previewed in a browser.
+    allowedHosts: true,
     hmr: host
       ? {
           protocol: "ws",
