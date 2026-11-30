@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { MonitorSmartphone, Plus, Trash2, Wifi } from "lucide-react";
 import type { PeerDevice } from "../types";
-import { osLabel, relativeTime, shortEndpoint } from "../utils/format";
+import { osLabel, shortEndpoint } from "../utils/format";
 import type { Feedback } from "../utils/feedback";
 import OSIcon from "./ui/OSIcon";
 
@@ -30,12 +30,9 @@ export default function DevicesView({
     <div className="view-stack devices-view">
       <section className="m3-card devices-card">
         <div className="section-heading">
-          <div>
-            <span className="eyebrow">Trusted devices</span>
-            <h1 className="view-title">Your devices</h1>
-            <p className="section-caption">
-              Paired devices can be reached over any network, not only this Wi-Fi.
-            </p>
+          <div className="heading-with-icon">
+            <MonitorSmartphone size={18} aria-hidden />
+            <h2>Devices</h2>
           </div>
           <button
             type="button"
@@ -46,18 +43,14 @@ export default function DevicesView({
             }}
           >
             <Plus size={16} />
-            Pair New Device
+            Pair Device
           </button>
         </div>
 
         {paired.length === 0 ? (
           <div className="devices-empty">
             <MonitorSmartphone size={24} />
-            <strong>No paired devices yet</strong>
-            <p>
-              Scan another device&apos;s Receive QR code, or paste its endpoint
-              ID to create a trusted link.
-            </p>
+            <strong>No paired devices</strong>
             <button
               type="button"
               className="m3-button m3-button-tonal"
@@ -67,7 +60,7 @@ export default function DevicesView({
               }}
             >
               <Plus size={16} />
-              Pair your first device
+              Pair Device
             </button>
           </div>
         ) : (
@@ -92,10 +85,6 @@ export default function DevicesView({
                   </div>
                   <span className="device-meta">
                     {osLabel(peer.os)} · <code>{shortEndpoint(peer.endpoint_id)}</code>
-                  </span>
-                  <span className="device-seen">
-                    {peer.is_nearby_lan ? "Visible on this network" : "Saved for any network"} ·{" "}
-                    {relativeTime(peer.last_seen)}
                   </span>
                 </div>
                 {confirming === peer.endpoint_id ? (
@@ -146,11 +135,9 @@ export default function DevicesView({
       {discovered.length > 0 && (
         <section className="m3-card devices-card">
           <div className="section-heading">
-            <div>
+            <div className="heading-with-icon">
+              <Wifi size={18} aria-hidden />
               <h2>Found Nearby</h2>
-              <p className="section-caption">
-                These devices are visible over mDNS but not paired yet.
-              </p>
             </div>
             <span className="count-pill">{discovered.length}</span>
           </div>

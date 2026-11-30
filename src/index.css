@@ -440,15 +440,6 @@ code {
   line-height: 1.1;
 }
 
-.brand-tagline {
-  font-size: 0.52rem;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-
 .header-pills {
   display: flex;
   align-items: center;
@@ -479,6 +470,7 @@ code {
   border-radius: 50%;
   background: var(--ink-primary);
   box-shadow: 0 0 0 3px var(--accent-soft);
+  animation: breathe 3.4s ease-in-out infinite;
 }
 
 .device-pill-name {
@@ -532,7 +524,7 @@ code {
   border-radius: 50%;
   background: var(--ink-primary);
   box-shadow: 0 0 0 2px var(--accent-soft);
-  animation: blink 2.2s ease-in-out infinite;
+  animation: breathe 3.8s ease-in-out infinite;
 }
 
 .speed-pill {
@@ -546,7 +538,7 @@ code {
   height: 5px;
   border-radius: 50%;
   background: var(--ink-primary);
-  animation: blink 2.6s ease-in-out infinite;
+  animation: breathe 4.2s ease-in-out infinite;
 }
 
 .header-refresh {
@@ -566,12 +558,14 @@ code {
 }
 
 .rail-tabs {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .rail-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -594,7 +588,8 @@ code {
   border-radius: var(--radius-pill);
   border: 1px solid transparent;
   transition: background-color 0.2s ease, color 0.2s ease,
-    border-color 0.2s ease;
+    border-color 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .rail-label {
@@ -617,28 +612,17 @@ code {
 }
 
 .rail-item.is-active .rail-indicator {
-  background: var(--accent);
-  border-color: var(--accent);
   color: var(--on-accent);
-}
-
-.rail-footnote {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  color: var(--ink-muted);
-  font-size: 0.5rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  background: var(--accent);
+  transform: scale(1.04);
+  opacity: 1;
 }
 
 /* Floating mobile pill nav. */
 .m3-bottom-nav {
   position: fixed;
   left: 50%;
-  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   z-index: 60;
   display: grid;
@@ -646,9 +630,9 @@ code {
   flex-wrap: nowrap;
   gap: 2px;
   width: min(420px, calc(100vw - 24px));
-  height: 62px;
+  height: 68px;
   box-sizing: border-box;
-  padding: 6px 8px;
+  padding: 7px 8px;
   border: 1px solid var(--outline-strong);
   border-radius: 9999px;
   background: rgba(14, 14, 16, 0.96);
@@ -657,22 +641,41 @@ code {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
 }
 
+/* Sliding active pill: one column wide, moved by --nav-index. */
+.bottom-nav-glider {
+  position: absolute;
+  top: 9px;
+  left: 8px;
+  width: calc((100% - 16px - 8px) / 5);
+  height: 28px;
+  border-radius: 9999px;
+  background: var(--ink-primary);
+  transform: translateX(calc(var(--nav-index, 0) * (100% + 2px)));
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
 .bottom-nav-item {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  min-height: 44px;
+  gap: 5px;
+  min-height: 48px;
   min-width: 0;
-  padding: 2px 2px;
+  padding: 2px;
   border: 0;
   border-radius: 9999px;
   background: transparent;
   color: var(--ink-muted);
   cursor: pointer;
-  transition: color 0.18s ease, background-color 0.18s ease;
+  transition: color 0.18s ease, background-color 0.18s ease,
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   user-select: none;
+}
+
+.bottom-nav-item:active {
+  transform: scale(0.94);
 }
 
 .bottom-nav-item > span:last-child {
@@ -685,7 +688,7 @@ code {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1.15;
+  line-height: 1.2;
 }
 
 .bottom-nav-indicator {
@@ -693,9 +696,9 @@ code {
   display: grid;
   place-items: center;
   width: 44px;
-  height: 26px;
+  height: 28px;
   border-radius: 9999px;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  transition: color 0.2s ease;
 }
 
 .bottom-nav-item.is-active {
@@ -703,7 +706,6 @@ code {
 }
 
 .bottom-nav-item.is-active .bottom-nav-indicator {
-  background: var(--ink-primary);
   color: var(--canvas);
 }
 
@@ -728,7 +730,9 @@ code {
 .app-main {
   flex: 1;
   min-width: 0;
-  padding: 18px 14px calc(104px + env(safe-area-inset-bottom, 0px));
+  padding: 24px 20px calc(112px + env(safe-area-inset-bottom, 0px));
+  padding-left: max(20px, env(safe-area-inset-left, 0px));
+  padding-right: max(20px, env(safe-area-inset-right, 0px));
 }
 
 .view-host {
@@ -737,26 +741,13 @@ code {
   margin: 0 auto;
 }
 
-.app-footer {
-  display: none;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 26px 0 6px;
-  color: var(--ink-muted);
-  font-size: 0.55rem;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
 /* ==========================================================================
    Shared Material primitives
    ========================================================================== */
 
 .m3-card {
   position: relative;
-  padding: clamp(15px, 2vw, 22px);
+  padding: 20px;
   border: var(--card-border-width, var(--theme-border-width)) solid
     var(--card-border-color);
   border-radius: var(--radius-lg);
@@ -769,8 +760,8 @@ code {
 .view-stack {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  animation: view-in 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  gap: 24px;
+  animation: view-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .section-heading {
@@ -779,7 +770,7 @@ code {
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
-  margin-bottom: 14px;
+  margin-bottom: 4px;
 }
 
 .section-heading h2 {
@@ -789,22 +780,14 @@ code {
   line-height: 1.2;
 }
 
-.section-caption {
-  margin-top: 3px;
-  color: var(--ink-muted);
-  font-size: 0.68rem;
-  line-height: 1.45;
-}
-
 .heading-with-icon {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
+  align-items: center;
+  gap: 10px;
 }
 
 .heading-with-icon > svg {
   flex: none;
-  margin-top: 1px;
   color: var(--ink-secondary);
 }
 
@@ -816,20 +799,6 @@ code {
   font-weight: 700;
   letter-spacing: 0.19em;
   text-transform: uppercase;
-}
-
-.view-title {
-  font-size: clamp(1.45rem, 1.1rem + 1.3vw, 2rem);
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  line-height: 1.06;
-}
-
-.muted {
-  max-width: 60ch;
-  color: var(--ink-secondary);
-  font-size: 0.78rem;
-  line-height: 1.55;
 }
 
 .count-pill {
@@ -878,7 +847,7 @@ code {
 }
 
 .m3-button:active:not(:disabled) {
-  transform: translateY(0) scale(0.985);
+  transform: translateY(0) scale(0.98);
 }
 
 .m3-button:disabled {
@@ -947,13 +916,17 @@ code {
   color: var(--ink-secondary);
   cursor: pointer;
   transition: background-color 0.18s ease, color 0.18s ease,
-    border-color 0.18s ease;
+    border-color 0.18s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .m3-icon-button:hover:not(:disabled) {
   border-color: var(--ink-primary);
   background: var(--surface-2);
   color: var(--ink-primary);
+}
+
+.m3-icon-button:active:not(:disabled) {
+  transform: scale(0.9);
 }
 
 .m3-icon-button:disabled {
@@ -975,12 +948,17 @@ code {
   letter-spacing: 0.07em;
   text-transform: uppercase;
   cursor: pointer;
-  transition: color 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
+  transition: color 0.18s ease, border-color 0.18s ease, opacity 0.18s ease,
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .m3-text-button:hover:not(:disabled) {
   color: var(--ink-primary);
   border-bottom-color: var(--ink-primary);
+}
+
+.m3-text-button:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .m3-text-button:disabled {
@@ -1021,12 +999,6 @@ code {
   font-weight: 500;
   letter-spacing: 0.06em;
   opacity: 0.7;
-}
-
-.m3-field-hint {
-  color: var(--ink-muted);
-  font-size: 0.62rem;
-  line-height: 1.45;
 }
 
 .m3-input {
@@ -1082,26 +1054,34 @@ code {
 /* ---- Switch -------------------------------------------------------------- */
 
 .m3-switch {
+  position: relative;
   display: flex;
   align-items: center;
   flex: none;
-  width: 44px;
-  height: 26px;
-  padding: 3px;
+  width: 52px;
+  height: 32px;
+  padding: 4px;
   border: 1px solid var(--outline);
   border-radius: var(--radius-pill);
   background: var(--surface-3);
   cursor: pointer;
   transition: background-color 0.2s ease, border-color 0.2s ease;
+  /* Invisible halo that keeps the touch target ≥ 48px on mobile. */
+}
+
+.m3-switch::before {
+  content: "";
+  position: absolute;
+  inset: -9px;
 }
 
 .m3-switch-thumb {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--ink-muted);
-  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
-    background-color 0.2s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease;
 }
 
 .m3-switch:hover {
@@ -1114,7 +1094,7 @@ code {
 }
 
 .m3-switch.is-on .m3-switch-thumb {
-  transform: translateX(18px);
+  transform: translateX(20px);
   background: var(--on-accent);
 }
 
@@ -1126,6 +1106,7 @@ code {
 /* ---- Segmented control --------------------------------------------------- */
 
 .m3-segmented {
+  position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
@@ -1138,8 +1119,25 @@ code {
   background: var(--surface-2);
 }
 
+/* Sliding active pill: one slot wide, moved by --seg-index. */
+.segmented-glider {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px - (var(--seg-count, 1) - 1) * 3px) / var(--seg-count, 1));
+  border-radius: calc(var(--radius-pill) - 2px);
+  background: var(--accent);
+  transform: translateX(calc(var(--seg-index, 0) * (100% + 3px)));
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
 .m3-segment {
+  position: relative;
+  z-index: 1;
   min-width: 0;
+  min-height: 32px;
   padding: 7px 8px;
   border: 0;
   border-radius: calc(var(--radius-pill) - 2px);
@@ -1152,8 +1150,7 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease,
-    box-shadow 0.2s ease;
+  transition: color 0.2s ease;
 }
 
 .m3-segment:hover {
@@ -1161,9 +1158,7 @@ code {
 }
 
 .m3-segment.is-selected {
-  background: var(--accent);
   color: var(--on-accent);
-  box-shadow: 0 4px 12px -8px var(--shadow-strong);
 }
 
 /* ==========================================================================
@@ -1352,6 +1347,7 @@ code {
   border: 1px solid var(--outline);
   border-radius: 50%;
   background: var(--surface-2);
+  animation: breathe 4.6s ease-in-out infinite;
 }
 
 .radar-pulse span {
@@ -1613,14 +1609,6 @@ code {
   color: var(--ink-primary);
 }
 
-.identity-hint {
-  margin-top: 9px;
-  color: var(--ink-muted);
-  font-size: 0.62rem;
-  line-height: 1.5;
-  text-align: center;
-}
-
 .history-card .section-heading {
   align-items: center;
 }
@@ -1636,14 +1624,14 @@ code {
 .history-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 0;
+  gap: 14px;
+  padding: 14px 0;
   border-top: 1px solid var(--outline);
 }
 
 .history-row:first-child {
   border-top: 0;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .history-icon {
@@ -1832,14 +1820,14 @@ code {
 .device-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 0;
+  gap: 14px;
+  padding: 14px 0;
   border-top: 1px solid var(--outline);
 }
 
 .device-row:first-child {
   border-top: 0;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .device-row.is-muted {
@@ -1920,41 +1908,9 @@ code {
   color: var(--ink-muted);
 }
 
-.device-seen {
-  color: var(--ink-muted);
-  font-size: 0.55rem;
-}
-
 /* ==========================================================================
    Studio
    ========================================================================== */
-
-.studio-hero {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  flex-wrap: wrap;
-  background-image: linear-gradient(
-    120deg,
-    var(--accent-softer),
-    transparent 55%
-  );
-}
-
-.studio-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  padding: 5px 9px;
-  border: 1px solid var(--outline);
-  border-radius: var(--radius-pill);
-  color: var(--ink-muted);
-  font-size: 0.5rem;
-  font-weight: 800;
-  letter-spacing: 0.13em;
-}
 
 .theme-grid {
   display: grid;
@@ -2027,18 +1983,6 @@ code {
   height: 2px;
 }
 
-.preview-pill {
-  position: absolute;
-  right: 7px;
-  bottom: 7px;
-  padding: 1px 5px;
-  border-radius: 2px;
-  font-family: var(--font-mono);
-  font-size: 0.45rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-}
-
 .theme-card-copy {
   display: flex;
   flex-direction: column;
@@ -2077,20 +2021,20 @@ code {
 .control-block {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 0;
+  gap: 12px;
+  padding: 16px 0;
   border-top: 1px solid var(--outline);
 }
 
 .control-block:first-of-type {
-  padding-top: 0;
+  padding-top: 4px;
   border-top: 0;
 }
 
 .control-label {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 14px;
 }
 
 .control-label > div {
@@ -2101,13 +2045,8 @@ code {
 }
 
 .control-label strong {
-  font-size: 0.7rem;
+  font-size: 0.74rem;
   font-weight: 700;
-}
-
-.control-label span:not(.setting-icon) {
-  color: var(--ink-muted);
-  font-size: 0.6rem;
 }
 
 .setting-icon {
@@ -2178,14 +2117,14 @@ code {
 .setting-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 11px 0;
+  gap: 14px;
+  padding: 15px 0;
   border-top: 1px solid var(--outline);
 }
 
 .setting-list .setting-row:first-child {
   border-top: 0;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .setting-copy {
@@ -2202,14 +2141,8 @@ code {
   gap: 6px;
   flex-wrap: wrap;
   color: var(--ink-primary);
-  font-size: 0.7rem;
+  font-size: 0.74rem;
   font-weight: 700;
-}
-
-.setting-description {
-  color: var(--ink-muted);
-  font-size: 0.58rem;
-  line-height: 1.45;
 }
 
 .soft-badge {
@@ -2221,48 +2154,6 @@ code {
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-}
-
-.reset-note {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.reset-note > svg {
-  flex: none;
-  color: var(--ink-muted);
-}
-
-.reset-note > div {
-  min-width: 0;
-  flex: 1;
-}
-
-.reset-note strong {
-  font-size: 0.7rem;
-}
-
-.reset-note p {
-  margin-top: 1px;
-  color: var(--ink-muted);
-  font-size: 0.6rem;
-  line-height: 1.45;
-}
-
-.reset-note code {
-  font-size: 0.58rem;
-}
-
-.reset-theme-label {
-  flex: none;
-  padding: 3px 7px;
-  border: 1px dashed var(--outline);
-  border-radius: var(--radius-pill);
-  color: var(--ink-muted);
-  font-size: 0.47rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
 }
 
 .loading-card {
@@ -2376,24 +2267,6 @@ code {
 
 .pair-show-panel .copy-endpoint {
   margin-top: 2px;
-}
-
-.pair-show-panel .pair-hint {
-  justify-content: center;
-  text-align: center;
-}
-
-.pair-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink-muted);
-  font-size: 0.6rem;
-  line-height: 1.45;
-}
-
-.pair-hint svg {
-  flex: none;
 }
 
 .scan-panel {
@@ -2564,36 +2437,6 @@ code {
   margin-top: 2px;
 }
 
-.scan-help {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 9px 10px;
-  border: 1px solid var(--outline);
-  border-radius: var(--radius-sm);
-  background: var(--canvas);
-}
-
-.scan-help > svg {
-  flex: none;
-  margin-top: 1px;
-  color: var(--ink-secondary);
-}
-
-.scan-help strong {
-  display: block;
-  font-size: 0.64rem;
-  font-weight: 700;
-}
-
-.scan-help span {
-  display: block;
-  margin-top: 1px;
-  color: var(--ink-muted);
-  font-size: 0.58rem;
-  line-height: 1.45;
-}
-
 /* ---- Incoming offer ------------------------------------------------------ */
 
 .offer-sender {
@@ -2730,13 +2573,6 @@ code {
   flex: none;
   color: var(--ink-muted);
   font-size: 0.56rem;
-}
-
-.offer-note {
-  margin-top: 10px;
-  color: var(--ink-muted);
-  font-size: 0.6rem;
-  line-height: 1.5;
 }
 
 /* ==========================================================================
@@ -2924,10 +2760,6 @@ code {
 
 .toast-success {
   background: var(--surface-1);
-}
-
-.toast-info {
-  border-color: var(--outline-strong);
 }
 
 .toast-danger {
@@ -3136,6 +2968,29 @@ code {
   }
 }
 
+/* Calm, slow breathing pulse for live-status indicators. */
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Staggered entrance for list items: 30ms per row, capped at 8 rows. */
+@keyframes list-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes radar {
   0% {
     transform: scale(0.35);
@@ -3256,14 +3111,14 @@ code {
 .phone-feed-row {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 0;
+  gap: 14px;
+  padding: 14px 0;
   border-top: 1px solid var(--outline);
 }
 
 .phone-feed-row:first-child {
   border-top: 0;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .phone-app-badge {
@@ -3368,16 +3223,18 @@ code {
 /* Mobile layout (< 880px): floating pill nav requires safe padding-bottom */
 @media (max-width: 879px) {
   .app-main {
-    padding: 14px 12px calc(96px + env(safe-area-inset-bottom, 0px));
+    padding: 24px 20px calc(112px + env(safe-area-inset-bottom, 0px));
+    padding-left: max(20px, env(safe-area-inset-left, 0px));
+    padding-right: max(20px, env(safe-area-inset-right, 0px));
   }
 
   .view-stack {
-    gap: 12px;
+    gap: 24px;
   }
 
   .m3-card {
-    padding: 16px;
-    border-radius: 20px;
+    padding: 20px;
+    border-radius: 22px;
   }
 
   .m3-card .m3-card,
@@ -3389,10 +3246,6 @@ code {
   .m3-card .staging-dropzone,
   .m3-card .qr-frame {
     border-radius: 14px;
-  }
-
-  .brand-tagline {
-    display: none;
   }
 
   .app-header {
@@ -3548,14 +3401,6 @@ code {
     margin-left: 46px;
   }
 
-  .reset-note {
-    flex-wrap: wrap;
-  }
-
-  .reset-theme-label {
-    margin-left: 26px;
-  }
-
   .m3-scrim {
     padding: 0;
     align-items: flex-end;
@@ -3599,6 +3444,130 @@ code {
   }
 }
 
+/* ---------------------------------------------------------------------------
+   Narrow phones (390x844 and friends)
+   Every interactive control grows to a 44-48px touch target, and rows that
+   hold a label plus a trailing control wrap instead of colliding.
+   --------------------------------------------------------------------------- */
+
+@media (max-width: 640px) {
+  .m3-button {
+    min-height: 44px;
+  }
+
+  /* The repo uses `.m3-button-small` (not `.m3-button--sm`). Compound
+     selector outranks the tighter `.transfer-cancel` (line 3866) and
+     `.update-install` (line 4266) overrides that come later in the file. */
+  .m3-button.m3-button-small {
+    min-height: 44px;
+  }
+
+  .m3-icon-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .m3-text-button {
+    min-height: 44px;
+    padding: 6px 1px;
+    /* The box-border hover underline would detach at 44px; switch to a
+       text-attached underline via text-decoration. */
+    border-bottom-color: transparent;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition: color 0.18s ease, text-decoration-color 0.18s ease,
+      opacity 0.18s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .m3-text-button:hover:not(:disabled) {
+    border-bottom-color: transparent;
+    text-decoration-color: currentColor;
+  }
+
+  /* .danger-text keeps its always-on dotted underline. */
+  .m3-text-button.danger-text {
+    text-decoration-style: dotted;
+    text-decoration-color: currentColor;
+  }
+
+  .m3-segment {
+    min-height: 44px;
+    padding: 9px 6px;
+  }
+
+  .m3-switch {
+    width: 56px;
+    height: 36px;
+  }
+
+  .m3-switch-thumb {
+    width: 28px;
+    height: 28px;
+  }
+
+  .m3-switch.is-on .m3-switch-thumb {
+    transform: translateX(20px);
+  }
+
+  /* Label and trailing control must never overlap on a one-line title. */
+  .setting-row {
+    gap: 12px;
+    min-height: 48px;
+  }
+
+  .setting-copy {
+    min-width: 0;
+  }
+
+  .setting-title {
+    flex-wrap: wrap;
+  }
+
+  /* Generous icon-to-label spacing in the bottom nav. */
+  .bottom-nav-item {
+    gap: 6px;
+  }
+
+  .bottom-nav-item > span:last-child {
+    font-size: 9px;
+  }
+
+  .quick-text-peer {
+    padding: 8px 12px;
+  }
+
+  /* Dense icon clusters keep their compact visual size; an invisible halo
+     expands the tap area to 44px without blowing up the row. */
+  .history-actions .m3-icon-button,
+  .phone-feed-actions .m3-icon-button {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .history-actions .m3-icon-button::after,
+  .phone-feed-actions .m3-icon-button::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+
+  /* Three icon buttons would squeeze the transfer label; let the row wrap
+     instead of squeezing the text. */
+  .history-row {
+    flex-wrap: wrap;
+  }
+
+  .history-main {
+    flex: 1 1 160px;
+  }
+
+  .history-actions {
+    margin-left: auto;
+  }
+}
+
 @media (min-width: 880px) {
   .app-header {
     padding: 11px 24px;
@@ -3631,7 +3600,7 @@ code {
   }
 
   .app-main {
-    padding: 26px clamp(22px, 4vw, 52px) 46px;
+    padding: 32px clamp(24px, 3vw, 32px) 48px;
   }
 
   .view-host {
@@ -3639,11 +3608,11 @@ code {
   }
 
   .view-stack {
-    gap: 16px;
+    gap: 24px;
   }
 
   .m3-card {
-    padding: clamp(17px, 2.2vw, 24px);
+    padding: 24px;
   }
 
   .peer-grid {
@@ -3658,10 +3627,6 @@ code {
 
   .theme-preview {
     height: 82px;
-  }
-
-  .app-footer {
-    display: flex;
   }
 
   .transfer-banner {
@@ -3702,17 +3667,6 @@ code {
 
   .history-row {
     padding: 11px 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-    scroll-behavior: auto !important;
   }
 }
 
@@ -3774,14 +3728,34 @@ code {
 .quick-text-chevron {
   flex: none;
   color: var(--ink-muted);
-  transition: transform 0.18s ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .quick-text-chevron.is-open {
   transform: rotate(180deg);
 }
 
+/* Collapsible wrapper: animates between 0fr and 1fr so the composer expands
+   and collapses with a real height transition instead of a hard cut. */
+.quick-text-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.quick-text-card.is-open .quick-text-collapse {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
 .quick-text-body {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.quick-text-content {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3859,12 +3833,6 @@ code {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-}
-
-.quick-text-hint {
-  margin: 0;
-  color: var(--ink-muted);
-  font-size: 0.6rem;
 }
 
 .snippet-card {
@@ -4142,6 +4110,20 @@ html[data-os="android"] .spin {
   backdrop-filter: none;
 }
 
+/* Android gesture navigation and the system status bar both eat into the
+   viewport, so the shell needs a little more breathing room there. */
+html[data-os="android"] .app-shell {
+  padding-top: calc(14px + env(safe-area-inset-top, 0px));
+}
+
+html[data-os="android"] .app-main {
+  padding-bottom: calc(120px + env(safe-area-inset-bottom, 0px));
+}
+
+html[data-os="android"] .m3-bottom-nav {
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+
 /* ---------------------------------------------------------------------------
    Clipboard view
    --------------------------------------------------------------------------- */
@@ -4156,17 +4138,66 @@ html[data-os="android"] .spin {
   list-style: none;
 }
 
+/* ---------------------------------------------------------------------------
+   Staggered entrance for the live lists: nearby/paired devices, transfers
+   and recent clips. Each row fades up in sequence with a 30ms step so a
+   refresh reads as a sweep rather than a flash.
+   --------------------------------------------------------------------------- */
+
+.device-list > *,
+.history-list > *,
+.clip-list > *,
+.peer-grid > * {
+  animation: list-in 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(1) {
+  animation-delay: 0ms;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(2) {
+  animation-delay: 30ms;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(3) {
+  animation-delay: 60ms;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(4) {
+  animation-delay: 90ms;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(5) {
+  animation-delay: 120ms;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(6) {
+  animation-delay: 150ms;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(7) {
+  animation-delay: 180ms;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(8) {
+  animation-delay: 210ms;
+}
+
+:is(.device-list, .history-list, .clip-list, .peer-grid) > :nth-child(n + 9) {
+  animation-delay: 240ms;
+}
+
 .clip-row {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 0;
+  gap: 14px;
+  padding: 14px 0;
   border-top: 1px solid var(--outline);
 }
 
 .clip-row:first-child {
   border-top: 0;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .clip-direction {
@@ -4424,5 +4455,46 @@ html[data-os="android"] .spin {
 @media (min-width: 880px) {
   .update-banner.is-raised {
     bottom: 120px;
+  }
+}
+
+/* ==========================================================================
+   Reduced motion
+   Non-essential animation and transitions are switched off; state changes
+   (switches, gliders, accordions) still land immediately on their final
+   value so nothing appears stuck mid-transition.
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Keep the sliding pills parked on the active slot, not mid-flight. */
+  .bottom-nav-glider,
+  .segmented-glider {
+    transition: none !important;
+  }
+
+  /* Collapsible sections must still end up open or closed, not halfway. */
+  .quick-text-collapse {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .quick-text-card.is-open .quick-text-collapse {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  /* Progress and shimmer bars keep their width, they just stop animating. */
+  .update-progress > span {
+    transition: none !important;
   }
 }

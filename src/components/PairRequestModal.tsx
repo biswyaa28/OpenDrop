@@ -40,8 +40,7 @@ export default function PairRequestModal({
 
   return (
     <Modal
-      title="Pairing request"
-      subtitle="Compare the code with the other device before you approve."
+      title="Pairing Request"
       variant="sheet"
       onClose={() => {
         if (!responding) onDecline();
@@ -90,9 +89,7 @@ export default function PairRequestModal({
       </div>
 
       <div className="sas-panel" role="status" aria-live="polite">
-        <span className="eyebrow">
-          Confirm this code matches the other device
-        </span>
+        <span className="eyebrow">Verify code</span>
         <div
           className="sas-code"
           aria-label={`Verification code ${digits.join(" ")}`}
@@ -110,11 +107,6 @@ export default function PairRequestModal({
             : "Expired — decline to dismiss"}
         </span>
       </div>
-
-      <p className="offer-note">
-        Approving trusts this device for future transfers on any network. Only
-        approve if the digits match and you recognize the device.
-      </p>
     </Modal>
   );
 }

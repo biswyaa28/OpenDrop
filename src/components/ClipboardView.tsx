@@ -134,14 +134,9 @@ export default function ClipboardView({
     <div className="view-stack clipboard-view">
       <section className="m3-card">
         <div className="section-heading">
-          <div>
-            <span className="eyebrow">Synced text</span>
-            <h1 className="view-title">Clipboard</h1>
-            <p className="muted">
-              Text mirrored between paired devices over the encrypted control
-              channel. Recent clips live in memory unless you keep a history
-              below.
-            </p>
+          <div className="heading-with-icon">
+            <ClipboardList size={18} aria-hidden />
+            <h2>Clipboard</h2>
           </div>
           <span className={`soft-badge ${settings.clipboard_sync ? "is-on" : ""}`}>
             {settings.clipboard_sync ? "Sync on" : "Sync off"}
@@ -154,16 +149,12 @@ export default function ClipboardView({
               <ClipboardList size={16} />
             </span>
             <div className="setting-copy">
-              <span className="setting-title">Cross-Device Clipboard Sync</span>
-              <span className="setting-description">
-                Copy text on one paired device and it lands on the others. Off
-                means nothing is read, sent or written.
-              </span>
+              <span className="setting-title">Clipboard Sync</span>
             </div>
             <M3Switch
               checked={settings.clipboard_sync}
               onChange={(value) => onSave({ clipboard_sync: value })}
-              label="Cross-Device Clipboard Sync"
+              label="Clipboard Sync"
             />
           </div>
           <div className="setting-row">
@@ -171,16 +162,12 @@ export default function ClipboardView({
               <Save size={16} />
             </span>
             <div className="setting-copy">
-              <span className="setting-title">Keep Clipboard History</span>
-              <span className="setting-description">
-                Save recent clips on this device so the list survives a restart.
-                Turning this off deletes the saved copy.
-              </span>
+              <span className="setting-title">Keep History</span>
             </div>
             <M3Switch
               checked={settings.clipboard_history_persist}
               onChange={(value) => onSave({ clipboard_history_persist: value })}
-              label="Keep Clipboard History"
+              label="Keep History"
             />
           </div>
         </div>
@@ -191,12 +178,7 @@ export default function ClipboardView({
               <Timer size={16} />
             </span>
             <div>
-              <strong>Keep Clips For</strong>
-              <span>
-                {settings.clipboard_history_persist
-                  ? "Older clips are dropped from the list and the saved history automatically."
-                  : "Older clips are dropped from the list automatically."}
-              </span>
+              <strong>Retention</strong>
             </div>
           </div>
           <SegmentedControl
@@ -214,10 +196,6 @@ export default function ClipboardView({
         <div className="section-heading">
           <div>
             <h2>Recent Clips</h2>
-            <p className="section-caption">
-              Newest first. Copy puts a value back on this device&apos;s
-              clipboard.
-            </p>
           </div>
           {entries.length > 0 && (
             <div className="heading-actions">
@@ -242,11 +220,7 @@ export default function ClipboardView({
         ) : entries.length === 0 ? (
           <div className="history-empty">
             <ClipboardList size={20} />
-            <p>
-              {settings.clipboard_sync
-                ? "Nothing synced yet. Copy text on a paired device and it shows up here."
-                : "Clipboard sync is off. Turn it on to start mirroring text between paired devices."}
-            </p>
+            <p>No clips yet</p>
           </div>
         ) : (
           <ul className="clip-list">

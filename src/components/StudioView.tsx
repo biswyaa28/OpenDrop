@@ -48,7 +48,6 @@ interface StudioViewProps {
 
 interface SwitchRowProps {
   title: string;
-  description: string;
   icon: React.ReactNode;
   checked: boolean;
   badge?: string;
@@ -57,7 +56,6 @@ interface SwitchRowProps {
 
 function SwitchRow({
   title,
-  description,
   icon,
   checked,
   badge,
@@ -73,7 +71,6 @@ function SwitchRow({
           {title}
           {badge && <span className="soft-badge">{badge}</span>}
         </span>
-        <span className="setting-description">{description}</span>
       </div>
       <M3Switch checked={checked} onChange={onChange} label={title} />
     </div>
@@ -152,30 +149,13 @@ export default function StudioView({
 
   return (
     <div className="view-stack studio-view">
-      <section className="m3-card studio-hero">
-        <div>
-          <span className="eyebrow">Customization Studio</span>
-          <h1 className="view-title">Make it yours</h1>
-          <p className="muted">
-            Every control applies live and is written to{" "}
-            <code>settings.json</code> through <code>update_settings</code>.
-          </p>
-        </div>
-        <span className="studio-badge">
-          <Palette size={14} />
-          MONOCHROME ONLY
-        </span>
-      </section>
-
       <section className="m3-card theme-panel">
         <div className="section-heading">
-          <div>
-            <h2>Monochrome Themes</h2>
-            <p className="section-caption">
-              Zero chromatic hues. Pure canvas, ink and tonal contrast.
-            </p>
+          <div className="heading-with-icon">
+            <Palette size={18} aria-hidden />
+            <h2>Themes</h2>
           </div>
-          <span className="count-pill">6</span>
+          <span className="count-pill">{THEMES.length}</span>
         </div>
         <div className="theme-grid" role="radiogroup" aria-label="Theme">
           {THEMES.map((theme) => {
@@ -213,19 +193,9 @@ export default function StudioView({
                       style={{ background: theme.preview.ink, opacity: 0.35 }}
                     />
                   </span>
-                  <span
-                    className="preview-pill"
-                    style={{
-                      background: theme.preview.accent,
-                      color: theme.preview.accentInk,
-                    }}
-                  >
-                    MD
-                  </span>
                 </span>
                 <span className="theme-card-copy">
                   <strong>{theme.name}</strong>
-                  <span>{theme.tagline}</span>
                 </span>
                 {active && (
                   <span className="theme-check" aria-hidden>
@@ -240,13 +210,10 @@ export default function StudioView({
 
       <section className="m3-card controls-panel">
         <div className="section-heading">
-          <div>
-            <h2>Geometry & Surface</h2>
-            <p className="section-caption">
-              Shape radius, elevation treatment and typographic voice.
-            </p>
+          <div className="heading-with-icon">
+            <Shapes size={18} aria-hidden />
+            <h2>Appearance</h2>
           </div>
-          <Shapes size={18} />
         </div>
 
         <div className="control-block">
@@ -256,7 +223,6 @@ export default function StudioView({
             </span>
             <div>
               <strong>Shape</strong>
-              <span>Corner geometry for cards, chips and pills.</span>
             </div>
           </div>
           <SegmentedControl
@@ -273,8 +239,7 @@ export default function StudioView({
               <Download size={16} />
             </span>
             <div>
-              <strong>Surface Style</strong>
-              <span>How containers separate from the canvas.</span>
+              <strong>Surface</strong>
             </div>
           </div>
           <SegmentedControl
@@ -292,7 +257,6 @@ export default function StudioView({
             </span>
             <div>
               <strong>Typography</strong>
-              <span>Geometric grotesk or technical monospace.</span>
             </div>
           </div>
           <SegmentedControl
@@ -306,11 +270,9 @@ export default function StudioView({
 
       <section className="m3-card preferences-panel">
         <div className="section-heading">
-          <div>
-            <h2>Device & Transfer Preferences</h2>
-            <p className="section-caption">
-              Local-only settings, persisted atomically on this device.
-            </p>
+          <div className="heading-with-icon">
+            <Smartphone size={18} aria-hidden />
+            <h2>Preferences</h2>
           </div>
         </div>
 
@@ -366,31 +328,27 @@ export default function StudioView({
         <div className="setting-list">
           <SwitchRow
             icon={<ShieldIcon />}
-            title="Auto-Accept from Paired Devices"
-            description="Skip the offer sheet when the sender is already trusted."
+            title="Auto-Accept"
             checked={settings.auto_accept_trusted}
             onChange={(value) => onSave({ auto_accept_trusted: value })}
           />
           <SwitchRow
             icon={<Clipboard size={16} />}
-            title="Cross-Device Clipboard Sync"
-            description="Copy text on one paired device and it lands on the others over iroh."
+            title="Clipboard Sync"
             checked={settings.clipboard_sync}
             onChange={(value) => onSave({ clipboard_sync: value })}
           />
           <SwitchRow
             icon={<Bell size={16} />}
-            title="Phone Notification Mirroring"
-            description="Show Android notifications on this device. Requires Notification Access on the phone."
+            title="Notification Mirroring"
             checked={settings.notification_sync}
             onChange={(value) => onSave({ notification_sync: value })}
           />
           <SwitchRow
             icon={<Wifi size={16} />}
-            title="Allow Free Relay Fallback"
-            description="Fall back to public N0 relays when NAT traversal fails."
+            title="Relay Fallback"
             checked={settings.allow_relay_fallback}
-            badge={relayTouched ? "Applies after restart" : undefined}
+            badge={relayTouched ? "Restart" : undefined}
             onChange={(value) => {
               setRelayTouched(true);
               onSave({ allow_relay_fallback: value });
@@ -398,22 +356,19 @@ export default function StudioView({
           />
           <SwitchRow
             icon={<Zap size={16} />}
-            title="Show QUIC Telemetry Pill"
-            description="Display the live connection mode in the header."
+            title="Telemetry Pill"
             checked={settings.show_telemetry}
             onChange={(value) => onSave({ show_telemetry: value })}
           />
           <SwitchRow
             icon={<Volume2 size={16} />}
-            title="Synthesized UI Sound Effects"
-            description="Subtle Web Audio tones only — no audio files shipped."
+            title="UI Sounds"
             checked={settings.sound_effects}
             onChange={(value) => onSave({ sound_effects: value })}
           />
           <SwitchRow
             icon={<Vibrate size={16} />}
             title="Haptic Feedback"
-            description="A short 12 ms vibration on supported devices."
             checked={settings.haptics}
             onChange={(value) => onSave({ haptics: value })}
           />
@@ -424,13 +379,8 @@ export default function StudioView({
         <section className="m3-card android-sync-card">
           <div className="section-heading">
             <div className="heading-with-icon">
-              <Smartphone size={17} />
-              <div>
-                <h2>Android Sync</h2>
-                <p className="section-caption">
-                  Notification mirroring and the Quick Settings clipboard tile.
-                </p>
-              </div>
+              <Smartphone size={18} aria-hidden />
+              <h2>Android Sync</h2>
             </div>
             <span
               className={`soft-badge ${notificationAccess ? "is-on" : ""}`}
@@ -446,11 +396,6 @@ export default function StudioView({
               </span>
               <div className="setting-copy">
                 <span className="setting-title">Notification Access</span>
-                <span className="setting-description">
-                  {notificationAccess
-                    ? "OpenDrop can read notifications from this phone."
-                    : "Grant Notification Access so OpenDrop can mirror phone notifications."}
-                </span>
               </div>
               <button
                 type="button"
@@ -464,7 +409,7 @@ export default function StudioView({
                 disabled={notificationAccess}
               >
                 {notificationAccess ? <Check size={15} /> : <Bell size={15} />}
-                {notificationAccess ? "Enabled" : "Grant Notification Access"}
+                {notificationAccess ? "Enabled" : "Grant"}
               </button>
             </div>
 
@@ -474,10 +419,6 @@ export default function StudioView({
               </span>
               <div className="setting-copy">
                 <span className="setting-title">Quick Settings Tile</span>
-                <span className="setting-description">
-                  Add “Sync Clipboard” from the Quick Settings edit screen to
-                  push the current clip without opening OpenDrop.
-                </span>
               </div>
             </div>
           </div>
@@ -511,13 +452,8 @@ export default function StudioView({
       <section className="m3-card update-panel">
         <div className="section-heading">
           <div className="heading-with-icon">
-            <RefreshCw size={17} />
-            <div>
-              <h2>Updates</h2>
-              <p className="section-caption">
-                Signed releases from GitHub. Checked silently at launch.
-              </p>
-            </div>
+            <RefreshCw size={18} aria-hidden />
+            <h2>Updates</h2>
           </div>
           <span className="count-pill update-version">
             {updater.currentVersion ? `v${updater.currentVersion}` : "v—"}
@@ -533,9 +469,6 @@ export default function StudioView({
                   {updater.platform === "android" ? "Android" : "macOS"}
                 </span>
               )}
-            </span>
-            <span className="setting-description">
-              {updateDescription(updater)}
             </span>
             {updater.phase === "available" && updater.info?.notes && (
               <p className="update-notes" title={updater.info.notes}>
@@ -598,16 +531,23 @@ export default function StudioView({
         </div>
       </section>
 
-      <section className="m3-card reset-note">
-        <RotateCcw size={17} />
-        <div>
-          <strong>Everything is reversible</strong>
-          <p>
-            Settings live in <code>app_data_dir/settings.json</code>. Clear them
-            to return to the E-Ink Paper defaults.
-          </p>
-        </div>
-        <span className="reset-theme-label">{settings.theme}</span>
+      <section className="m3-card reset-panel">
+        <button
+          type="button"
+          className="m3-button m3-button-outlined"
+          onClick={() => {
+            feedback.tap();
+            onSave({
+              theme: "eink-paper",
+              shape_style: "pill",
+              surface_style: "tonal",
+              mono_font: true,
+            });
+          }}
+        >
+          <RotateCcw size={15} />
+          Reset Defaults
+        </button>
       </section>
     </div>
   );
@@ -616,48 +556,21 @@ export default function StudioView({
 function updateTitle(updater: Updater): string {
   switch (updater.phase) {
     case "checking":
-      return "Checking for updates…";
+      return "Checking…";
     case "available":
-      return `OpenDrop ${updater.info?.version ?? ""} is available`;
+      return `OpenDrop ${updater.info?.version ?? ""} available`;
     case "downloading":
-      return `Downloading OpenDrop ${updater.info?.version ?? ""}`;
+      return `Downloading ${updater.info?.version ?? ""}`;
     case "installing":
-      return "Installing update";
+      return "Installing";
     case "permission":
-      return "Waiting for install permission";
+      return "Permission needed";
     case "error":
       return "Update failed";
     case "up-to-date":
-      return "You are up to date";
+      return "Up to date";
     default:
       return "Current version";
-  }
-}
-
-function updateDescription(updater: Updater): string {
-  switch (updater.phase) {
-    case "checking":
-      return "Looking for a signed release on GitHub.";
-    case "available":
-      return updater.platform === "android"
-        ? "The signed APK downloads in-app, then Android's package installer takes over."
-        : "The update downloads, installs and relaunches OpenDrop.";
-    case "downloading":
-      return updater.progress?.percent === null
-        ? "Downloading the signed update…"
-        : `${updater.progress?.percent ?? 0}% downloaded`;
-    case "installing":
-      return updater.platform === "android"
-        ? "Finish the install in Android's package installer."
-        : "OpenDrop will relaunch as soon as the update is in place.";
-    case "permission":
-      return "Allow OpenDrop to install unknown apps in Settings, then return here.";
-    case "error":
-      return "The update did not finish. Try again in a moment.";
-    case "up-to-date":
-      return `OpenDrop ${updater.currentVersion ?? ""} is the latest release.`;
-    default:
-      return `OpenDrop ${updater.currentVersion ?? ""} · automatic checks run at launch.`;
   }
 }
 

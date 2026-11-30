@@ -32,7 +32,6 @@ export default function Header({
         </span>
         <div className="brand-copy">
           <strong>OpenDrop</strong>
-          <span className="brand-tagline">direct, private, monochrome</span>
         </div>
       </div>
 

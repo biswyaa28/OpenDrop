@@ -9,6 +9,7 @@ import {
   Folder,
   FolderPlus,
   Loader2,
+  MonitorSmartphone,
   Plus,
   Radar,
   Send,
@@ -256,9 +257,9 @@ export default function SendView({
     <div className="view-stack send-view">
       <section className={`m3-card staging-card ${dragging ? "is-dragging" : ""}`}>
         <div className="section-heading">
-          <div>
-            <span className="eyebrow">Outgoing</span>
-            <h1 className="view-title">Send something</h1>
+          <div className="heading-with-icon">
+            <ArrowUpRight size={18} aria-hidden />
+            <h2>Send</h2>
           </div>
           {staged.length > 0 && (
             <div className="heading-actions">
@@ -290,15 +291,13 @@ export default function SendView({
             <strong>
               {staged.length === 0
                 ? isMobileTarget
-                  ? "Select items to send"
-                  : "Drop files or folders here"
+                  ? "Files & Folders"
+                  : "Drop files"
                 : `${staged.length} item${staged.length === 1 ? "" : "s"} staged`}
             </strong>
             <span>
               {staged.length === 0
-                ? isMobileTarget
-                  ? "Select files or a folder from your device to send."
-                  : "Drag from your desktop, or choose a source below."
+                ? ""
                 : `${formatBytes(totalSize)}${measuring ? " · measuring…" : ""}`}
             </span>
           </div>
@@ -371,8 +370,7 @@ export default function SendView({
             <ClipboardPaste size={16} />
           </span>
           <span className="quick-text-label">
-            <strong>Quick Text / Clipboard</strong>
-            <span>Send a link, code or note over the encrypted channel</span>
+            <strong>Quick Text</strong>
           </span>
           <ChevronDown
             size={16}
@@ -380,80 +378,77 @@ export default function SendView({
           />
         </button>
 
-        {quickOpen && (
+        <div className="quick-text-collapse" inert={!quickOpen}>
           <div className="quick-text-body">
-            <textarea
-              className="quick-text-input"
-              rows={3}
-              value={snippetText}
-              onChange={(event) => setSnippetText(event.target.value)}
-              placeholder="Type or paste text to send…"
-            />
-
-            {pairedPeers.length === 0 ? (
-              <p className="quick-text-hint">
-                Text is only accepted by paired devices. Pair one from the
-                Devices tab first.
-              </p>
-            ) : (
-              <div
-                className="quick-text-peers"
-                role="listbox"
-                aria-label="Snippet recipient"
-              >
-                {pairedPeers.map((peer) => (
-                  <button
-                    key={peer.endpoint_id}
-                    type="button"
-                    role="option"
-                    aria-selected={snippetPeer?.endpoint_id === peer.endpoint_id}
-                    className="quick-text-peer"
-                    onClick={() => {
-                      feedback.tap();
-                      setSnippetPeerId(peer.endpoint_id);
-                    }}
-                  >
-                    {peer.name}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <label className="quick-text-option">
-              <input
-                type="checkbox"
-                checked={sensitive}
-                onChange={(event) => setSensitive(event.target.checked)}
+            <div className="quick-text-content">
+              <textarea
+                className="quick-text-input"
+                rows={3}
+                value={snippetText}
+                onChange={(event) => setSnippetText(event.target.value)}
+                placeholder="Message..."
               />
-              <span>Sensitive (Hide from Clipboard History)</span>
-            </label>
 
-            <div className="quick-text-actions">
-              <button
-                type="button"
-                className="m3-button m3-button-filled m3-button-small"
-                disabled={snippetBusy || !snippetPeer || !snippetText.trim()}
-                onClick={() => void sendSnippet(snippetText)}
-              >
-                <Send size={14} />
-                Send Text
-              </button>
-              <button
-                type="button"
-                className="m3-button m3-button-tonal m3-button-small"
-                disabled={snippetBusy || !snippetPeer}
-                onClick={() => void sendClipboard()}
-              >
-                {snippetBusy ? (
-                  <Loader2 size={14} className="spin" />
-                ) : (
-                  <ClipboardPaste size={14} />
-                )}
-                Paste &amp; Send Clipboard
-              </button>
+              {pairedPeers.length > 0 && (
+                <div
+                  className="quick-text-peers"
+                  role="listbox"
+                  aria-label="Snippet recipient"
+                >
+                  {pairedPeers.map((peer) => (
+                    <button
+                      key={peer.endpoint_id}
+                      type="button"
+                      role="option"
+                      aria-selected={snippetPeer?.endpoint_id === peer.endpoint_id}
+                      className="quick-text-peer"
+                      onClick={() => {
+                        feedback.tap();
+                        setSnippetPeerId(peer.endpoint_id);
+                      }}
+                    >
+                      {peer.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <label className="quick-text-option">
+                <input
+                  type="checkbox"
+                  checked={sensitive}
+                  onChange={(event) => setSensitive(event.target.checked)}
+                />
+                <span>Sensitive</span>
+              </label>
+
+              <div className="quick-text-actions">
+                <button
+                  type="button"
+                  className="m3-button m3-button-filled m3-button-small"
+                  disabled={snippetBusy || !snippetPeer || !snippetText.trim()}
+                  onClick={() => void sendSnippet(snippetText)}
+                >
+                  <Send size={14} />
+                  Send
+                </button>
+                <button
+                  type="button"
+                  className="m3-button m3-button-tonal m3-button-small"
+                  disabled={snippetBusy || !snippetPeer}
+                  onClick={() => void sendClipboard()}
+                >
+                  {snippetBusy ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : (
+                    <ClipboardPaste size={14} />
+                  )}
+                  Paste &amp; Send
+                </button>
+              </div>
             </div>
           </div>
-        )}
+        </div>
       </section>
 
       <section className="m3-card peer-section">
@@ -463,31 +458,22 @@ export default function SendView({
               <span />
               <span />
             </span>
-            <div>
-              <h2>Nearby</h2>
-              <p className="section-caption">Same Wi-Fi · auto-discovered over mDNS</p>
-            </div>
+            <h2>Nearby</h2>
           </div>
           <span className="count-pill">{nearby.length}</span>
         </div>
-        {renderPeerGrid(
-          nearby,
-          "Scanning the local network. Open OpenDrop on another device on this Wi-Fi.",
-        )}
+        {renderPeerGrid(nearby, "Scanning…")}
       </section>
 
       <section className="m3-card peer-section">
         <div className="section-heading">
-          <div>
+          <div className="heading-with-icon">
+            <MonitorSmartphone size={18} aria-hidden />
             <h2>Saved Devices</h2>
-            <p className="section-caption">Any network · paired for direct QUIC</p>
           </div>
           <span className="count-pill">{saved.length}</span>
         </div>
-        {renderPeerGrid(
-          saved,
-          "No saved devices yet. Pair one from the Devices tab to send over mobile data or another Wi-Fi.",
-        )}
+        {renderPeerGrid(saved, "No saved devices")}
       </section>
     </div>
   );

@@ -1325,14 +1325,6 @@ export default function App() {
               </Suspense>
             )}
           </div>
-
-          <footer className="app-footer">
-            <span>iroh · BLAKE3 verified</span>
-            <span aria-hidden>·</span>
-            <span>no accounts</span>
-            <span aria-hidden>·</span>
-            <span>no custom servers</span>
-          </footer>
         </main>
       </div>
 

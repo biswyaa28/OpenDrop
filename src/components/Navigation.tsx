@@ -36,6 +36,11 @@ export default function Navigation({
   stagedCount,
   pairedCount,
 }: NavigationProps) {
+  const activeIndex = Math.max(
+    0,
+    TABS.findIndex((tab) => tab.id === active),
+  );
+
   return (
     <>
       <nav className="m3-rail" aria-label="Primary navigation">
@@ -60,13 +65,14 @@ export default function Navigation({
             );
           })}
         </div>
-        <div className="rail-footnote" aria-hidden>
-          <span>P2P</span>
-          <span>v2</span>
-        </div>
       </nav>
 
-      <nav className="m3-bottom-nav" aria-label="Primary navigation">
+      <nav
+        className="m3-bottom-nav"
+        aria-label="Primary navigation"
+        style={{ "--nav-index": activeIndex } as React.CSSProperties}
+      >
+        <span className="bottom-nav-glider" aria-hidden />
         {TABS.map((tab) => {
           const Icon = ICONS[tab.id];
           const badge = badgeFor(tab.id, stagedCount, pairedCount);

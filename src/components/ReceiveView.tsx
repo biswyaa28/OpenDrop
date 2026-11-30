@@ -203,13 +203,9 @@ export default function ReceiveView({
     <div className="view-stack receive-view">
       <section className="m3-card identity-card">
         <div className="identity-card-head">
-          <div>
-            <span className="eyebrow">Receive</span>
-            <h1 className="view-title">Scan to connect</h1>
-            <p className="muted">
-              Point another OpenDrop device at this code. Pairing is direct:
-              no account, no server in the middle.
-            </p>
+          <div className="heading-with-icon">
+            <ArrowDownLeft size={18} aria-hidden />
+            <h2>Receive</h2>
           </div>
           <span className="live-tag">
             <span aria-hidden />
@@ -236,10 +232,10 @@ export default function ReceiveView({
 
         <div className="identity-details">
           <span className="identity-name">
-            {identity?.device_name ?? "Connecting to engine…"}
+            {identity?.device_name ?? "Connecting…"}
           </span>
           <span className="identity-os">
-            {identity ? `${osLabel(identity.os)} · iroh EndpointId` : "—"}
+            {identity ? osLabel(identity.os) : "—"}
           </span>
           <code className="endpoint-code" title={identity?.endpoint_id}>
             {identity?.endpoint_id ?? "…"}
@@ -253,25 +249,15 @@ export default function ReceiveView({
           disabled={!identity}
         >
           {copied ? <Check size={16} /> : <Copy size={16} />}
-          {copied ? "Copied" : "Copy Endpoint ID"}
+          {copied ? "Copied" : "Copy ID"}
         </button>
-        <p className="identity-hint">
-          Or share the link embedded in the code — any OpenDrop build can paste
-          it in Devices → Pair New Device.
-        </p>
       </section>
 
       <section className="m3-card phone-feed-card">
         <div className="section-heading">
           <div className="heading-with-icon">
             <Bell size={17} />
-            <div>
-              <h2>Phone Notifications</h2>
-              <p className="section-caption">
-                Mirrored from your paired Android phone over the encrypted
-                control channel.
-              </p>
-            </div>
+            <h2>Notifications</h2>
           </div>
           {visibleNotifications.length > 0 && (
             <button
@@ -288,10 +274,7 @@ export default function ReceiveView({
         {visibleNotifications.length === 0 ? (
           <div className="history-empty">
             <Bell size={20} />
-            <p>
-              No mirrored notifications yet. Enable Phone Notification
-              Mirroring in Studio and grant Notification Access on Android.
-            </p>
+            <p>No notifications</p>
           </div>
         ) : (
           <ul className="phone-feed-list">
@@ -373,10 +356,7 @@ export default function ReceiveView({
         <div className="section-heading">
           <div className="heading-with-icon">
             <History size={17} />
-            <div>
-              <h2>Recent History</h2>
-              <p className="section-caption">Latest 50 completed, declined or failed transfers</p>
-            </div>
+            <h2>History</h2>
           </div>
           {history.length > 0 && (
             <button
@@ -418,7 +398,7 @@ export default function ReceiveView({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search devices, files or text"
+              placeholder="Search"
               aria-label="Search transfer history"
             />
           </label>
@@ -427,12 +407,12 @@ export default function ReceiveView({
         {historyLoading ? (
           <div className="history-empty">
             <Loader2 size={18} className="spin" />
-            Loading local history…
+            Loading…
           </div>
         ) : history.length === 0 ? (
           <div className="history-empty">
             <History size={20} />
-            <p>No transfers yet. Received and sent items will appear here.</p>
+            <p>No transfers yet</p>
           </div>
         ) : visible.length === 0 ? (
           <div className="history-empty">

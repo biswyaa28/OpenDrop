@@ -32,26 +32,16 @@ export default function UpdateBanner({
   const heading = failed
     ? "Update failed"
     : waiting
-      ? "Waiting for install permission"
+      ? "Permission needed"
       : installing
-        ? `Installing OpenDrop ${info?.version ?? ""}`.trim()
-        : `OpenDrop ${info?.version ?? ""} is available`;
+        ? `Installing ${info?.version ?? ""}`.trim()
+        : `OpenDrop ${info?.version ?? ""} available`;
 
   const meta = failed
     ? error
-    : waiting
-      ? "Allow OpenDrop to install apps in Settings, then come back."
-      : installing
-        ? platform === "android"
-          ? "Finish the install in Android's package installer."
-          : "Installing — OpenDrop will relaunch."
-        : downloading
-          ? percent === null
-            ? "Downloading the signed update…"
-            : `Downloading ${percent}%`
-          : platform === "android"
-            ? "Tap Install Update to download the signed APK."
-            : "Signed with the OpenDrop release key.";
+    : downloading && percent !== null
+      ? `${percent}%`
+      : null;
 
   return (
     <aside
@@ -76,7 +66,7 @@ export default function UpdateBanner({
         title={info?.notes ?? undefined}
       >
         <strong>{heading}</strong>
-        <span className="update-banner-meta">{meta}</span>
+        {meta && <span className="update-banner-meta">{meta}</span>}
         {downloading && (
           <span
             className={`update-progress ${percent === null ? "is-indeterminate" : ""}`}

@@ -25,8 +25,7 @@ export default function OfferModal({
 
   return (
     <Modal
-      title="Incoming transfer"
-      subtitle="Review the offer before anything is written to disk."
+      title="Incoming Transfer"
       variant="sheet"
       onClose={() => {
         if (!responding) onDecline();
@@ -103,11 +102,6 @@ export default function OfferModal({
           );
         })}
       </div>
-
-      <p className="offer-note">
-        Files are saved to your configured download folder. OpenDrop verifies
-        every byte with BLAKE3 before reporting completion.
-      </p>
     </Modal>
   );
 }

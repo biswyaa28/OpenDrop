@@ -6,12 +6,9 @@ import {
   Camera,
   CameraOff,
   Check,
-  ClipboardPaste,
   Copy,
   Loader2,
-  QrCode,
   RefreshCw,
-  ScanLine,
 } from "lucide-react";
 import type { Identity, PeerDevice } from "../types";
 import { parsePairingInput, pairingUri, type PairingInput } from "../utils/pairing";
@@ -340,8 +337,7 @@ export default function PairModal({
 
   return (
     <Modal
-      title="Pair New Device"
-      subtitle="Pair once to reach this device on any network."
+      title="Pair Device"
       variant="sheet"
       onClose={onClose}
       footer={
@@ -376,9 +372,7 @@ export default function PairModal({
     >
       {activeSas && !pairError && (
         <div className="sas-panel" role="status" aria-live="polite">
-          <span className="eyebrow">
-            Confirm these digits match the other device
-          </span>
+          <span className="eyebrow">Verify code</span>
           <div
             className="sas-code"
             aria-label={`Verification code ${activeSas.split("").join(" ")}`}
@@ -387,7 +381,6 @@ export default function PairModal({
               <span key={index}>{digit}</span>
             ))}
           </div>
-          <p>Approve the same code on the other device to finish pairing.</p>
         </div>
       )}
 
@@ -440,13 +433,8 @@ export default function PairModal({
             disabled={!identity}
           >
             {copied ? <Check size={16} /> : <Copy size={16} />}
-            {copied ? "Copied" : "Copy Endpoint ID"}
+            {copied ? "Copied" : "Copy ID"}
           </button>
-
-          <p className="pair-hint">
-            <QrCode size={14} />
-            Scan this QR code from your other device&apos;s Pair modal
-          </p>
 
           {error && (
             <p className="form-error" role="alert">
@@ -457,7 +445,7 @@ export default function PairModal({
       ) : mode === "paste" ? (
         <form id="pair-form" className="pair-paste-form" onSubmit={(event) => void submitPaste(event)}>
           <label className="m3-field">
-            <span className="m3-field-label">Endpoint ID or pairing link</span>
+            <span className="m3-field-label">Endpoint ID or Link</span>
             <textarea
               className="m3-input m3-textarea"
               value={code}
@@ -483,15 +471,7 @@ export default function PairModal({
               placeholder="Studio Mac"
               maxLength={64}
             />
-            <span className="m3-field-hint">
-              The device advertises its own name; the nickname is shown in the
-              success message.
-            </span>
           </label>
-          <p className="pair-hint">
-            <ClipboardPaste size={14} />
-            Paste the exact code from the other device&apos;s Pair modal.
-          </p>
           {error && (
             <p className="form-error" role="alert">
               {error}
@@ -561,15 +541,6 @@ export default function PairModal({
                 <span>{scanError}</span>
               </div>
             )}
-          </div>
-          <div className="scan-help">
-            <ScanLine size={16} />
-            <div>
-              <strong>Point at the other device&apos;s QR</strong>
-              <span>
-                Camera frames are decoded locally and never leave this device.
-              </span>
-            </div>
           </div>
         </div>
       )}
