@@ -26,13 +26,39 @@ export default function Header({
     // the window's drag handle.
     <header className="app-header" data-tauri-drag-region>
       <div className="brand">
-        <span className="brand-mark" aria-hidden>
-          <span />
-          <span />
-        </span>
-        <div className="brand-copy">
-          <strong>OpenDrop</strong>
-        </div>
+        {/* Full lockup (icon + wordmark) on wide screens, icon only on
+            narrow ones. Light/dark variants swap with the active theme:
+            oled-noir and graphite-studio are the dark themes. */}
+        <img
+          className="brand-logo brand-logo-full brand-logo-light"
+          src="./logo-full.svg"
+          width={1248}
+          height={520}
+          alt="OpenDrop logo"
+        />
+        <img
+          className="brand-logo brand-logo-full brand-logo-dark"
+          src="./logo-full-white.svg"
+          width={1248}
+          height={520}
+          alt=""
+          aria-hidden="true"
+        />
+        <img
+          className="brand-logo brand-logo-icon brand-logo-light"
+          src="./logo-icon.svg"
+          width={685}
+          height={1024}
+          alt="OpenDrop logo"
+        />
+        <img
+          className="brand-logo brand-logo-icon brand-logo-dark"
+          src="./logo-icon-white.svg"
+          width={685}
+          height={1024}
+          alt=""
+          aria-hidden="true"
+        />
       </div>
 
       <div className="header-pills">
