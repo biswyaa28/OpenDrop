@@ -35,6 +35,7 @@ import {
 } from "../utils/androidBridge";
 import { normalizeSelection } from "../utils/files";
 import M3Switch from "./ui/M3Switch";
+import NewtonsCradle from "./ui/NewtonsCradle";
 import SegmentedControl from "./ui/SegmentedControl";
 
 interface StudioViewProps {
@@ -112,7 +113,10 @@ export default function StudioView({
   if (!settings) {
     return (
       <div className="view-stack studio-view">
-        <div className="m3-card loading-card">Loading customization studio…</div>
+        <div className="m3-card loading-card">
+          <NewtonsCradle size={40} label="Loading studio" />
+          Loading customization studio…
+        </div>
       </div>
     );
   }

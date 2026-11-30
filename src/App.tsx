@@ -9,7 +9,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Loader2, RefreshCw, TriangleAlert } from "lucide-react";
+import { RefreshCw, TriangleAlert } from "lucide-react";
 import Header from "./components/Header";
 import Navigation from "./components/Navigation";
 import SendView from "./components/SendView";
@@ -22,6 +22,7 @@ import TransferBanner from "./components/TransferBanner";
 import UpdateBanner from "./components/UpdateBanner";
 import SnippetCard from "./components/SnippetCard";
 import ToastStack from "./components/ToastStack";
+import NewtonsCradle from "./components/ui/NewtonsCradle";
 import type {
   AppSettings,
   ClipboardSyncedEvent,
@@ -1308,7 +1309,14 @@ export default function App() {
             )}
 
             {tab === "studio" && (
-              <Suspense fallback={null}>
+              <Suspense
+                fallback={
+                  <div className="m3-card loading-card">
+                    <NewtonsCradle size={40} label="Loading studio" />
+                    Loading customization studio…
+                  </div>
+                }
+              >
                 <StudioView
                   settings={settings}
                   feedback={feedback}
@@ -1430,10 +1438,12 @@ function BootScreen({
             )}
           </div>
         ) : (
-          <span className="boot-status">
-            <Loader2 size={15} className="spin" />
-            Starting the local iroh engine…
-          </span>
+          <div className="boot-loading">
+            <NewtonsCradle size={46} label="Starting OpenDrop" />
+            <span className="boot-status">
+              Starting the local iroh engine…
+            </span>
+          </div>
         )}
       </div>
     </div>
