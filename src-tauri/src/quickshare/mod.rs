@@ -6,6 +6,7 @@
 //! and TCP accept loop, and the receive state machine that turns a connection
 //! into an OpenDrop offer.
 
+pub mod ble;
 pub mod mdns;
 pub mod proto;
 pub mod receiver;

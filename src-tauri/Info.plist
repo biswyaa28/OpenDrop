@@ -8,6 +8,8 @@
   <array>
     <string>_opendrop._udp</string>
   </array>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>OpenDrop advertises a Bluetooth beacon so nearby Android phones can discover this Mac for Quick Share transfers.</string>
   <key>NSCameraUsageDescription</key>
   <string>OpenDrop uses the camera to scan pairing QR codes from nearby devices.</string>
 </dict>

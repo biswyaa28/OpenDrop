@@ -28,13 +28,19 @@ use crate::{
     models::{TransferItem, TransferOffer},
 };
 
-use super::receiver::{self, OfferInfo, ReceiverConfig, ReceiverEvent};
+use super::{
+    ble::BleAdvertiser,
+    receiver::{self, OfferInfo, ReceiverConfig, ReceiverEvent},
+};
 
 pub const SERVICE_TYPE: &str = "_FC9F5ED42C8A._tcp.local.";
 
 struct Running {
     daemon: ServiceDaemon,
     accept: JoinHandle<()>,
+    /// Held only for its drop side effect: `None` when Bluetooth is off,
+    /// unauthorized or absent. The mDNS record carries discovery either way.
+    _ble: Option<BleAdvertiser>,
 }
 
 /// Receives Quick Share transfers while the `quick_share_enabled` setting is on.
@@ -97,13 +103,30 @@ impl QuickShareManager {
         let pending = self.pending.clone();
         let accept = tokio::spawn(async move { accept_loop(listener, app, pending).await });
 
-        *running = Some(Running { daemon, accept });
+        // Not fatal: the BLE beacon is a wake-up hint, and several supported
+        // configurations (Bluetooth off, permission denied, an old Mac) cannot
+        // carry it. Android still finds the mDNS record over Wi-Fi.
+        let ble = match BleAdvertiser::start().await {
+            Ok(advertiser) => Some(advertiser),
+            Err(err) => {
+                eprintln!("opendrop: Quick Share BLE advertising unavailable: {err:#}");
+                None
+            }
+        };
+
+        *running = Some(Running {
+            daemon,
+            accept,
+            _ble: ble,
+        });
         Ok(())
     }
 
     /// Withdraw the service, stop accepting and forget pending offers.
     pub async fn stop(&self) {
         let mut running = self.running.lock().await;
+        // Dropping `Running` drops the advertiser, which withdraws the BLE
+        // beacon and waits for its worker thread.
         if let Some(running) = running.take() {
             running.accept.abort();
             let _ = running.daemon.shutdown();
@@ -255,7 +278,12 @@ fn instance_name(endpoint_id: &[u8]) -> String {
 /// bytes, then the length-prefixed UTF-8 name.
 fn endpoint_info(name: &str) -> Vec<u8> {
     let name = name.as_bytes();
-    let name_len = name.len().min(u8::MAX as usize);
+    let mut name_len = name.len().min(u8::MAX as usize);
+    // A truncated name must still be valid UTF-8 or the receiver would echo
+    // mojibake back to Android: back off from any continuation byte.
+    while name_len > 0 && name_len < name.len() && (name[name_len] & 0xC0) == 0x80 {
+        name_len -= 1;
+    }
     let mut info = Vec::with_capacity(18 + name_len);
     info.push(0x04);
     info.extend_from_slice(&[0u8; 16]);
@@ -264,13 +292,31 @@ fn endpoint_info(name: &str) -> Vec<u8> {
     info
 }
 
+/// The mDNS suffix that `hostname()` appends on macOS. Android renders the name
+/// from `endpoint_info` verbatim in its share sheet, so it must not leak here.
+const LOCAL_SUFFIX: &str = ".local";
+
 fn machine_name() -> String {
-    let hostname = tauri_plugin_os::hostname();
-    let hostname = hostname.trim();
-    if hostname.is_empty() {
+    normalize_machine_name(&tauri_plugin_os::hostname())
+}
+
+/// Strip the trailing `.local` and any stray dots, then fall back to a name
+/// Android can show when the hostname was nothing but a suffix.
+fn normalize_machine_name(hostname: &str) -> String {
+    let hostname = hostname.trim().trim_end_matches('.');
+    let name = match hostname.len().checked_sub(LOCAL_SUFFIX.len()) {
+        Some(cut)
+            if hostname.is_char_boundary(cut)
+                && hostname[cut..].eq_ignore_ascii_case(LOCAL_SUFFIX) =>
+        {
+            hostname[..cut].trim_end_matches('.')
+        }
+        _ => hostname,
+    };
+    if name.is_empty() {
         "OpenDrop".to_string()
     } else {
-        hostname.to_string()
+        name.to_string()
     }
 }
 
@@ -286,4 +332,39 @@ pub fn random_endpoint_id() -> String {
             ALPHABET[*byte as usize % ALPHABET.len()] as char
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn txt_record_decodes_to_endpoint_info_carrying_the_name() {
+        let hostname = normalize_machine_name("biswyaa-mac.local.");
+
+        // Android base64url-decodes `n` before it even looks at the record, so
+        // an encoding bug here is invisible until discovery silently fails.
+        let txt = URL_SAFE_NO_PAD.encode(endpoint_info(&hostname));
+        let decoded = URL_SAFE_NO_PAD.decode(txt).expect("n is valid base64url");
+
+        // 1 version byte + 16 identification bytes + 1 length byte.
+        assert!(decoded.len() >= 19, "decoded {decoded:?}");
+        assert_eq!(decoded[0], 0x04);
+
+        let name_len = decoded[17] as usize;
+        assert!(name_len > 0, "Android drops records with an empty name");
+        assert_eq!(decoded.len(), 18 + name_len);
+
+        let name = std::str::from_utf8(&decoded[18..]).expect("name is UTF-8");
+        assert_eq!(name, "biswyaa-mac");
+    }
+
+    #[test]
+    fn normalize_machine_name_drops_the_suffix_and_keeps_a_fallback() {
+        assert_eq!(normalize_machine_name("Biswyaa-Mac.LOCAL"), "Biswyaa-Mac");
+        assert_eq!(normalize_machine_name("biswyaa-mac.local."), "biswyaa-mac");
+        assert_eq!(normalize_machine_name(".local"), "OpenDrop");
+        assert_eq!(normalize_machine_name("   "), "OpenDrop");
+        assert_eq!(normalize_machine_name("Plain"), "Plain");
+    }
 }
