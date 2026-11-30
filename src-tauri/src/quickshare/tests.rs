@@ -127,39 +127,56 @@ async fn drive_sender(address: SocketAddr, payload: &[u8]) {
     let mut send_sequence = 0i32;
     let mut recv_sequence = 0i32;
 
-    // 4. Paired-key dance. The sender offers encryption first, answers the
-    // receiver's encryption with a result, and waits for the receiver's result.
-    receiver::send_sharing_frame(
+    // 4a. A bandwidth upgrade offer is negotiation chatter: the receiver must
+    // ignore it and keep the connection open.
+    let upgrade = receiver::offline_frame(nc::V1Frame {
+        r#type: Some(nc::FrameType::BandwidthUpgradeNegotiation as i32),
+        bandwidth_upgrade_negotiation: Some(nc::BandwidthUpgradeNegotiationFrame {
+            event_type: Some(1),
+        }),
+        ..Default::default()
+    });
+    receiver::send_offline_frame(&mut stream, &keys, &mut send_sequence, &upgrade)
+        .await
+        .unwrap();
+
+    // 4b. Paired-key dance: encryption travels as a two-frame BYTES payload
+    // whose terminal LAST_CHUNK has neither a body nor an offset.
+    let encryption = paired_key_encryption();
+    send_bytes_payload(
         &mut stream,
         &keys,
         &mut send_sequence,
-        &paired_key_encryption(),
+        11,
+        &encryption.encode_to_vec(),
     )
-    .await
-    .unwrap();
+    .await;
 
     let mut saw_encryption = false;
     let mut saw_result = false;
     while !(saw_encryption && saw_result) {
         let frame = read_setup_frame(&mut stream, &keys, &mut recv_sequence).await;
-        if frame.paired_key_encryption.is_some()
-            || frame.r#type == Some(share::FrameType::PairedKeyEncryption as i32)
-        {
+        if let Some(encryption) = frame.paired_key_encryption {
+            assert_eq!(encryption.secret_id_hash.as_deref().map(<[u8]>::len), Some(6));
+            assert_eq!(encryption.signed_data.as_deref().map(<[u8]>::len), Some(72));
             saw_encryption = true;
-            receiver::send_sharing_frame(
-                &mut stream,
-                &keys,
-                &mut send_sequence,
-                &paired_key_result(),
-            )
-            .await
-            .unwrap();
-        } else if frame.paired_key_result.is_some()
-            || frame.r#type == Some(share::FrameType::PairedKeyResult as i32)
-        {
+        } else if let Some(result) = frame.paired_key_result {
+            assert_eq!(result.status, Some(share::PairedKeyStatus::Unable as i32));
             saw_result = true;
         }
     }
+
+    // The sender acknowledges the receiver's encryption once it has both
+    // halves, then waits for the receiver's result before introducing files.
+    let result = paired_key_result();
+    send_bytes_payload(
+        &mut stream,
+        &keys,
+        &mut send_sequence,
+        12,
+        &result.encode_to_vec(),
+    )
+    .await;
 
     // 5. Introduction with one file.
     let introduction = receiver::sharing_frame(share::V1Frame {
@@ -245,6 +262,61 @@ async fn drive_sender(address: SocketAddr, payload: &[u8]) {
         }),
     };
     receiver::send_offline_frame(&mut stream, &keys, &mut send_sequence, &last)
+        .await
+        .unwrap();
+}
+
+/// Send an arbitrary chunk of bytes as an encrypted `BYTES` payload split into
+/// a data frame and an empty `LAST_CHUNK`. The terminator deliberately omits
+/// the offset, matching what a phone puts on the wire.
+async fn send_bytes_payload(
+    stream: &mut TcpStream,
+    keys: &super::ukey2::SessionKeys,
+    sequence: &mut i32,
+    payload_id: i64,
+    payload: &[u8],
+) {
+    let header = nc::PayloadHeader {
+        id: Some(payload_id),
+        r#type: Some(nc::PayloadType::Bytes as i32),
+        total_size: Some(payload.len() as i64),
+        ..Default::default()
+    };
+    let data = receiver::offline_frame(nc::V1Frame {
+        r#type: Some(nc::FrameType::PayloadTransfer as i32),
+        payload_transfer: Some(nc::PayloadTransferFrame {
+            packet_type: Some(nc::PacketType::Data as i32),
+            payload_header: Some(header.clone()),
+            payload_chunk: Some(nc::PayloadChunk {
+                flags: Some(0),
+                offset: Some(0),
+                body: Some(payload.to_vec()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    receiver::send_offline_frame(stream, keys, sequence, &data)
+        .await
+        .unwrap();
+
+    let last = receiver::offline_frame(nc::V1Frame {
+        r#type: Some(nc::FrameType::PayloadTransfer as i32),
+        payload_transfer: Some(nc::PayloadTransferFrame {
+            packet_type: Some(nc::PacketType::Data as i32),
+            payload_header: Some(header),
+            payload_chunk: Some(nc::PayloadChunk {
+                flags: Some(nc::LAST_CHUNK),
+                offset: None,
+                body: None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    receiver::send_offline_frame(stream, keys, sequence, &last)
         .await
         .unwrap();
 }

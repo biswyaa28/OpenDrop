@@ -141,16 +141,10 @@ where
     // --- encrypted handshake: paired key encryption/result ------------------
     let mut send_seq = 0i32;
     let mut recv_seq = 0i32;
-    send_sharing_frame(
-        &mut writer,
-        &keys,
-        &mut send_seq,
-        &sharing_paired_key_encryption(),
-    )
-    .await?;
+    let mut encryption_sent = false;
+    let mut result_sent = false;
 
     let mut bytes = HashMap::<i64, Vec<u8>>::new();
-    let mut result_sent = false;
     let mut queued = Some(pending_secure);
     let introduction = loop {
         let frame = read_secure_offline(&mut reader, &keys, &mut recv_seq, queued.take()).await?;
@@ -162,6 +156,11 @@ where
         }
         if v1.disconnection.is_some() {
             bail!("sender disconnected before the introduction");
+        }
+        // Bandwidth upgrades and newer frame types are negotiation chatter;
+        // they carry no Quick Share payload and must not close the socket.
+        if is_ignorable_frame(&v1) {
+            continue;
         }
 
         let Some(transfer) = v1.payload_transfer else {
@@ -201,9 +200,24 @@ where
         let frame =
             share::Frame::decode(payload.as_slice()).context("decoding a Quick Share frame")?;
         let v1 = frame.v1.unwrap_or_default();
-        if v1.paired_key_encryption.is_some()
-            || v1.r#type == Some(share::FrameType::PairedKeyEncryption as i32)
-        {
+        let is_encryption = v1.paired_key_encryption.is_some()
+            || v1.r#type == Some(share::FrameType::PairedKeyEncryption as i32);
+        let is_result = v1.paired_key_result.is_some()
+            || v1.r#type == Some(share::FrameType::PairedKeyResult as i32);
+        if is_encryption || is_result {
+            // Android waits for both halves before it sends its own result and
+            // then the introduction. Encryption goes first so a sender already
+            // past its encryption state still recognizes the result.
+            if !encryption_sent {
+                send_sharing_frame(
+                    &mut writer,
+                    &keys,
+                    &mut send_seq,
+                    &sharing_paired_key_encryption(),
+                )
+                .await?;
+                encryption_sent = true;
+            }
             if !result_sent {
                 send_sharing_frame(
                     &mut writer,
@@ -334,6 +348,11 @@ where
                     return Ok(());
                 }
                 bail!("sender disconnected mid-transfer");
+            }
+            // Same no-op rule as setup: upgrades and unknown frame types must
+            // not tear down an in-progress transfer.
+            if is_ignorable_frame(&v1) {
+                continue;
             }
 
             let Some(transfer) = v1.payload_transfer else {
@@ -780,6 +799,14 @@ fn is_cancel(control: &nc::ControlMessage) -> bool {
     )
 }
 
+/// Frames that are part of Nearby Connections negotiation rather than the Quick
+/// Share payload. Android emits bandwidth-upgrade offers (and newer frame types)
+/// on some connections; they are safe to silently drop.
+fn is_ignorable_frame(v1: &nc::V1Frame) -> bool {
+    v1.bandwidth_upgrade_negotiation.is_some()
+        || matches!(v1.r#type, Some(frame_type) if !(0..=6).contains(&frame_type))
+}
+
 fn feed_bytes(
     buffers: &mut HashMap<i64, Vec<u8>>,
     id: i64,
@@ -787,18 +814,21 @@ fn feed_bytes(
     body: &[u8],
     last: bool,
 ) -> Result<Option<Vec<u8>>> {
-    if offset < 0 {
-        bail!("negative payload offset");
+    // Android terminates every payload with a body-less LAST_CHUNK whose offset
+    // is zero or omitted, so only chunks that actually carry data are checked.
+    if !body.is_empty() {
+        if offset < 0 {
+            bail!("negative payload offset");
+        }
+        let expected = buffers.get(&id).map_or(0, |buffer| buffer.len() as i64);
+        if expected != offset {
+            buffers.remove(&id);
+            bail!("out-of-order payload chunk");
+        }
+        buffers.entry(id).or_default().extend_from_slice(body);
     }
-    let expected = buffers.get(&id).map_or(0, |buffer| buffer.len() as i64);
-    if expected != offset {
-        buffers.remove(&id);
-        bail!("out-of-order payload chunk");
-    }
-    let buffer = buffers.entry(id).or_default();
-    buffer.extend_from_slice(body);
     if last {
-        Ok(buffers.remove(&id))
+        Ok(Some(buffers.remove(&id).unwrap_or_default()))
     } else {
         Ok(None)
     }

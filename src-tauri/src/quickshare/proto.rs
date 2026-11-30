@@ -30,6 +30,8 @@ use prost::Message;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum SigScheme { HmacSha256=1 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum EncScheme { Aes256Cbc=2 }
 #[derive(Clone, PartialEq, Message)] pub struct DeviceToDeviceMessage { #[prost(bytes, optional, tag="1")] pub message: Option<Vec<u8>>, #[prost(int32, optional, tag="2")] pub sequence_number: Option<i32> }
+#[derive(Clone, PartialEq, Message)] pub struct GcmMetadata { #[prost(enumeration="GcmType", optional, tag="1")] pub r#type: Option<i32>, #[prost(int32, optional, tag="2")] pub version: Option<i32> }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum GcmType { Unknown=0, DeviceToDeviceMessage=13 }
 
 // ---------------------------------------------------------------------------
 // location.nearby.connections (the transport layer)
@@ -63,6 +65,8 @@ pub mod nc {
         pub connection_response: Option<ConnectionResponseFrame>,
         #[prost(message, optional, tag = "4")]
         pub payload_transfer: Option<PayloadTransferFrame>,
+        #[prost(message, optional, tag = "5")]
+        pub bandwidth_upgrade_negotiation: Option<BandwidthUpgradeNegotiationFrame>,
         #[prost(message, optional, tag = "6")]
         pub keep_alive: Option<KeepAliveFrame>,
         #[prost(message, optional, tag = "7")]
@@ -76,8 +80,15 @@ pub mod nc {
         ConnectionRequest = 1,
         ConnectionResponse = 2,
         PayloadTransfer = 3,
+        BandwidthUpgradeNegotiation = 4,
         KeepAlive = 5,
         Disconnection = 6,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct BandwidthUpgradeNegotiationFrame {
+        #[prost(int32, optional, tag = "1")]
+        pub event_type: Option<i32>,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
