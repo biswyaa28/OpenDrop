@@ -6,7 +6,13 @@ import {
   SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react";
-import type { CSSProperties } from "react";
+import {
+  useCallback,
+  useRef,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { TABS } from "../themes";
 import type { TabId } from "../types";
 
@@ -25,15 +31,119 @@ interface DockNavigationProps {
   pairedCount: number;
 }
 
+const DEFAULT_ICON_SIZE = 44;
+const MAGNIFIED_ICON_SIZE = 56;
+const MAGNIFICATION_DISTANCE = 130;
+
 function badgeFor(tab: TabId, stagedCount: number, pairedCount: number) {
   if (tab === "send" && stagedCount > 0) return stagedCount;
   if (tab === "devices" && pairedCount > 0) return pairedCount;
   return null;
 }
 
+interface DockProps {
+  orientation: "vertical" | "horizontal";
+  className?: string;
+  ariaLabel: string;
+  children: ReactNode;
+  itemRefs: React.MutableRefObject<Array<HTMLDivElement | null>>;
+  enableMagnification?: boolean;
+  style?: CSSProperties;
+}
+
 /**
- * Primary navigation. A monochrome rail on wide windows and a floating
- * bottom dock on phones; both preserve the 44px touch target the views use.
+ * MagicUI-inspired monochrome Dock container with smooth pointer-distance
+ * magnification along its primary axis.
+ */
+function Dock({
+  orientation,
+  className,
+  ariaLabel,
+  children,
+  itemRefs,
+  enableMagnification = true,
+  style,
+}: DockProps) {
+  const rafRef = useRef<number | null>(null);
+
+  const resetMagnification = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    for (const el of itemRefs.current) {
+      if (!el) continue;
+      el.style.removeProperty("--dock-size");
+      el.style.removeProperty("--dock-icon-scale");
+    }
+  }, [itemRefs]);
+
+  const handleMouseMove = useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      if (!enableMagnification) return;
+      const pointer =
+        orientation === "vertical" ? event.clientY : event.clientX;
+
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        for (const el of itemRefs.current) {
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          const center =
+            orientation === "vertical"
+              ? rect.top + rect.height / 2
+              : rect.left + rect.width / 2;
+          const distance = Math.abs(pointer - center);
+          const ratio = Math.max(0, 1 - distance / MAGNIFICATION_DISTANCE);
+          const eased = 0.5 * (1 - Math.cos(Math.PI * ratio));
+          const size =
+            DEFAULT_ICON_SIZE +
+            (MAGNIFIED_ICON_SIZE - DEFAULT_ICON_SIZE) * eased;
+          const iconScale = 1 + 0.2 * eased;
+
+          el.style.setProperty("--dock-size", `${size.toFixed(1)}px`);
+          el.style.setProperty("--dock-icon-scale", iconScale.toFixed(3));
+        }
+      });
+    },
+    [enableMagnification, itemRefs, orientation],
+  );
+
+  return (
+    <nav
+      className={className}
+      aria-label={ariaLabel}
+      onMouseMove={handleMouseMove}
+      onMouseLeave={resetMagnification}
+      style={style}
+    >
+      {children}
+    </nav>
+  );
+}
+
+interface DockIconProps {
+  children: ReactNode;
+  className?: string;
+  setRef?: (el: HTMLDivElement | null) => void;
+}
+
+function DockIcon({ children, className = "", setRef }: DockIconProps) {
+  return (
+    <div ref={setRef} className={`dock-icon-slot ${className}`.trim()}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Primary navigation. A MagicUI-style monochrome vertical dock on desktop
+ * viewports and a floating monochrome bottom dock on mobile/Android; both
+ * preserve the 44px touch target and tab badges.
  */
 export function DockNavigation({
   activeTab,
@@ -41,6 +151,9 @@ export function DockNavigation({
   stagedCount,
   pairedCount,
 }: DockNavigationProps) {
+  const desktopItemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const mobileItemRefs = useRef<Array<HTMLDivElement | null>>([]);
+
   const activeIndex = Math.max(
     0,
     TABS.findIndex((tab) => tab.id === activeTab),
@@ -48,56 +161,98 @@ export function DockNavigation({
 
   return (
     <>
-      <nav className="m3-rail" aria-label="Primary navigation">
-        <div className="rail-tabs">
-          {TABS.map((tab) => {
+      {/* Desktop vertical left dock (>= 880px) */}
+      <aside className="m3-rail dock-rail" aria-label="Primary navigation">
+        <Dock
+          orientation="vertical"
+          className="magic-dock magic-dock-vertical"
+          ariaLabel="Primary navigation"
+          itemRefs={desktopItemRefs}
+        >
+          {TABS.map((tab, index) => {
             const Icon = ICONS[tab.id];
             const badge = badgeFor(tab.id, stagedCount, pairedCount);
+            const isActive = activeTab === tab.id;
+            const showSeparator = tab.id === "studio";
+
             return (
-              <button
-                key={tab.id}
-                type="button"
-                className={`rail-item ${activeTab === tab.id ? "is-active" : ""}`}
-                onClick={() => onTabChange(tab.id)}
-                aria-current={activeTab === tab.id ? "page" : undefined}
-              >
-                <span className="rail-indicator">
-                  <Icon size={19} />
-                  {badge !== null && <span className="nav-badge">{badge}</span>}
-                </span>
-                <span className="rail-label">{tab.label}</span>
-              </button>
+              <div key={tab.id} className="dock-item-group">
+                {showSeparator && (
+                  <span
+                    className="dock-separator dock-separator-horizontal"
+                    role="separator"
+                    aria-orientation="horizontal"
+                  />
+                )}
+                <DockIcon
+                  setRef={(el) => {
+                    desktopItemRefs.current[index] = el;
+                  }}
+                >
+                  <button
+                    type="button"
+                    className={`dock-button ${isActive ? "is-active" : ""}`}
+                    onClick={() => onTabChange(tab.id)}
+                    aria-label={tab.label}
+                    aria-current={isActive ? "page" : undefined}
+                  >
+                    <span className="dock-icon-glyph">
+                      <Icon size={19} />
+                    </span>
+                    {badge !== null && (
+                      <span className="nav-badge">{badge}</span>
+                    )}
+                  </button>
+                  <span className="dock-tooltip" role="tooltip">
+                    {tab.label}
+                  </span>
+                </DockIcon>
+              </div>
             );
           })}
-        </div>
-      </nav>
+        </Dock>
+      </aside>
 
-      <nav
-        className="m3-bottom-nav"
-        aria-label="Primary navigation"
+      {/* Mobile / Android floating bottom dock (< 880px) */}
+      <Dock
+        orientation="horizontal"
+        className="m3-bottom-nav magic-dock-bottom"
+        ariaLabel="Primary navigation"
+        itemRefs={mobileItemRefs}
+        enableMagnification={false}
         style={{ "--nav-index": activeIndex } as CSSProperties}
       >
         <span className="bottom-nav-glider" aria-hidden />
-        {TABS.map((tab) => {
+        {TABS.map((tab, index) => {
           const Icon = ICONS[tab.id];
           const badge = badgeFor(tab.id, stagedCount, pairedCount);
+          const isActive = activeTab === tab.id;
+
           return (
-            <button
+            <DockIcon
               key={tab.id}
-              type="button"
-              className={`bottom-nav-item ${activeTab === tab.id ? "is-active" : ""}`}
-              onClick={() => onTabChange(tab.id)}
-              aria-current={activeTab === tab.id ? "page" : undefined}
+              className="dock-icon-slot-mobile"
+              setRef={(el) => {
+                mobileItemRefs.current[index] = el;
+              }}
             >
-              <span className="bottom-nav-indicator">
-                <Icon size={18} />
-                {badge !== null && <span className="nav-badge">{badge}</span>}
-              </span>
-              <span>{tab.label}</span>
-            </button>
+              <button
+                type="button"
+                className={`bottom-nav-item ${isActive ? "is-active" : ""}`}
+                onClick={() => onTabChange(tab.id)}
+                aria-label={tab.label}
+                aria-current={isActive ? "page" : undefined}
+              >
+                <span className="bottom-nav-indicator">
+                  <Icon size={18} />
+                  {badge !== null && <span className="nav-badge">{badge}</span>}
+                </span>
+                <span className="bottom-nav-label">{tab.label}</span>
+              </button>
+            </DockIcon>
           );
         })}
-      </nav>
+      </Dock>
     </>
   );
 }

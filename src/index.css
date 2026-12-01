@@ -544,73 +544,139 @@ code {
   width: 100%;
 }
 
-/* Desktop rail — hidden on mobile (< 880px), enabled at 880px. */
+/* Desktop vertical left dock — hidden on mobile (< 880px), enabled at 880px. */
 .m3-rail {
   display: none;
 }
 
-.rail-tabs {
-  position: relative;
+.magic-dock {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 8px;
+  border: 1px solid var(--outline);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--surface-1) 86%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 10px 30px -14px var(--shadow-strong),
+    0 1px 2px var(--shadow-color);
 }
 
-.rail-item {
-  position: relative;
+.magic-dock-vertical {
+  flex-direction: column;
+  width: 64px;
+}
+
+.dock-item-group {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 6px 2px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--ink-muted);
-  cursor: pointer;
-  transition: color 0.18s ease;
+  gap: 8px;
 }
 
-.rail-indicator {
+.dock-separator {
+  display: block;
+  background: var(--outline);
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.dock-separator-horizontal {
+  width: 24px;
+  height: 1px;
+  margin: 2px 0;
+}
+
+.dock-icon-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--dock-size, 44px);
+  height: var(--dock-size, 44px);
+  transition: width 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dock-button {
   position: relative;
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 32px;
-  border-radius: var(--radius-pill);
+  width: 100%;
+  height: 100%;
+  padding: 0;
   border: 1px solid transparent;
-  transition: background-color 0.2s ease, color 0.2s ease,
-    border-color 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease,
+    border-color 0.18s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.rail-label {
-  font-size: 0.56rem;
-  font-weight: 700;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
+.dock-icon-glyph {
+  display: grid;
+  place-items: center;
+  transform: scale(var(--dock-icon-scale, 1));
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.rail-item:hover {
-  color: var(--ink-primary);
-}
-
-.rail-item:hover .rail-indicator {
+.dock-button:hover,
+.dock-button:focus-visible {
   background: var(--accent-soft);
-}
-
-.rail-item.is-active {
   color: var(--ink-primary);
+  outline: none;
 }
 
-.rail-item.is-active .rail-indicator {
-  color: var(--on-accent);
+.dock-button:focus-visible {
+  border-color: var(--outline-strong);
+}
+
+.dock-button:active {
+  transform: scale(0.92);
+}
+
+.dock-button.is-active {
   background: var(--accent);
-  transform: scale(1.04);
-  opacity: 1;
+  color: var(--on-accent);
+  border-color: var(--accent);
 }
 
-/* Floating mobile pill nav. */
+.dock-button.is-active:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.dock-tooltip {
+  position: absolute;
+  left: calc(100% + 14px);
+  top: 50%;
+  z-index: 70;
+  padding: 5px 10px;
+  border: 1px solid var(--outline-strong);
+  border-radius: var(--radius-sm);
+  background: var(--ink-primary);
+  color: var(--canvas);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-4px, -50%);
+  transition: opacity 0.14s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 6px 18px -6px var(--shadow-strong);
+}
+
+.dock-icon-slot:hover .dock-tooltip,
+.dock-icon-slot:focus-within .dock-tooltip {
+  opacity: 1;
+  transform: translate(0, -50%);
+}
+
+/* Floating mobile / Android pill dock. */
 .m3-bottom-nav {
   position: fixed;
   left: 50%;
@@ -627,10 +693,10 @@ code {
   padding: 7px 8px;
   border: 1px solid var(--outline-strong);
   border-radius: 9999px;
-  background: rgba(14, 14, 16, 0.96);
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 12px 32px var(--shadow-strong);
 }
 
 /* Sliding active pill: one column wide, moved by --nav-index. */
@@ -641,10 +707,15 @@ code {
   width: calc((100% - 16px - 8px) / 5);
   height: 28px;
   border-radius: 9999px;
-  background: var(--ink-primary);
+  background: var(--accent);
   transform: translateX(calc(var(--nav-index, 0) * (100% + 2px)));
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
+}
+
+.dock-icon-slot-mobile {
+  width: 100%;
+  height: 100%;
 }
 
 .bottom-nav-item {
@@ -653,6 +724,7 @@ code {
   align-items: center;
   justify-content: center;
   gap: 5px;
+  width: 100%;
   min-height: 48px;
   min-width: 0;
   padding: 2px;
@@ -670,7 +742,8 @@ code {
   transform: scale(0.94);
 }
 
-.bottom-nav-item > span:last-child {
+.bottom-nav-item > span:last-child,
+.bottom-nav-label {
   display: block;
   width: 100%;
   text-align: center;
@@ -698,23 +771,23 @@ code {
 }
 
 .bottom-nav-item.is-active .bottom-nav-indicator {
-  color: var(--canvas);
+  color: var(--on-accent);
 }
 
 .nav-badge {
   position: absolute;
-  top: -5px;
-  right: -7px;
+  top: -3px;
+  right: -3px;
   display: grid;
   place-items: center;
-  min-width: 15px;
-  height: 15px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 4px;
   border: 1px solid var(--canvas);
   border-radius: var(--radius-pill);
   background: var(--ink-primary);
   color: var(--on-accent);
-  font-size: 0.5rem;
+  font-size: 0.52rem;
   font-weight: 800;
   line-height: 1;
 }
@@ -3700,15 +3773,12 @@ code {
     top: 56px;
     display: flex;
     align-self: start;
-    flex-direction: column;
-    justify-content: space-between;
+    align-items: center;
+    justify-content: center;
     width: 92px;
     height: calc(100vh - 56px);
-    padding: 18px 8px 14px;
-    border-right: 1px solid var(--outline);
-    background: color-mix(in srgb, var(--canvas) 70%, transparent);
-    -webkit-backdrop-filter: blur(12px);
-    backdrop-filter: blur(12px);
+    padding: 16px 8px;
+    z-index: 40;
   }
 
   .m3-bottom-nav {
