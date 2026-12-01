@@ -10,6 +10,7 @@ pub mod ble;
 pub mod mdns;
 pub mod proto;
 pub mod receiver;
+pub mod sender;
 pub mod ukey2;
 
 pub use mdns::QuickShareManager;

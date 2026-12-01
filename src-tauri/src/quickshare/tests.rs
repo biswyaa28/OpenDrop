@@ -17,6 +17,7 @@ use tokio::{
 use super::{
     proto::{nc, share},
     receiver::{self, ReceiverConfig, ReceiverEvent},
+    sender::{self, OutboundFile, SendRequest, SenderEvent},
     ukey2::ClientHandshake,
 };
 
@@ -24,10 +25,8 @@ const FILE_NAME: &str = "note.txt";
 
 #[tokio::test]
 async fn receiver_accepts_a_loopback_quick_share_transfer() {
-    let directory = std::env::temp_dir().join(format!(
-        "opendrop-quickshare-test-{}",
-        uuid::Uuid::new_v4()
-    ));
+    let directory =
+        std::env::temp_dir().join(format!("opendrop-quickshare-test-{}", uuid::Uuid::new_v4()));
     tokio::fs::create_dir_all(&directory).await.unwrap();
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -66,8 +65,116 @@ async fn receiver_accepts_a_loopback_quick_share_transfer() {
     let payload = b"OpenDrop Quick Share loopback\n".repeat(4096);
     drive_sender(address, &payload).await;
 
-    server.await.unwrap().expect("receiver should finish cleanly");
+    server
+        .await
+        .unwrap()
+        .expect("receiver should finish cleanly");
     let saved = tokio::fs::read(directory.join(FILE_NAME))
+        .await
+        .expect("received file should exist");
+    assert_eq!(saved, payload, "received bytes must match byte-for-byte");
+
+    tokio::fs::remove_dir_all(&directory).await.ok();
+}
+
+#[tokio::test]
+async fn sender_and_receiver_complete_a_loopback_transfer() {
+    let directory = std::env::temp_dir().join(format!(
+        "opendrop-quickshare-loopback-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let send_file = directory.join("out").join("payload.bin");
+    let downloads = directory.join("in");
+    tokio::fs::create_dir_all(send_file.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(&downloads).await.unwrap();
+
+    // More than one 64 KiB chunk, so the offset accounting and LAST_CHUNK
+    // terminator are both exercised.
+    let payload: Vec<u8> = (0..200 * 1024).map(|index| (index % 251) as u8).collect();
+    tokio::fs::write(&send_file, &payload).await.unwrap();
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (offer_tx, mut offer_rx) = mpsc::unbounded_channel::<String>();
+    let server_downloads = downloads.clone();
+
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (events, mut inbox) = mpsc::unbounded_channel();
+        let responder = tokio::spawn(async move {
+            while let Some(event) = inbox.recv().await {
+                let ReceiverEvent::Offer { offer, decision } = event else {
+                    continue;
+                };
+                assert_eq!(offer.files.len(), 1);
+                assert_eq!(offer.files[0].name, "payload.bin");
+                assert_eq!(offer.pin.len(), 4);
+                let _ = offer_tx.send(offer.pin.clone());
+                let _ = decision.send(true);
+            }
+        });
+
+        let result = receiver::serve(
+            stream,
+            ReceiverConfig {
+                downloads_dir: server_downloads,
+            },
+            events,
+        )
+        .await;
+        let _ = responder.await;
+        result
+    });
+
+    let stream = TcpStream::connect(address).await.unwrap();
+    let (events, mut inbox) = mpsc::unbounded_channel();
+    let request = SendRequest {
+        transfer_id: "loopback-send".to_string(),
+        device_name: "Loopback Sender".to_string(),
+        endpoint_id: "abcd".to_string(),
+        files: vec![OutboundFile {
+            path: send_file,
+            name: "payload.bin".to_string(),
+            size: payload.len() as u64,
+            mime_type: "application/octet-stream".to_string(),
+            payload_id: 1,
+        }],
+        text: None,
+    };
+    let sender = tokio::spawn(async move { sender::send(stream, request, events).await });
+
+    let mut sender_pin = None;
+    let mut completed = false;
+    while let Some(event) = inbox.recv().await {
+        match event {
+            SenderEvent::Pin(pin) => sender_pin = Some(pin),
+            SenderEvent::Progress(progress) => {
+                if progress.status == "completed" {
+                    completed = true;
+                }
+            }
+        }
+    }
+    sender.await.unwrap().expect("sender should finish cleanly");
+
+    let receiver_pin = offer_rx
+        .recv()
+        .await
+        .expect("receiver should publish a PIN");
+    assert_eq!(
+        sender_pin.as_deref(),
+        Some(receiver_pin.as_str()),
+        "both sides must derive the same UKEY2 digits"
+    );
+    assert!(completed, "sender should report a completed transfer");
+
+    server
+        .await
+        .unwrap()
+        .expect("receiver should finish cleanly");
+    let saved = tokio::fs::read(downloads.join("payload.bin"))
         .await
         .expect("received file should exist");
     assert_eq!(saved, payload, "received bytes must match byte-for-byte");
@@ -99,9 +206,13 @@ async fn drive_sender(address: SocketAddr, payload: &[u8]) {
 
     // 2. UKEY2 client half.
     let client = ClientHandshake::start().unwrap();
-    receiver::write_frame(&mut stream, client.init()).await.unwrap();
+    receiver::write_frame(&mut stream, client.init())
+        .await
+        .unwrap();
     let server_init = receiver::read_frame(&mut stream).await.unwrap();
-    receiver::write_frame(&mut stream, client.finish()).await.unwrap();
+    receiver::write_frame(&mut stream, client.finish())
+        .await
+        .unwrap();
     let keys = client.derive(&server_init).unwrap();
 
     // 3. Plaintext connection responses, one from each side.
@@ -157,7 +268,10 @@ async fn drive_sender(address: SocketAddr, payload: &[u8]) {
     while !(saw_encryption && saw_result) {
         let frame = read_setup_frame(&mut stream, &keys, &mut recv_sequence).await;
         if let Some(encryption) = frame.paired_key_encryption {
-            assert_eq!(encryption.secret_id_hash.as_deref().map(<[u8]>::len), Some(6));
+            assert_eq!(
+                encryption.secret_id_hash.as_deref().map(<[u8]>::len),
+                Some(6)
+            );
             assert_eq!(encryption.signed_data.as_deref().map(<[u8]>::len), Some(72));
             saw_encryption = true;
         } else if let Some(result) = frame.paired_key_result {
@@ -193,14 +307,9 @@ async fn drive_sender(address: SocketAddr, payload: &[u8]) {
         }),
         ..Default::default()
     });
-    receiver::send_sharing_frame(
-        &mut stream,
-        &keys,
-        &mut send_sequence,
-        &introduction,
-    )
-    .await
-    .unwrap();
+    receiver::send_sharing_frame(&mut stream, &keys, &mut send_sequence, &introduction)
+        .await
+        .unwrap();
 
     // 6. Wait for ACCEPT before sending bytes.
     loop {
@@ -338,7 +447,9 @@ async fn read_setup_frame(
         if v1.keep_alive.is_some() {
             continue;
         }
-        let transfer = v1.payload_transfer.expect("setup frames are BYTES payloads");
+        let transfer = v1
+            .payload_transfer
+            .expect("setup frames are BYTES payloads");
         let chunk = transfer.payload_chunk.expect("setup payload has a chunk");
         if let Some(body) = chunk.body {
             buffer.extend_from_slice(&body);

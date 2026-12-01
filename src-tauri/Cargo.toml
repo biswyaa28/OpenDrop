@@ -30,6 +30,13 @@ iroh-tickets = "1"
 mdns-sd = "0.13"
 walkdir = "2"
 dirs = "6"
+# Folders are packed into a temp archive before they reach a transport that
+# only speaks files (Android Quick Share). Deflate-through-flate2 keeps the
+# dependency tree small; zip is already in the lock file via Tauri. flate2 must
+# declare its backend explicitly because zip disables default features, and the
+# pure-Rust backend is the only one that cross-compiles without a system zlib.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 uuid = { version = "1", features = ["v4"] }
 blake3 = "1"
 # Clipboard/notification echo suppression compares SHA-256 digests end to end,

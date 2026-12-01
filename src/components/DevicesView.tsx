@@ -1,13 +1,16 @@
 import { useState } from "react";
-import { MonitorSmartphone, Plus, Trash2, Wifi } from "lucide-react";
-import type { PeerDevice } from "../types";
+import { MonitorSmartphone, Plus, Send, Trash2, Wifi } from "lucide-react";
+import type { PeerDevice, QuickSharePeer } from "../types";
 import { osLabel, shortEndpoint } from "../utils/format";
 import type { Feedback } from "../utils/feedback";
 import OSIcon from "./ui/OSIcon";
 
 interface DevicesViewProps {
   peers: PeerDevice[];
+  /** Android Quick Share receivers found over mDNS; empty on mobile. */
+  quickSharePeers: QuickSharePeer[];
   feedback: Feedback;
+  onQuickShareSend: (peer: QuickSharePeer) => void;
   onPairNew: () => void;
   /** Pair a device that is already visible on this network. */
   onPairDiscovered: (peer: PeerDevice) => void;
@@ -16,7 +19,9 @@ interface DevicesViewProps {
 
 export default function DevicesView({
   peers,
+  quickSharePeers,
   feedback,
+  onQuickShareSend,
   onPairNew,
   onPairDiscovered,
   onRemove,
@@ -25,6 +30,8 @@ export default function DevicesView({
   const [confirming, setConfirming] = useState<string | null>(null);
   const paired = peers.filter((peer) => peer.is_paired);
   const discovered = peers.filter((peer) => !peer.is_paired);
+  // Quick Share targets have no pairing flow; they only support sending.
+  const nearbyCount = discovered.length + quickSharePeers.length;
 
   return (
     <div className="view-stack devices-view">
@@ -132,14 +139,14 @@ export default function DevicesView({
         )}
       </section>
 
-      {discovered.length > 0 && (
+      {nearbyCount > 0 && (
         <section className="m3-card devices-card">
           <div className="section-heading">
             <div className="heading-with-icon">
               <Wifi size={18} aria-hidden />
               <h2>Found Nearby</h2>
             </div>
-            <span className="count-pill">{discovered.length}</span>
+            <span className="count-pill">{nearbyCount}</span>
           </div>
           <ul className="device-list">
             {discovered.map((peer) => (
@@ -168,6 +175,38 @@ export default function DevicesView({
                   title={`Pair with ${peer.name}`}
                 >
                   Pair
+                </button>
+              </li>
+            ))}
+
+            {quickSharePeers.map((peer) => (
+              <li
+                key={`quickshare-${peer.endpoint_id}`}
+                className="device-row is-muted"
+              >
+                <span className="device-avatar">
+                  <OSIcon os={peer.os} size={19} />
+                </span>
+                <div className="device-copy">
+                  <div className="device-name-row">
+                    <strong>{peer.name}</strong>
+                    <span className="mini-badge is-quickshare">QUICK SHARE</span>
+                  </div>
+                  <span className="device-meta">
+                    {osLabel(peer.os)} · {peer.device_type}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="m3-button m3-button-outlined m3-button-small"
+                  onClick={() => {
+                    feedback.tap();
+                    onQuickShareSend(peer);
+                  }}
+                  title={`Send to ${peer.name} with Quick Share`}
+                >
+                  <Send size={13} />
+                  Send
                 </button>
               </li>
             ))}

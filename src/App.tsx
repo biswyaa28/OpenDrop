@@ -27,10 +27,13 @@ import type {
   AppSettings,
   ClipboardSyncedEvent,
   Identity,
+  OutboundPinEvent,
   PairPendingEvent,
   PairRequestEvent,
   PeerDevice,
   PhoneNotification,
+  PreparedStagedPath,
+  QuickSharePeer,
   StagedItem,
   StagedKind,
   TabId,
@@ -179,6 +182,9 @@ export default function App() {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [peers, setPeers] = useState<PeerDevice[]>([]);
+  const [quickSharePeers, setQuickSharePeers] = useState<QuickSharePeer[]>([]);
+  /** The PIN Android is showing for the newest outbound Quick Share send. */
+  const [outboundPin, setOutboundPin] = useState<OutboundPinEvent | null>(null);
   const [history, setHistory] = useState<TransferRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [clearingHistory, setClearingHistory] = useState(false);
@@ -320,15 +326,18 @@ export default function App() {
   const loadCore = useCallback(async () => {
     setBootError(null);
     try {
-      const [nextIdentity, nextSettings, nextPeers] = await Promise.all([
-        invoke<Identity>("get_identity"),
-        invoke<AppSettings>("get_settings"),
-        invoke<PeerDevice[]>("get_peers"),
-      ]);
+      const [nextIdentity, nextSettings, nextPeers, nextQuickSharePeers] =
+        await Promise.all([
+          invoke<Identity>("get_identity"),
+          invoke<AppSettings>("get_settings"),
+          invoke<PeerDevice[]>("get_peers"),
+          invoke<QuickSharePeer[]>("get_quickshare_peers"),
+        ]);
       settingsRef.current = nextSettings;
       setIdentity(nextIdentity);
       setSettings(nextSettings);
       setPeers(nextPeers);
+      setQuickSharePeers(nextQuickSharePeers);
     } catch (err) {
       setBootError(String(err));
     } finally {
@@ -493,13 +502,39 @@ export default function App() {
     // each stream into the cache and returns real POSIX paths.
     const paths = await resolveAndroidPaths(clean);
     if (paths.length === 0) return;
-    const drafts = paths.map((path) => stagedDraft(path, kind));
+
+    let drafts: StagedItem[];
+    let measuringDrafts = false;
+    try {
+      // Folders are packed into a temp ZIP in Rust so every transport in the
+      // app (including Android Quick Share) can receive them as a file.
+      const prepared = await invoke<PreparedStagedPath[]>("prepare_staged_paths", {
+        paths,
+      });
+      drafts = prepared.map((item) => ({
+        path: item.path,
+        name: item.name,
+        kind: item.isTempArchive ? "folder" : (kind ?? "file"),
+        size: item.size,
+        complete: true,
+        isTempArchive: item.isTempArchive,
+      }));
+    } catch (err) {
+      // Staging must still work when the backend cannot stat a path (for
+      // example a drag selection outside the fs scope); fall back to the
+      // frontend measurement pass and report the real error on send.
+      console.warn("opendrop: staging preparation failed", err);
+      drafts = paths.map((path) => stagedDraft(path, kind));
+      measuringDrafts = true;
+    }
 
     setStaged((current) => {
       const known = new Set(current.map((item) => item.path));
       const additions = drafts.filter((draft) => !known.has(draft.path));
       return [...current, ...additions];
     });
+
+    if (!measuringDrafts) return;
 
     setMeasuringCount((count) => count + drafts.length);
     for (const draft of drafts) {
@@ -658,6 +693,76 @@ export default function App() {
     [pushToast],
   );
 
+  const sendToQuickShare = useCallback(
+    async (
+      peer: QuickSharePeer,
+      paths: string[],
+      text?: string,
+    ): Promise<boolean> => {
+      if (paths.length === 0 && !text) return false;
+      setBusyPeerId(peer.endpoint_id);
+      try {
+        await invoke<string>("send_to_quickshare", {
+          peer_id: peer.endpoint_id,
+          paths,
+          text: text ?? null,
+        });
+        pushToast(
+          "Quick Share request sent",
+          `Waiting for ${peer.name} to accept. Compare the PIN on both screens.`,
+        );
+        return true;
+      } catch (err) {
+        feedbackRef.current?.error();
+        pushToast(
+          "Could not start the Quick Share transfer",
+          humanizeError(String(err)),
+          "danger",
+        );
+        return false;
+      } finally {
+        setBusyPeerId(null);
+      }
+    },
+    [pushToast],
+  );
+
+  const tapQuickSharePeer = useCallback(
+    async (peer: QuickSharePeer) => {
+      const current = stagedRef.current;
+      if (current.length > 0) {
+        const paths = current.map((item) => item.path);
+        const sent = await sendToQuickShare(peer, paths);
+        if (sent) {
+          // Tell Rust the tray no longer owns the temp archives; the transfer
+          // task still holds its own reference until the last byte lands.
+          void invoke("cleanup_staged_paths", { paths }).catch(() => undefined);
+          setStaged([]);
+        }
+        return;
+      }
+
+      setBusyPeerId(peer.endpoint_id);
+      try {
+        const selection = await open({
+          multiple: true,
+          title: `Send to ${peer.name}`,
+        });
+        const paths = await resolveAndroidPaths(normalizeSelection(selection));
+        if (paths.length > 0) await sendToQuickShare(peer, paths);
+      } catch (err) {
+        pushToast(
+          "Could not open the file picker",
+          humanizeError(String(err)),
+          "danger",
+        );
+      } finally {
+        setBusyPeerId(null);
+      }
+    },
+    [pushToast, sendToQuickShare],
+  );
+
   const sendSnippet = useCallback(
     async (peer: PeerDevice, text: string, isSecret: boolean) => {
       try {
@@ -728,6 +833,9 @@ export default function App() {
       targets.map((peer) => sendToPeer(peer, paths)),
     );
     if (results.every(Boolean)) {
+      // The transfer tasks keep their own reference, so dropping the tray's
+      // claim here only deletes an archive once every session has finished.
+      void invoke("cleanup_staged_paths", { paths }).catch(() => undefined);
       setStaged([]);
       pushToast(
         "Offered to every device",
@@ -808,11 +916,12 @@ export default function App() {
     async (peer: PeerDevice) => {
       const current = stagedRef.current;
       if (current.length > 0) {
-        const sent = await sendToPeer(
-          peer,
-          current.map((item) => item.path),
-        );
-        if (sent) setStaged([]);
+        const paths = current.map((item) => item.path);
+        const sent = await sendToPeer(peer, paths);
+        if (sent) {
+          void invoke("cleanup_staged_paths", { paths }).catch(() => undefined);
+          setStaged([]);
+        }
         return;
       }
 
@@ -1078,6 +1187,14 @@ export default function App() {
 
       if (!TERMINAL.includes(event.status)) return;
 
+      // The PIN was only needed while Android waited for the user; once the
+      // transfer resolves there is nothing left to compare.
+      if (event.direction === "send") {
+        setOutboundPin((current) =>
+          current?.transfer_id === event.transfer_id ? null : current,
+        );
+      }
+
       if (event.status === "completed") {
         if (event.direction === "receive") void exportReceived(event.transfer_id);
         feedbackRef.current?.success();
@@ -1123,6 +1240,17 @@ export default function App() {
       const active = await Promise.all([
         listen<PeerDevice[]>("peers-updated", (event) => {
           setPeers(event.payload);
+        }),
+        listen<QuickSharePeer[]>("quickshare-peers-updated", (event) => {
+          setQuickSharePeers(event.payload);
+        }),
+        listen<OutboundPinEvent>("outbound-pin", (event) => {
+          setOutboundPin(event.payload);
+          pushToast(
+            `Quick Share PIN ${event.payload.pin}`,
+            `Confirm this code on ${event.payload.peer_name}.`,
+            "neutral",
+          );
         }),
         listen<AppSettings>("settings-updated", (event) => {
           if (pendingSaves.current > 0) return;
@@ -1236,15 +1364,18 @@ export default function App() {
   const refreshEverything = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [nextIdentity, nextSettings, nextPeers] = await Promise.all([
-        invoke<Identity>("get_identity"),
-        invoke<AppSettings>("get_settings"),
-        invoke<PeerDevice[]>("get_peers"),
-      ]);
+      const [nextIdentity, nextSettings, nextPeers, nextQuickSharePeers] =
+        await Promise.all([
+          invoke<Identity>("get_identity"),
+          invoke<AppSettings>("get_settings"),
+          invoke<PeerDevice[]>("get_peers"),
+          invoke<QuickSharePeer[]>("get_quickshare_peers"),
+        ]);
       settingsRef.current = nextSettings;
       setIdentity(nextIdentity);
       setSettings(nextSettings);
       setPeers(nextPeers);
+      setQuickSharePeers(nextQuickSharePeers);
       await loadHistory();
     } catch (err) {
       pushToast("Refresh failed", humanizeError(String(err)), "danger");
@@ -1334,6 +1465,7 @@ export default function App() {
             {tab === "send" && (
               <SendView
                 peers={peers}
+                quickSharePeers={quickSharePeers}
                 staged={staged}
                 totalSize={stagedSize}
                 measuring={measuring}
@@ -1343,6 +1475,7 @@ export default function App() {
                 onRemoveStaged={removeStaged}
                 onClearStaged={clearStaged}
                 onPeerTap={(peer) => void tapPeer(peer)}
+                onQuickShareTap={(peer) => void tapQuickSharePeer(peer)}
                 onSendSnippet={sendSnippet}
                 onSendAll={() => void sendToAll()}
                 incomingText={sharedText}
@@ -1387,7 +1520,9 @@ export default function App() {
             {tab === "devices" && (
               <DevicesView
                 peers={peers}
+                quickSharePeers={quickSharePeers}
                 feedback={feedback}
+                onQuickShareSend={(peer) => void tapQuickSharePeer(peer)}
                 onPairNew={() => {
                   setPendingPairSas(null);
                   setPairPrefill(null);
@@ -1435,6 +1570,11 @@ export default function App() {
 
       <TransferBanner
         transfer={currentTransfer}
+        pin={
+          outboundPin?.transfer_id === currentTransfer?.transfer_id
+            ? outboundPin.pin
+            : null
+        }
         onCancel={(transferId) => void cancelTransfer(transferId)}
       />
 

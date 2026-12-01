@@ -7,6 +7,9 @@
 //! receiver actually reads or writes are declared; unknown fields are skipped
 //! by `prost` exactly like a generated message would.
 #![allow(dead_code)]
+// The enum names are copied verbatim from Google's `.proto` files, so the
+// `UnknownFrameType`-style members keep the schema searchable.
+#![allow(clippy::enum_variant_names)]
 
 use prost::Message;
 
@@ -310,10 +313,35 @@ pub mod share {
         ContactCard = 6,
     }
 
+    /// A plain-text snippet carried inside an introduction instead of a file.
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct TextMetadata {
+        #[prost(string, optional, tag = "1")]
+        pub text: Option<String>,
+        #[prost(enumeration = "TextType", optional, tag = "2")]
+        pub r#type: Option<i32>,
+        #[prost(int64, optional, tag = "3")]
+        pub id: Option<i64>,
+        #[prost(int64, optional, tag = "4")]
+        pub payload_id: Option<i64>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+    #[repr(i32)]
+    pub enum TextType {
+        Unknown = 0,
+        PlainText = 1,
+        Url = 2,
+        Address = 3,
+        PhoneNumber = 4,
+    }
+
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct IntroductionFrame {
         #[prost(message, repeated, tag = "1")]
         pub file_metadata: Vec<FileMetadata>,
+        #[prost(message, repeated, tag = "2")]
+        pub text_metadata: Vec<TextMetadata>,
         #[prost(string, optional, tag = "3")]
         pub required_package: Option<String>,
         #[prost(bool, optional, tag = "6")]

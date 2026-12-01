@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
-import type { PeerDevice, StagedItem } from "../types";
+import type { PeerDevice, QuickSharePeer, StagedItem } from "../types";
 import { normalizeSelection } from "../utils/files";
 import { formatBytes, osLabel, shortEndpoint } from "../utils/format";
 import type { Feedback } from "../utils/feedback";
@@ -24,6 +24,8 @@ import { isAndroid } from "../utils/open";
 
 interface SendViewProps {
   peers: PeerDevice[];
+  /** Android Quick Share receivers found over mDNS; empty on mobile. */
+  quickSharePeers: QuickSharePeer[];
   staged: StagedItem[];
   totalSize: number;
   measuring: boolean;
@@ -33,6 +35,7 @@ interface SendViewProps {
   onRemoveStaged: (path: string) => void;
   onClearStaged: () => void;
   onPeerTap: (peer: PeerDevice) => void;
+  onQuickShareTap: (peer: QuickSharePeer) => void;
   onSendSnippet: (
     peer: PeerDevice,
     text: string,
@@ -55,6 +58,7 @@ function initials(name: string): string {
 
 export default function SendView({
   peers,
+  quickSharePeers,
   staged,
   totalSize,
   measuring,
@@ -64,6 +68,7 @@ export default function SendView({
   onRemoveStaged,
   onClearStaged,
   onPeerTap,
+  onQuickShareTap,
   onSendSnippet,
   onSendAll,
   incomingText,
@@ -213,6 +218,82 @@ export default function SendView({
 
   const nearby = peers.filter((peer) => peer.is_nearby_lan);
   const saved = peers.filter((peer) => peer.is_paired && !peer.is_nearby_lan);
+  // Quick Share receivers share the Nearby grid, so the count must include
+  // both transports even though only OpenDrop peers can be paired.
+  const nearbyCount = nearby.length + quickSharePeers.length;
+
+  function renderAction(endpointId: string) {
+    const busy = busyPeerId === endpointId;
+    return (
+      <span className={`peer-action ${staged.length > 0 ? "is-send" : ""}`}>
+        {busy ? (
+          <Loader2 size={16} className="spin" />
+        ) : staged.length > 0 ? (
+          <Send size={16} />
+        ) : (
+          <Plus size={16} />
+        )}
+      </span>
+    );
+  }
+
+  function renderPeerCard(peer: PeerDevice) {
+    return (
+      <button
+        key={peer.endpoint_id}
+        type="button"
+        className="peer-card"
+        disabled={busyPeerId === peer.endpoint_id}
+        onClick={() => {
+          feedback.tap();
+          onPeerTap(peer);
+        }}
+      >
+        <span className="peer-avatar" aria-hidden>
+          {initials(peer.name)}
+        </span>
+        <span className="peer-copy">
+          <span className="peer-name-row">
+            <strong>{peer.name}</strong>
+            {peer.is_paired && <span className="mini-badge">PAIRED</span>}
+          </span>
+          <span className="peer-meta">
+            {osLabel(peer.os)} · {shortEndpoint(peer.endpoint_id)}
+          </span>
+        </span>
+        {renderAction(peer.endpoint_id)}
+      </button>
+    );
+  }
+
+  function renderQuickShareCard(peer: QuickSharePeer) {
+    return (
+      <button
+        key={`quickshare-${peer.endpoint_id}`}
+        type="button"
+        className="peer-card"
+        disabled={busyPeerId === peer.endpoint_id}
+        onClick={() => {
+          feedback.tap();
+          onQuickShareTap(peer);
+        }}
+      >
+        <span className="peer-avatar" aria-hidden>
+          {initials(peer.name)}
+        </span>
+        <span className="peer-copy">
+          <span className="peer-name-row">
+            <strong>{peer.name}</strong>
+            <span className="mini-badge is-quickshare">QUICK SHARE</span>
+          </span>
+          <span className="peer-meta">
+            {osLabel(peer.os)} · {peer.device_type}
+          </span>
+        </span>
+        {renderAction(peer.endpoint_id)}
+      </button>
+    );
+  }
 
   function renderPeerGrid(list: PeerDevice[], emptyCopy: string) {
     if (list.length === 0) {
@@ -224,45 +305,23 @@ export default function SendView({
       );
     }
 
+    return <div className="peer-grid">{list.map(renderPeerCard)}</div>;
+  }
+
+  function renderNearbyGrid() {
+    if (nearbyCount === 0) {
+      return (
+        <div className="peer-empty">
+          <Radar size={20} aria-hidden />
+          <p>Scanning…</p>
+        </div>
+      );
+    }
+
     return (
       <div className="peer-grid">
-        {list.map((peer) => {
-          const busy = busyPeerId === peer.endpoint_id;
-          return (
-            <button
-              key={peer.endpoint_id}
-              type="button"
-              className="peer-card"
-              disabled={busy}
-              onClick={() => {
-                feedback.tap();
-                onPeerTap(peer);
-              }}
-            >
-              <span className="peer-avatar" aria-hidden>
-                {initials(peer.name)}
-              </span>
-              <span className="peer-copy">
-                <span className="peer-name-row">
-                  <strong>{peer.name}</strong>
-                  {peer.is_paired && <span className="mini-badge">PAIRED</span>}
-                </span>
-                <span className="peer-meta">
-                  {osLabel(peer.os)} · {shortEndpoint(peer.endpoint_id)}
-                </span>
-              </span>
-              <span className={`peer-action ${staged.length > 0 ? "is-send" : ""}`}>
-                {busy ? (
-                  <Loader2 size={16} className="spin" />
-                ) : staged.length > 0 ? (
-                  <Send size={16} />
-                ) : (
-                  <Plus size={16} />
-                )}
-              </span>
-            </button>
-          );
-        })}
+        {nearby.map(renderPeerCard)}
+        {quickSharePeers.map(renderQuickShareCard)}
       </div>
     );
   }
@@ -474,9 +533,9 @@ export default function SendView({
             </span>
             <h2>Nearby</h2>
           </div>
-          <span className="count-pill">{nearby.length}</span>
+          <span className="count-pill">{nearbyCount}</span>
         </div>
-        {renderPeerGrid(nearby, "Scanning…")}
+        {renderNearbyGrid()}
       </section>
 
       <section className="m3-card peer-section">

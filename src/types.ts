@@ -41,6 +41,33 @@ export interface PeerDevice {
   last_seen: number;
 }
 
+/** An Android Quick Share receiver found over mDNS. */
+export interface QuickSharePeer {
+  endpoint_id: string;
+  name: string;
+  os: string;
+  address: string;
+  port: number;
+  device_type: string;
+  kind: "quickshare";
+  last_seen: number;
+}
+
+/** One path returned by `prepare_staged_paths`. */
+export interface PreparedStagedPath {
+  path: string;
+  name: string;
+  size: number;
+  isTempArchive: boolean;
+}
+
+/** Payload of the `outbound-pin` event. */
+export interface OutboundPinEvent {
+  transfer_id: string;
+  peer_name: string;
+  pin: string;
+}
+
 export interface TransferItem {
   relative_path: string;
   size: number;
@@ -153,6 +180,8 @@ export interface StagedItem {
   size: number | null;
   /** False when a folder scan hit its safety cap. */
   complete: boolean;
+  /** True when this item is a temporary ZIP made for a staged folder. */
+  isTempArchive?: boolean;
 }
 
 export type TabId = "send" | "receive" | "clipboard" | "devices" | "studio";

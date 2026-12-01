@@ -1510,6 +1510,15 @@ code {
   letter-spacing: 0.1em;
 }
 
+/* Quick Share is a second transport, not a trust state, so the badge stays
+   monochrome and dashed instead of borrowing the filled PAIRED badge. */
+.mini-badge.is-quickshare {
+  border-style: dashed;
+  border-color: var(--ink-muted);
+  color: var(--ink-secondary);
+  letter-spacing: 0.08em;
+}
+
 .peer-meta {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2756,6 +2765,33 @@ code {
   border: 1px solid var(--outline);
   border-radius: var(--radius-sm);
   background: var(--canvas);
+}
+
+/* The Quick Share PIN sits between the header and the progress track so it is
+   readable at a glance while leaving the transfer controls in place. */
+.transfer-pin {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--outline);
+  color: var(--ink-secondary);
+  font-size: 0.58rem;
+}
+
+.transfer-pin strong {
+  color: var(--ink-primary);
+  font-size: 0.9rem;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-pin span:last-child {
+  color: var(--ink-muted);
+  font-size: 0.54rem;
 }
 
 .transfer-banner-copy {

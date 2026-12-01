@@ -8,13 +8,14 @@
 
 use std::{
     collections::HashMap,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use mdns_sd::{ServiceDaemon, ServiceInfo};
+use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
 use rand::RngCore;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
@@ -25,12 +26,13 @@ use tokio::{
 
 use crate::{
     engine::Engine,
-    models::{TransferItem, TransferOffer},
+    models::{OutboundPinEvent, QuickSharePeer, TransferItem, TransferOffer, TransferProgressEvent},
 };
 
 use super::{
     ble::BleAdvertiser,
     receiver::{self, OfferInfo, ReceiverConfig, ReceiverEvent},
+    sender::{self, OutboundFile, SendRequest, SenderEvent},
 };
 
 pub const SERVICE_TYPE: &str = "_FC9F5ED42C8A._tcp.local.";
@@ -38,15 +40,26 @@ pub const SERVICE_TYPE: &str = "_FC9F5ED42C8A._tcp.local.";
 struct Running {
     daemon: ServiceDaemon,
     accept: JoinHandle<()>,
+    browse: JoinHandle<()>,
     /// Held only for its drop side effect: `None` when Bluetooth is off,
     /// unauthorized or absent. The mDNS record carries discovery either way.
     _ble: Option<BleAdvertiser>,
+}
+
+/// One mDNS-discovered Android Quick Share receiver.
+#[derive(Clone)]
+struct Target {
+    peer: QuickSharePeer,
+    addresses: Vec<IpAddr>,
+    fullname: String,
 }
 
 /// Receives Quick Share transfers while the `quick_share_enabled` setting is on.
 pub struct QuickShareManager {
     app: AppHandle,
     running: AsyncMutex<Option<Running>>,
+    /// Discovered Android targets, keyed by their four-byte endpoint id.
+    targets: Arc<Mutex<HashMap<String, Target>>>,
     /// Offers shown in `OfferModal`, keyed by the transfer id the UI answers
     /// with. Separate from the P2P engine's map because the two transports can
     /// coincidentally mint the same-looking ids.
@@ -58,6 +71,7 @@ impl QuickShareManager {
         Self {
             app,
             running: AsyncMutex::new(None),
+            targets: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -99,6 +113,20 @@ impl QuickShareManager {
             .register(service)
             .context("registering the Quick Share mDNS service")?;
 
+        // Browse for other Quick Share receivers on the same daemon. The
+        // advertisement and the browser share one socket, so enabling Quick
+        // Share costs no extra multicast listener. The browser must filter our
+        // own instance name or macOS would list itself in its own Send view.
+        let receiver = daemon
+            .browse(SERVICE_TYPE)
+            .context("browsing for Quick Share receivers")?;
+        let app_for_browse = self.app.clone();
+        let targets = self.targets.clone();
+        let own_instance = instance.clone();
+        let browse = tokio::spawn(async move {
+            browse_loop(receiver, app_for_browse, targets, own_instance).await;
+        });
+
         let app = self.app.clone();
         let pending = self.pending.clone();
         let accept = tokio::spawn(async move { accept_loop(listener, app, pending).await });
@@ -117,6 +145,7 @@ impl QuickShareManager {
         *running = Some(Running {
             daemon,
             accept,
+            browse,
             _ble: ble,
         });
         Ok(())
@@ -129,11 +158,165 @@ impl QuickShareManager {
         // beacon and waits for its worker thread.
         if let Some(running) = running.take() {
             running.accept.abort();
+            running.browse.abort();
             let _ = running.daemon.shutdown();
         }
+        if let Ok(mut targets) = self.targets.lock() {
+            targets.clear();
+        }
+        let _ = self.app.emit("quickshare-peers-updated", Vec::<QuickSharePeer>::new());
         if let Ok(mut pending) = self.pending.lock() {
             pending.clear();
         }
+    }
+
+    /// Current Quick Share neighbours, sorted for a stable UI.
+    pub fn peers(&self) -> Vec<QuickSharePeer> {
+        let mut peers: Vec<QuickSharePeer> = self
+            .targets
+            .lock()
+            .map(|targets| targets.values().map(|target| target.peer.clone()).collect())
+            .unwrap_or_default();
+        peers.sort_by(|left, right| {
+            left.name
+                .to_ascii_lowercase()
+                .cmp(&right.name.to_ascii_lowercase())
+        });
+        peers
+    }
+
+    /// Send files and/or text to a discovered Android Quick Share device.
+    ///
+    /// Returns the transfer id immediately; progress and the verification PIN
+    /// arrive on the usual event channels.
+    pub async fn send_to_quickshare(
+        &self,
+        peer_id: &str,
+        paths: Vec<String>,
+        text: Option<String>,
+    ) -> Result<String> {
+        let target = self
+            .targets
+            .lock()
+            .ok()
+            .and_then(|targets| targets.get(peer_id).cloned())
+            .ok_or_else(|| anyhow!("that Quick Share device is no longer nearby"))?;
+
+        // A folder has to become a file before Android can receive it. This is
+        // the same preparation the staging tray performs; regular files pass
+        // through untouched.
+        let cache_dir = self
+            .app
+            .path()
+            .app_cache_dir()
+            .context("Tauri did not provide an app cache directory")?
+            .join("staged_archives");
+        let raw_paths = paths.clone();
+        let prepared = tauri::async_runtime::spawn_blocking(move || {
+            crate::staging::prepare(raw_paths, &cache_dir)
+        })
+        .await
+        .map_err(|err| anyhow!("folder staging task failed: {err}"))??;
+
+        let files: Vec<OutboundFile> = prepared
+            .iter()
+            .enumerate()
+            .map(|(index, item)| OutboundFile {
+                path: std::path::PathBuf::from(&item.path),
+                name: item.name.clone(),
+                size: item.size,
+                mime_type: sender::mime_for_name(&item.name),
+                payload_id: index as i64 + 1,
+            })
+            .collect();
+        if files.is_empty() && text.as_deref().unwrap_or_default().is_empty() {
+            return Err(anyhow!("select at least one file or folder"));
+        }
+
+        let transfer_id = uuid::Uuid::new_v4().to_string();
+        let engine = self.app.state::<Arc<Engine>>().inner().clone();
+        let device_name = engine
+            .state()
+            .await
+            .map_err(|err| anyhow!("{err}"))?
+            .identity()
+            .await
+            .device_name;
+
+        let staged_paths: Vec<String> = prepared.iter().map(|item| item.path.clone()).collect();
+        // A sibling send (Send to All / a second tap) must not delete this
+        // archive while the first session is still reading it.
+        crate::staging::retain(&staged_paths);
+
+        let request = SendRequest {
+            transfer_id: transfer_id.clone(),
+            device_name,
+            endpoint_id: random_endpoint_id(),
+            files,
+            text,
+        };
+        let app = self.app.clone();
+        let task_transfer_id = transfer_id.clone();
+        let task_paths = staged_paths.clone();
+
+        tokio::spawn(async move {
+            let (events, mut inbox) = mpsc::unbounded_channel();
+            let pump_app = app.clone();
+            let pump_transfer = task_transfer_id.clone();
+            let pump_peer_name = target.peer.name.clone();
+            let pump = tokio::spawn(async move {
+                while let Some(event) = inbox.recv().await {
+                    match event {
+                        SenderEvent::Pin(pin) => {
+                            let _ = pump_app.emit(
+                                "outbound-pin",
+                                OutboundPinEvent {
+                                    transfer_id: pump_transfer.clone(),
+                                    peer_name: pump_peer_name.clone(),
+                                    pin,
+                                },
+                            );
+                        }
+                        SenderEvent::Progress(progress) => {
+                            let _ = pump_app.emit("transfer-progress", progress);
+                        }
+                    }
+                }
+            });
+
+            let stream = match connect_any(&target).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    let _ = app.emit(
+                        "transfer-progress",
+                        TransferProgressEvent {
+                            transfer_id: task_transfer_id.clone(),
+                            direction: "send".into(),
+                            file_name: target.peer.name.clone(),
+                            bytes_transferred: 0,
+                            total_bytes: 0,
+                            speed_bps: 0,
+                            connection_type: "direct".into(),
+                            status: "failed".into(),
+                            error: Some(format!("connecting to {}: {err:#}", target.peer.name)),
+                        },
+                    );
+                    crate::staging::release(&task_paths);
+                    return;
+                }
+            };
+
+            if let Err(err) = sender::send(stream, request, events).await {
+                eprintln!(
+                    "opendrop: Quick Share send to {} failed: {err:#}",
+                    target.peer.name
+                );
+            }
+            let _ = pump.await;
+            crate::staging::release(&task_paths);
+        });
+
+        Ok(transfer_id)
     }
 
     /// Answer an offer emitted by this receiver. Returns `false` when the id
@@ -152,6 +335,146 @@ impl QuickShareManager {
             None => false,
         }
     }
+}
+
+async fn browse_loop(
+    receiver: Receiver<ServiceEvent>,
+    app: AppHandle,
+    targets: Arc<Mutex<HashMap<String, Target>>>,
+    own_instance: String,
+) {
+    while let Ok(event) = receiver.recv_async().await {
+        match event {
+            ServiceEvent::ServiceResolved(info) => {
+                // The browser sees our own advertisement like any other
+                // receiver. Matching the instance name is enough to hide it;
+                // comparing the fullname prefix also works when the daemon
+                // appends a `.local.` suffix.
+                if info.get_fullname().starts_with(&own_instance) {
+                    continue;
+                }
+                let Some(target) = target_from_service(&info) else {
+                    continue;
+                };
+                let changed = {
+                    let Ok(mut map) = targets.lock() else {
+                        continue;
+                    };
+                    let previous = map.get(&target.peer.endpoint_id);
+                    let changed = previous.is_none_or(|old| {
+                        old.peer.name != target.peer.name
+                            || old.peer.address != target.peer.address
+                            || old.peer.port != target.peer.port
+                    });
+                    map.insert(target.peer.endpoint_id.clone(), target);
+                    changed
+                };
+                if changed {
+                    publish_peers(&app, &targets);
+                }
+            }
+            ServiceEvent::ServiceRemoved(_, fullname) => {
+                let removed = targets
+                    .lock()
+                    .map(|mut map| {
+                        let key = map
+                            .iter()
+                            .find(|(_, target)| target.fullname == fullname)
+                            .map(|(key, _)| key.clone());
+                        key.and_then(|key| map.remove(&key)).is_some()
+                    })
+                    .unwrap_or(false);
+                if removed {
+                    publish_peers(&app, &targets);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Parse the base64url `n` TXT record Android publishes.
+///
+/// Layout: one version/device-type byte, four endpoint-id bytes, twelve
+/// reserved bytes, then a length-prefixed UTF-8 name at offset 17/18.
+fn target_from_service(info: &ServiceInfo) -> Option<Target> {
+    let encoded = info.get_property_val_str("n")?;
+    let raw = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    if raw.len() < 18 {
+        return None;
+    }
+
+    let name_length = raw[17] as usize;
+    let name = std::str::from_utf8(raw.get(18..18 + name_length)?)
+        .ok()?
+        .trim();
+    if name.is_empty() {
+        return None;
+    }
+
+    let mut addresses: Vec<IpAddr> = info.get_addresses().iter().copied().collect();
+    // IPv4 first: a dual-stack Android record often carries a link-local IPv6
+    // address that is unreachable from a Mac on a different interface.
+    addresses.sort_by_key(|address| address.is_ipv6());
+    addresses.dedup();
+    let address = addresses.first()?.to_string();
+
+    Some(Target {
+        peer: QuickSharePeer {
+            endpoint_id: URL_SAFE_NO_PAD.encode(&raw[1..5]),
+            name: name.to_string(),
+            os: "android".to_string(),
+            address,
+            port: info.get_port(),
+            device_type: device_type(raw[0]),
+            kind: "quickshare".to_string(),
+            last_seen: crate::models::now_millis(),
+        },
+        addresses,
+        fullname: info.get_fullname().to_string(),
+    })
+}
+
+/// Nearby Share device-type bits: bits 1..3 of the first `n` byte.
+fn device_type(flags: u8) -> String {
+    match (flags >> 1) & 0x07 {
+        1 => "Phone",
+        2 => "Tablet",
+        3 => "Laptop",
+        _ => "Android",
+    }
+    .to_string()
+}
+
+fn publish_peers(app: &AppHandle, targets: &Arc<Mutex<HashMap<String, Target>>>) {
+    let mut peers: Vec<QuickSharePeer> = targets
+        .lock()
+        .map(|targets| targets.values().map(|target| target.peer.clone()).collect())
+        .unwrap_or_default();
+    peers.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+    });
+    let _ = app.emit("quickshare-peers-updated", peers);
+}
+
+async fn connect_any(target: &Target) -> Result<tokio::net::TcpStream> {
+    let mut last = None;
+    for address in &target.addresses {
+        let socket = SocketAddr::new(*address, target.peer.port);
+        match tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(socket))
+            .await
+        {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Ok(Err(err)) => last = Some(anyhow!("{socket}: {err}")),
+            Err(_) => last = Some(anyhow!("{socket}: connection timed out")),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("the receiver published no usable address")))
 }
 
 async fn accept_loop(
@@ -276,7 +599,7 @@ fn instance_name(endpoint_id: &[u8]) -> String {
 
 /// Version 0 + laptop/desktop device type (`2 << 1`), sixteen identification
 /// bytes, then the length-prefixed UTF-8 name.
-fn endpoint_info(name: &str) -> Vec<u8> {
+pub(crate) fn endpoint_info(name: &str) -> Vec<u8> {
     let name = name.as_bytes();
     let mut name_len = name.len().min(u8::MAX as usize);
     // A truncated name must still be valid UTF-8 or the receiver would echo

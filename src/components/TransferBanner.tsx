@@ -13,6 +13,8 @@ import { formatPercent, formatRate } from "../utils/format";
 
 interface TransferBannerProps {
   transfer: TransferProgressEvent | null;
+  /** The outbound Quick Share PIN Android is comparing, while it waits. */
+  pin?: string | null;
   onCancel?: (transferId: string) => void;
 }
 
@@ -38,6 +40,7 @@ function formatEta(remainingBytes: number, speedBps: number): string | null {
 
 export default function TransferBanner({
   transfer,
+  pin,
   onCancel,
 }: TransferBannerProps) {
   if (!transfer) return null;
@@ -129,6 +132,14 @@ export default function TransferBanner({
           </button>
         )}
       </div>
+
+      {pin && transfer.status === "offering" && (
+        <div className="transfer-pin" role="note">
+          <span>Quick Share PIN</span>
+          <strong>{pin}</strong>
+          <span>Must match the code on the other device.</span>
+        </div>
+      )}
 
       <div
         className="segment-track"

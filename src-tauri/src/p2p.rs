@@ -3192,6 +3192,9 @@ fn staged_cache_path(cache_dir: &Path, raw: &str) -> Option<PathBuf> {
 ///
 /// Non-staged paths (regular user files) are never counted.
 pub fn retain_staged_paths(state: &AppState, paths: &[String]) {
+    // Temp folder archives use the same fan-out rule as Android cache copies:
+    // a sibling transfer must not delete the ZIP a first transfer is reading.
+    crate::staging::retain(paths);
     let Some(cache_dir) = staged_cache_dir(state) else {
         return;
     };
@@ -3208,10 +3211,21 @@ pub fn retain_staged_paths(state: &AppState, paths: &[String]) {
 }
 
 /// Release the staged copies one transfer used and delete each file only once
-/// its last reader is gone. A transfer that never retained a path (or a caller
-/// outside the transfer pipeline) still deletes it immediately, which preserves
-/// the old behaviour for user-driven cleanup.
+/// its last reader is gone. A transfer that never retained a path still deletes
+/// it immediately, which covers a preparation failure before the retain.
 fn cleanup_staged_sources(state: &AppState, paths: &[String]) {
+    // A transfer is done with any temp folder archives it was streaming.
+    crate::staging::release(paths);
+    cleanup_staged_cache(state, paths, true);
+}
+
+/// Release the Android cache copies, without touching temp folder archives.
+///
+/// `release_active` distinguishes the two callers: a finished transfer gives up
+/// one reference and deletes the copy when the last one is gone, while a user
+/// removing an item from the tray must not delete a file a running transfer is
+/// still streaming. The transfer's own release will remove it afterwards.
+fn cleanup_staged_cache(state: &AppState, paths: &[String], release_active: bool) {
     let Some(cache_dir) = staged_cache_dir(state) else {
         return;
     };
@@ -3227,7 +3241,9 @@ fn cleanup_staged_sources(state: &AppState, paths: &[String]) {
                 let remaining = refs
                     .get_mut(raw)
                     .map(|count| {
-                        *count = count.saturating_sub(1);
+                        if release_active {
+                            *count = count.saturating_sub(1);
+                        }
                         *count
                     })
                     .unwrap_or(0);
@@ -3262,7 +3278,11 @@ fn cleanup_staged_sources(state: &AppState, paths: &[String]) {
 /// Only app-cache `staged_*` / `shared_in/` files are eligible, so a normal
 /// user file can never be removed by this command.
 pub fn cleanup_staged_paths(state: &AppState, paths: &[String]) {
-    cleanup_staged_sources(state, paths);
+    // The user removed these items from the tray. Any archive or cache copy a
+    // running transfer still holds stays on disk until that transfer releases
+    // its own reference; otherwise it is deleted now.
+    crate::staging::remove(paths);
+    cleanup_staged_cache(state, paths, false);
 }
 
 /// Persist a terminal transfer state for the frontend history list. History is

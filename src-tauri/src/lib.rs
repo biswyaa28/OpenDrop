@@ -3,6 +3,7 @@ mod discovery;
 mod engine;
 mod models;
 mod p2p;
+mod staging;
 mod storage;
 #[cfg(desktop)]
 mod quickshare;
@@ -126,6 +127,9 @@ pub fn run() {
                 commands::get_transfer_history,
                 commands::clear_transfer_history,
                 commands::cleanup_staged_paths,
+                commands::prepare_staged_paths,
+                commands::get_quickshare_peers,
+                commands::send_to_quickshare,
                 $($extra)*
             ]
         };

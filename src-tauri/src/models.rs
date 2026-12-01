@@ -226,6 +226,52 @@ pub struct TextSnippetEvent {
     pub timestamp: u64,
 }
 
+/// A Quick Share receiver discovered over mDNS.
+///
+/// These are *not* OpenDrop peers: there is no pairing record, no iroh
+/// endpoint and no ticket. `endpoint_id` is the four-byte id encoded in the
+/// mDNS `n` TXT record, which is all the sender needs to address the target.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickSharePeer {
+    pub endpoint_id: String,
+    pub name: String,
+    pub os: String,
+    /// First usable address from the resolved service record.
+    pub address: String,
+    pub port: u16,
+    /// `"Phone"`, `"Tablet"`, `"Laptop"` or `"Android"`, decoded from the
+    /// device-type bits in the mDNS `n` record.
+    pub device_type: String,
+    /// Always `"quickshare"`; lets one frontend list mix both transports.
+    pub kind: String,
+    /// Unix epoch milliseconds.
+    pub last_seen: u64,
+}
+
+/// Payload of the `outbound-pin` event. The user compares `pin` with the code
+/// Android shows before accepting the transfer.
+///
+/// Only the desktop Quick Share sender constructs this; the type stays visible
+/// on mobile so the IPC model surface does not fork by platform.
+#[cfg_attr(not(desktop), allow(dead_code))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboundPinEvent {
+    pub transfer_id: String,
+    pub peer_name: String,
+    pub pin: String,
+}
+
+/// One path handed back by `prepare_staged_paths`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedStagedPath {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    /// True when `path` is a temporary archive created for a folder.
+    pub is_temp_archive: bool,
+}
+
 /// One notification mirrored from an Android phone.
 ///
 /// The payload is deliberately flat and JSON-only: it crosses three boundaries

@@ -14,12 +14,12 @@ use tokio::sync::{Mutex as TokioMutex, oneshot};
 use crate::{
     engine::Engine,
     models::{
-        AppSettings, ClipboardEntry, Identity, PeerDevice, PhoneNotification, TransferRecord,
+        AppSettings, ClipboardEntry, Identity, PeerDevice, PhoneNotification,
+        PreparedStagedPath, QuickSharePeer, TransferRecord,
     },
     p2p::{self, AppState},
 };
 
-#[cfg(desktop)]
 use tauri::Manager;
 
 type CommandResult<T> = std::result::Result<T, String>;
@@ -379,4 +379,62 @@ pub async fn cleanup_staged_paths(
     let state = engine(&state).await?;
     p2p::cleanup_staged_paths(&state, &paths);
     Ok(())
+}
+
+/// Pack folders into temporary archives and pass regular files through.
+///
+/// The archive lives in the app cache directory so it is writable on Android
+/// too. The returned `is_temp_archive` flag tells the UI which items have to be
+/// cleaned up after they leave the staging tray or finish transferring.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn prepare_staged_paths(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> CommandResult<Vec<PreparedStagedPath>> {
+    let base = app
+        .path()
+        .app_cache_dir()
+        .map_err(display_error)?
+        .join("staged_archives");
+    tauri::async_runtime::spawn_blocking(move || crate::staging::prepare(paths, &base))
+        .await
+        .map_err(|err| format!("staging task failed: {err}"))?
+        .map_err(display_error)
+}
+
+/// Quick Share neighbours currently visible over mDNS. Empty on mobile, where
+/// the Quick Share stack is not compiled.
+#[tauri::command]
+pub async fn get_quickshare_peers(_app: tauri::AppHandle) -> CommandResult<Vec<QuickSharePeer>> {
+    #[cfg(desktop)]
+    if let Some(manager) = _app.try_state::<Arc<crate::quickshare::QuickShareManager>>() {
+        return Ok(manager.peers());
+    }
+    Ok(Vec::new())
+}
+
+/// Send files (and optionally a text snippet) to a discovered Android Quick
+/// Share device. Unlike `send_paths`, the target is not an iroh endpoint.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn send_to_quickshare(
+    _app: tauri::AppHandle,
+    peer_id: String,
+    paths: Vec<String>,
+    text: Option<String>,
+) -> CommandResult<String> {
+    #[cfg(desktop)]
+    {
+        let manager = _app
+            .try_state::<Arc<crate::quickshare::QuickShareManager>>()
+            .ok_or_else(|| "Quick Share is not available on this device".to_string())?;
+        return manager
+            .send_to_quickshare(&peer_id, paths, text)
+            .await
+            .map_err(display_error);
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (peer_id, paths, text);
+        Err("Quick Share sending is only available on desktop".into())
+    }
 }

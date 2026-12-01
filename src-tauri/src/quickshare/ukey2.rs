@@ -26,16 +26,13 @@ pub fn finish(self,raw:&[u8])->Result<SessionKeys,Error>{if self.commitment!=Sha
 pub fn seal(keys:&SessionKeys,sequence:i32,payload:&[u8])->Result<Vec<u8>,Error>{let d=encode(&DeviceToDeviceMessage{message:Some(payload.to_vec()),sequence_number:Some(sequence)})?;let mut iv=[0;16];OsRng.fill_bytes(&mut iv);let body=AesEnc::new((&keys.send_enc).into(),(&iv).into()).encrypt_padded_vec_mut::<Pkcs7>(&d);let metadata=encode(&GcmMetadata{r#type:Some(GcmType::DeviceToDeviceMessage as i32),version:Some(1)})?;let hab=encode(&HeaderAndBody{header:Header{signature_scheme:SigScheme::HmacSha256 as i32,encryption_scheme:EncScheme::Aes256Cbc as i32,iv:Some(iv.to_vec()),public_metadata:Some(metadata)},body})?;let mut mac=HmacSha256::new_from_slice(&keys.send_mac).expect("key length");mac.update(&hab);encode(&SecureMessage{header_and_body:hab,signature:mac.finalize().into_bytes().to_vec()})}
 pub fn open(keys:&SessionKeys,sequence:i32,raw:&[u8])->Result<Vec<u8>,Error>{let sm=SecureMessage::decode(raw)?;let mut mac=HmacSha256::new_from_slice(&keys.recv_mac).expect("key length");mac.update(&sm.header_and_body);mac.verify_slice(&sm.signature).map_err(|_|Error::Crypto)?;let h=HeaderAndBody::decode(sm.header_and_body.as_slice())?;let metadata=GcmMetadata::decode(h.header.public_metadata.as_deref().ok_or(Error::Protocol("missing GCM metadata"))?)?;if metadata.r#type!=Some(GcmType::DeviceToDeviceMessage as i32)||metadata.version!=Some(1){return Err(Error::Protocol("unexpected GCM metadata"))};let iv=h.header.iv.ok_or(Error::Protocol("missing IV"))?;let plain=AesDec::new((&keys.recv_enc).into(),iv.as_slice().into()).decrypt_padded_vec_mut::<Pkcs7>(&h.body).map_err(|_|Error::Crypto)?;let d=DeviceToDeviceMessage::decode(plain.as_slice())?;if d.sequence_number!=Some(sequence){return Err(Error::Protocol("wrong sequence"))};d.message.ok_or(Error::Protocol("missing payload"))}
 
-/// Test-only client half of the UKEY2 handshake.
+/// Client half of the UKEY2 handshake.
 ///
-/// The receiver is a server, so the production build never needs this. The
-/// loopback integration test drives the protocol as Android would, which means
-/// it must be able to send `ClientInit` and derive the mirrored key set. It is
-/// gated on `cfg(test)` so it cannot become dead weight in the shipped binary.
-#[cfg(test)]
+/// The receiver is a server, so the ship build uses this from the outbound
+/// Quick Share sender. The loopback integration test drives the protocol with
+/// the same implementation, which keeps the initiator and responder in sync.
 pub struct ClientHandshake { secret: EphemeralSecret, client_init: Vec<u8>, finish: Vec<u8> }
 
-#[cfg(test)]
 impl ClientHandshake {
     pub fn start() -> Result<Self, Error> {
         let secret = EphemeralSecret::random(&mut OsRng);

@@ -771,7 +771,7 @@ fn parse_files(introduction: &share::IntroductionFrame) -> Result<Vec<IncomingFi
 
 fn sanitize_file_name(name: &str) -> Option<String> {
     let name = name
-        .rsplit(|character| character == '/' || character == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or(name)
         .trim();
