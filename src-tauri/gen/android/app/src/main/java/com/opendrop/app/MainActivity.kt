@@ -1,6 +1,7 @@
 package com.opendrop.app
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -8,7 +9,10 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.app.PendingIntent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -28,6 +32,7 @@ import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
@@ -58,8 +63,20 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   /** Tauri's own WebChromeClient, kept so the file picker keeps working. */
   private var chromeDelegate: WebChromeClient? = null
-  private val pendingSharedFiles = mutableListOf<String>()
+  private val pendingSharedFiles = mutableListOf<SharedFile>()
+  private val pendingSharedText = StringBuilder()
   private val pendingLock = Any()
+
+  /** Answers the session-based installer fallback launched by [installApk]. */
+  private var installResultReceiver: BroadcastReceiver? = null
+
+  /** One item staged from the Android Share Sheet. */
+  private data class SharedFile(
+    val path: String,
+    val name: String,
+    val size: Long,
+    val mime: String,
+  )
 
   private var clipboardManager: ClipboardManager? = null
   private var clipboardListener: ClipboardManager.OnPrimaryClipChangedListener? = null
@@ -92,6 +109,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     requestCameraPermission()
     requestLegacyWritePermission()
+    registerInstallResultReceiver()
     handleShareIntent(intent)
     registerBackHandler()
     attachClipboardWatcher()
@@ -135,6 +153,85 @@ class MainActivity : TauriActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleShareIntent(intent)
+  }
+
+  /**
+   * Listen for the result of a session-based install. The platform delivers
+   * [PackageInstaller.STATUS_PENDING_USER_ACTION] first, carrying the
+   * confirmation activity that must be launched; success/failure arrive later.
+   */
+  private fun registerInstallResultReceiver() {
+    if (installResultReceiver != null) return
+    val receiver =
+      object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+          val status = intent.getIntExtra(
+            PackageInstaller.EXTRA_STATUS,
+            PackageInstaller.STATUS_FAILURE,
+          )
+          when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+              val confirmation =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                  intent.getParcelableExtra(
+                    Intent.EXTRA_INTENT,
+                    Intent::class.java,
+                  )
+                } else {
+                  @Suppress("DEPRECATION")
+                  intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                }
+              if (confirmation == null) {
+                Log.w(TAG, "Install confirmation intent was missing")
+                notifyInstallFailure("The Android installer could not open its confirmation screen.")
+                return
+              }
+              try {
+                confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(confirmation)
+              } catch (err: Exception) {
+                Log.w(TAG, "Could not launch the install confirmation", err)
+                notifyInstallFailure(
+                  "The Android installer could not be opened: " +
+                    (err.message ?: err.javaClass.simpleName),
+                )
+              }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+              Log.i(TAG, "Package installer reported success")
+            }
+            else -> {
+              val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+              Log.w(TAG, "Package install failed with status $status: $message")
+              notifyInstallFailure(
+                message?.takeIf { it.isNotBlank() }
+                  ?: "The update could not be installed (status $status).",
+              )
+            }
+          }
+        }
+      }
+    try {
+      val filter = IntentFilter(INSTALL_RESULT_ACTION)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      } else {
+        registerReceiver(receiver, filter)
+      }
+      installResultReceiver = receiver
+    } catch (err: Exception) {
+      Log.w(TAG, "Could not register the install-result receiver", err)
+    }
+  }
+
+  private fun notifyInstallFailure(message: String) {
+    runOnUiThread {
+      try {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not show the install failure", err)
+      }
+    }
   }
 
   /**
@@ -183,6 +280,14 @@ class MainActivity : TauriActivity() {
     }
     clipboardListener = null
     clipboardManager = null
+    installResultReceiver?.let { receiver ->
+      try {
+        unregisterReceiver(receiver)
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not stop listening for install results", err)
+      }
+    }
+    installResultReceiver = null
     try {
       multicastLock?.let { lock ->
         if (lock.isHeld) lock.release()
@@ -496,19 +601,156 @@ class MainActivity : TauriActivity() {
       return launchViewer(uri, mimeTypeFor(source.name))
     }
 
-    /** Drain files that arrived through the Android Share Sheet. */
+    /**
+     * Drain Share Sheet deliveries, files and text alike.
+     *
+     * The queue is cleared on read: the TypeScript bridge drains it on mount,
+     * on the native event, and on every return to the foreground, so an item
+     * must never be delivered twice.
+     */
+    @JavascriptInterface
+    fun consumePendingShare(): String {
+      val files = JSONArray()
+      val text: String
+      synchronized(pendingLock) {
+        val iterator = pendingSharedFiles.iterator()
+        while (iterator.hasNext()) {
+          val item = iterator.next()
+          if (File(item.path).exists()) {
+            files.put(
+              JSONObject()
+                .put("path", item.path)
+                .put("name", item.name)
+                .put("size", item.size)
+                .put("mime", item.mime),
+            )
+          }
+          iterator.remove()
+        }
+        text = pendingSharedText.toString().trim()
+        pendingSharedText.setLength(0)
+      }
+      return JSONObject().put("files", files).put("text", text).toString()
+    }
+
+    /** Drain files that arrived through the Android Share Sheet (legacy API). */
     @JavascriptInterface
     fun consumePendingSharedFiles(): String {
       val result = JSONArray()
       synchronized(pendingLock) {
         val iterator = pendingSharedFiles.iterator()
         while (iterator.hasNext()) {
-          val path = iterator.next()
-          if (File(path).exists()) result.put(path)
+          val item = iterator.next()
+          if (File(item.path).exists()) result.put(item.path)
           iterator.remove()
         }
       }
       return result.toString()
+    }
+
+    /**
+     * Copy a received image or video into the public gallery so Samsung
+     * Gallery, Photos and Files index it immediately. API 29+ writes through
+     * MediaStore with IS_PENDING while streaming, so no storage permission is
+     * ever requested. Documents, archives and APKs keep going to
+     * Download/OpenDrop and are rejected here.
+     */
+    @JavascriptInterface
+    fun saveMediaToGallery(
+      filePath: String,
+      mimeType: String,
+      displayName: String,
+    ): String {
+      if (filePath.isBlank()) return "The received file is missing."
+      val source = File(filePath)
+      if (!source.isFile) return "The received file is missing."
+
+      val mime =
+        mimeType.trim().ifBlank { mimeTypeFor(displayName.ifBlank { source.name }) }
+      val isImage = mime.startsWith("image/")
+      val isVideo = mime.startsWith("video/")
+      if (!isImage && !isVideo) {
+        return "Only images and videos are saved to the gallery."
+      }
+
+      val name = sanitizeFileName(displayName.ifBlank { source.name })
+      return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          saveMediaWithMediaStore(source, name, mime, isImage)
+        } else {
+          saveMediaToLegacyGallery(source, name, mime, isImage)
+        }
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not save $filePath to the gallery", err)
+        "The file could not be saved to the gallery: " +
+          (err.message ?: err.javaClass.simpleName)
+      }
+    }
+
+    private fun saveMediaWithMediaStore(
+      source: File,
+      name: String,
+      mime: String,
+      isImage: Boolean,
+    ): String {
+      val collection =
+        if (isImage) {
+          MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else {
+          MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+      val relativePath =
+        (if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES) +
+          "/OpenDrop/"
+      val resolver = this@MainActivity.contentResolver
+      val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+      }
+
+      val uri = resolver.insert(collection, values)
+        ?: return "The gallery could not create an entry for $name."
+      try {
+        resolver.openOutputStream(uri)?.use { output ->
+          FileInputStream(source).use { input -> input.copyTo(output) }
+        } ?: run {
+          resolver.delete(uri, null, null)
+          return "The gallery could not open $name for writing."
+        }
+      } catch (err: Exception) {
+        resolver.delete(uri, null, null)
+        throw err
+      }
+
+      // Flipping IS_PENDING back to 0 is what tells the gallery app the bytes
+      // are complete and safe to index.
+      values.clear()
+      values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+      resolver.update(uri, values, null, null)
+      return "ok"
+    }
+
+    private fun saveMediaToLegacyGallery(
+      source: File,
+      name: String,
+      mime: String,
+      isImage: Boolean,
+    ): String {
+      val base = File(
+        Environment.getExternalStoragePublicDirectory(
+          if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES,
+        ),
+        "OpenDrop",
+      )
+      if (!base.exists() && !base.mkdirs()) {
+        return "The gallery folder could not be created."
+      }
+      val target = File(base, name)
+      FileInputStream(source).use { input -> target.outputStream().use { input.copyTo(it) } }
+      scanFile(target)
+      return "ok"
     }
 
     /** Keep the screen awake while a transfer is offering or streaming. */
@@ -662,13 +904,73 @@ class MainActivity : TauriActivity() {
             )
           }
         grantInstallerReadAccess(intent, uri)
-        startActivity(intent)
-        ""
+        // Samsung One UI hides the installer from `queryIntentActivities` on
+        // some builds even with the <queries> entry, so the VIEW intent starts
+        // nothing and the user sees no installer at all.
+        if (intent.resolveActivity(packageManager) == null) {
+          Log.w(TAG, "No package installer resolved; using a PackageInstaller session")
+          installApkWithSession(apk)
+        } else {
+          startActivity(intent)
+          ""
+        }
       } catch (err: Exception) {
-        Log.w(TAG, "Could not launch the package installer", err)
-        "The Android package installer could not be opened: " +
-          (err.message ?: err.javaClass.simpleName)
+        Log.w(TAG, "Could not launch the package installer; trying a session", err)
+        try {
+          installApkWithSession(apk)
+        } catch (fallbackErr: Exception) {
+          Log.w(TAG, "PackageInstaller session fallback failed", fallbackErr)
+          "The Android package installer could not be opened: " +
+            (fallbackErr.message ?: fallbackErr.javaClass.simpleName)
+        }
       }
+    }
+
+    /**
+     * Fallback for installers that never answer the VIEW intent (notably
+     * Samsung One UI): stream the APK into a full-install session and let the
+     * platform prompt the user.
+     *
+     * The status arrives asynchronously at [installResultReceiver], which
+     * launches `EXTRA_INTENT` for STATUS_PENDING_USER_ACTION and surfaces the
+     * failure message for any other non-success status.
+     */
+    private fun installApkWithSession(apk: File): String {
+      val installer = this@MainActivity.packageManager.packageInstaller
+      val params =
+        PackageInstaller.SessionParams(
+          PackageInstaller.SessionParams.MODE_FULL_INSTALL,
+        )
+      val sessionId = installer.createSession(params)
+      val session = installer.openSession(sessionId)
+      try {
+        session.openWrite("opendrop_update", 0, apk.length()).use { output ->
+          FileInputStream(apk).use { input -> input.copyTo(output) }
+          // Flushing to disk before commit keeps the platform from reading a
+          // half-written package after the session is sealed.
+          session.fsync(output)
+        }
+        val resultIntent =
+          Intent(INSTALL_RESULT_ACTION).setPackage(this@MainActivity.packageName)
+        val flags =
+          PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+              PendingIntent.FLAG_MUTABLE
+            } else {
+              0
+            }
+        val pending =
+          PendingIntent.getBroadcast(
+            this@MainActivity,
+            sessionId,
+            resultIntent,
+            flags,
+          )
+        session.commit(pending.intentSender)
+      } finally {
+        session.close()
+      }
+      return ""
     }
 
     /**
@@ -912,8 +1214,30 @@ class MainActivity : TauriActivity() {
     val action = intent?.action ?: return
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
 
+    val text = extractSharedText(intent)
+    if (!text.isNullOrBlank()) {
+      synchronized(pendingLock) {
+        if (pendingSharedText.isNotEmpty()) pendingSharedText.append('\n')
+        pendingSharedText.append(text.trim())
+      }
+    }
+
     val uris = extractSharedUris(intent)
-    if (uris.isNotEmpty()) copySharedUris(uris)
+    if (uris.isNotEmpty()) {
+      copySharedUris(uris)
+    } else if (!text.isNullOrBlank()) {
+      // Text-only shares have nothing to copy; tell the webview right away.
+      dispatchShareEvent()
+    }
+  }
+
+  private fun extractSharedText(intent: Intent): String? {
+    return try {
+      intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    } catch (err: Exception) {
+      Log.w(TAG, "Could not read shared text", err)
+      null
+    }
   }
 
   @Suppress("DEPRECATION")
@@ -946,9 +1270,21 @@ class MainActivity : TauriActivity() {
 
   private fun copySharedUris(uris: List<Uri>) {
     Thread {
-      val sharedDir = File(cacheDir, "shared_in")
+      val sharedDir = File(cacheDir, SHARED_INBOUND_DIR)
+      pruneSharedInbound(sharedDir)
       val copied = uris.mapNotNull { uri ->
-        copyToCache(uri, sharedDir, "shared_")?.absolutePath
+        val displayName = queryDisplayName(uri)
+          ?: "shared_${System.currentTimeMillis()}"
+        val mime = contentResolver.getType(uri)
+          ?: mimeTypeFor(displayName)
+        copyToCache(uri, sharedDir, "shared_")?.let { file ->
+          SharedFile(
+            path = file.absolutePath,
+            name = displayName,
+            size = file.length(),
+            mime = mime,
+          )
+        }
       }
       if (copied.isEmpty()) return@Thread
 
@@ -957,11 +1293,34 @@ class MainActivity : TauriActivity() {
     }.start()
   }
 
+  /**
+   * Keep the inbound cache bounded: a share that was never sent should not sit
+   * in the app cache forever. Anything older than 24 hours is unlinked before
+   * the new copies are written.
+   */
+  private fun pruneSharedInbound(directory: File) {
+    val cutoff = System.currentTimeMillis() - SHARED_INBOUND_MAX_AGE_MS
+    try {
+      directory.listFiles()?.forEach { file ->
+        if (file.isFile && file.lastModified() < cutoff) {
+          if (!file.delete()) {
+            Log.w(TAG, "Could not prune shared inbound file ${file.absolutePath}")
+          }
+        }
+      }
+    } catch (err: Exception) {
+      Log.w(TAG, "Could not prune ${directory.absolutePath}", err)
+    }
+  }
+
   private fun dispatchShareEvent() {
     val view = webView ?: return
     view.post {
+      // The typed bridge listens for the first event; the second is kept for
+      // shells and pages built before the payload-carrying bridge landed.
       view.evaluateJavascript(
-        "window.dispatchEvent(new CustomEvent('opendrop-share-received'));",
+        "window.dispatchEvent(new CustomEvent('opendrop-android-share'));" +
+          "window.dispatchEvent(new CustomEvent('opendrop-share-received'));",
         null,
       )
     }
@@ -1034,6 +1393,9 @@ class MainActivity : TauriActivity() {
     const val LEGACY_WRITE_PERMISSION_REQUEST = 4108
     const val MAX_CLIPBOARD_BYTES = 64 * 1024
     const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+    const val SHARED_INBOUND_DIR = "shared_inbound"
+    const val SHARED_INBOUND_MAX_AGE_MS = 24 * 60 * 60 * 1000L
+    const val INSTALL_RESULT_ACTION = "com.opendrop.app.INSTALL_RESULT"
 
     /** Installers that may not answer `queryIntentActivities` on some OEMs. */
     val KNOWN_INSTALLER_PACKAGES =

@@ -7,6 +7,7 @@ import {
   CameraOff,
   Check,
   Copy,
+  ImagePlus,
   Loader2,
   RefreshCw,
 } from "lucide-react";
@@ -94,11 +95,15 @@ export default function PairModal({
   const [scanned, setScanned] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [copied, setCopied] = useState(false);
+  /** Decoding a screenshot, kept separate from the live camera state. */
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const localAddrs = useLocalAddrs();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const frameRef = useRef<number | null>(null);
   const handledRef = useRef(false);
@@ -174,6 +179,81 @@ export default function PairModal({
     if (!last) return;
     void pairEndpoint(last.endpointId, last.alias, last.addrs, last.nickname);
   }, [pairEndpoint]);
+
+  /**
+   * Decode a QR screenshot. Mobile galleries hold 2340x1080 captures, where a
+   * whole-screen QR is tiny; scaling the longest edge down to 1400 keeps the
+   * modules crisp enough for jsQR while staying fast on a phone.
+   */
+  const importQrImage = useCallback(
+    async (file: File) => {
+      setImporting(true);
+      setImportError(null);
+      try {
+        const url = URL.createObjectURL(file);
+        let bitmap: HTMLImageElement;
+        try {
+          bitmap = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () =>
+              reject(new Error("That image could not be read."));
+            image.src = url;
+          });
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+
+        const longestEdge = Math.max(bitmap.naturalWidth, bitmap.naturalHeight);
+        const scale = longestEdge > 1400 ? 1400 / longestEdge : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.naturalHeight * scale));
+
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        if (!context) throw new Error("Canvas 2D context unavailable");
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = "high";
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+        const image = context.getImageData(0, 0, canvas.width, canvas.height);
+        const result = jsQR(image.data, image.width, image.height, {
+          // Screenshots can be captured in dark mode, where the QR is inverted.
+          inversionAttempts: "attemptBoth",
+        });
+        if (!result) {
+          throw new Error(
+            "No QR code was found in that image. Try a clearer screenshot or crop around the code.",
+          );
+        }
+
+        let parsed: PairingInput;
+        try {
+          parsed = parsePairingInput(result.data);
+        } catch {
+          throw new Error(
+            "That image contains a QR code, but it is not a OpenDrop pairing code.",
+          );
+        }
+
+        handledRef.current = true;
+        setScanned(true);
+        setScanState("pairing");
+        stopCamera();
+        void pairEndpoint(parsed.endpointId, parsed.name, parsed.addrs);
+      } catch (err) {
+        setImportError(
+          err instanceof Error && err.message
+            ? err.message
+            : "That image could not be decoded.",
+        );
+        feedback.error();
+      } finally {
+        setImporting(false);
+      }
+    },
+    [feedback, pairEndpoint, stopCamera],
+  );
 
   useEffect(() => {
     if (mode !== "scan") return;
@@ -280,6 +360,7 @@ export default function PairModal({
       setScanState("idle");
       setScanned(false);
       setPairError(null);
+      setImportError(null);
     }
   }, [mode, stopCamera]);
 
@@ -390,6 +471,7 @@ export default function PairModal({
         onChange={(next) => {
           setError(null);
           setScanError(null);
+          setImportError(null);
           setMode(next);
         }}
         ariaLabel="Pairing method"
@@ -542,6 +624,44 @@ export default function PairModal({
               </div>
             )}
           </div>
+
+          <div className="scan-import-row">
+            <button
+              type="button"
+              className="m3-button m3-button-outlined scan-import-button"
+              onClick={() => {
+                setImportError(null);
+                imageInputRef.current?.click();
+              }}
+              disabled={importing}
+            >
+              {importing ? (
+                <Loader2 size={16} className="spin" />
+              ) : (
+                <ImagePlus size={16} />
+              )}
+              {importing ? "Decoding image…" : "Import QR Image"}
+            </button>
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              className="scan-import-input"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                // Reset first: picking the same screenshot twice must trigger
+                // another decode attempt.
+                event.target.value = "";
+                if (file) void importQrImage(file);
+              }}
+            />
+          </div>
+
+          {importError && (
+            <p className="form-error scan-import-error" role="alert">
+              {importError}
+            </p>
+          )}
         </div>
       )}
     </Modal>

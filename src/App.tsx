@@ -49,18 +49,23 @@ import {
   stagedDraft,
 } from "./utils/files";
 import { basename, humanizeError } from "./utils/format";
+import { isAndroid } from "./utils/open";
 import { useFeedback } from "./utils/feedback";
 import {
-  consumePendingSharedPaths,
+  consumePendingShare,
   exportReceivedToDownloads,
+  isGalleryAutoSaveEnabled,
+  mediaMimeForName,
   resolveAndroidPaths,
+  saveMediaToGallery,
   setBackHandled,
   setKeepScreenOn,
   subscribeToBack,
   subscribeToClipboardChanges,
   subscribeToPhoneNotifications,
-  subscribeToSharedFiles,
+  subscribeToSharedItems,
   writeAndroidClipboard,
+  type AndroidSharedPayload,
 } from "./utils/androidBridge";
 
 const TERMINAL: TransferProgressEvent["status"][] = [
@@ -119,6 +124,56 @@ function previewText(value: string, max = 120): string {
   return `${collapsed.slice(0, max - 1)}…`;
 }
 
+interface ReceivedMedia {
+  path: string;
+  name: string;
+  mime: string;
+}
+
+/**
+ * Recover the received image/video paths from a history record.
+ *
+ * `saved_paths` holds the top-level entries the transfer wrote, and each
+ * item's `relative_path` starts with that same top-level name, so the file can
+ * be reconstructed without a directory walk (Android's download tree is
+ * outside the WebView's fs scope).
+ */
+function receivedMediaFiles(
+  record: TransferRecord,
+  sources: string[],
+): ReceivedMedia[] {
+  const roots = sources.map((path) => ({ path, name: basename(path) }));
+  const media: ReceivedMedia[] = [];
+
+  for (const item of record.items ?? []) {
+    const parts = item.relative_path
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter(Boolean);
+    if (parts.length === 0) continue;
+
+    const first = parts[0];
+    const matched = roots.find((root) => root.name === first);
+    const root = matched ?? (roots.length === 1 ? roots[0] : undefined);
+    if (!root) continue;
+
+    const rest = matched ? parts.slice(1).join("/") : parts.join("/");
+    const path = matched
+      ? rest
+        ? `${root.path}/${rest}`
+        : root.path
+      : root.path;
+    const name = basename(path);
+    const mime = mediaMimeForName(name);
+    if (!mime) continue;
+    if (!media.some((entry) => entry.path === path)) {
+      media.push({ path, name, mime });
+    }
+  }
+
+  return media;
+}
+
 export default function App() {
   const [tab, setTab] = useState<TabId>(readStoredTab);
   const [identity, setIdentity] = useState<Identity | null>(null);
@@ -147,6 +202,11 @@ export default function App() {
   const [booted, setBooted] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  /** Text handed over by the Android Share Sheet, applied by SendView. */
+  const [sharedText, setSharedText] = useState<{
+    id: number;
+    text: string;
+  } | null>(null);
 
   // Pair requests queue up instead of overwriting each other; the oldest
   // unanswered one owns the sheet.
@@ -165,6 +225,7 @@ export default function App() {
   // once, even if the completion event is observed more than once.
   const exportedTransfers = useRef(new Set<string>());
   const toastSeq = useRef(0);
+  const sharedTextSeq = useRef(0);
   const timers = useRef<number[]>([]);
 
   const feedback = useFeedback(settings);
@@ -478,36 +539,50 @@ export default function App() {
     setStaged([]);
   }, []);
 
-  // Android Share Sheet. The native side queues files while the webview is
-  // cold, then either dispatches an event or leaves them for this mount poll.
+  // Android Share Sheet. The native side queues files and text while the
+  // webview is cold, then dispatches an event or leaves them for this drain.
   useEffect(() => {
     let disposed = false;
 
-    const acceptShared = (paths: string[]) => {
-      if (disposed || paths.length === 0) return;
+    const acceptShare = (payload: AndroidSharedPayload) => {
+      if (disposed) return;
+      const { files, text } = payload;
+      if (files.length === 0 && !text) return;
+
       setTab("send");
-      void addPaths(paths);
       feedbackRef.current?.tap();
-      pushToast(
-        "Shared to OpenDrop",
-        paths.length === 1
-          ? "1 file is staged and ready to send."
-          : `${paths.length} files are staged and ready to send.`,
-        "success",
-      );
+
+      if (files.length > 0) {
+        void addPaths(files.map((file) => file.path));
+        pushToast(
+          "Shared to OpenDrop",
+          files.length === 1
+            ? "1 file is staged and ready to send."
+            : `${files.length} files are staged and ready to send.`,
+          "success",
+        );
+      }
+
+      if (text) {
+        sharedTextSeq.current += 1;
+        setSharedText({ id: sharedTextSeq.current, text });
+        if (files.length === 0) {
+          pushToast(
+            "Shared text to OpenDrop",
+            "Pick a device to send it as a message.",
+            "success",
+          );
+        }
+      }
     };
 
-    const poll = () => {
-      const paths = consumePendingSharedPaths();
-      if (paths.length > 0) acceptShared(paths);
-    };
+    const poll = () => acceptShare(consumePendingShare());
 
     // Cold-start copies can still be running when React first mounts, so poll
-    // twice more in addition to listening for the native completion event.
+    // once more shortly after in addition to the native completion event.
     poll();
     const earlyPoll = window.setTimeout(poll, 800);
-    const latePoll = window.setTimeout(poll, 2400);
-    const unsubscribe = subscribeToSharedFiles(acceptShared);
+    const unsubscribe = subscribeToSharedItems(acceptShare);
     const onVisible = () => {
       if (document.visibilityState === "visible") poll();
     };
@@ -517,7 +592,6 @@ export default function App() {
       disposed = true;
       unsubscribe();
       window.clearTimeout(earlyPoll);
-      window.clearTimeout(latePoll);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [addPaths, pushToast]);
@@ -954,6 +1028,27 @@ export default function App() {
               basename(record.saved_path ?? sources[0]),
             );
           }
+
+          // Android: also publish images and videos into the gallery, where the
+          // user actually expects a received photo or clip to appear.
+          if (isAndroid() && isGalleryAutoSaveEnabled()) {
+            const media = receivedMediaFiles(record, sources);
+            let saved = 0;
+            for (const file of media) {
+              if (saveMediaToGallery(file.path, file.mime, file.name)) {
+                saved += 1;
+              }
+            }
+            if (saved > 0) {
+              pushToast(
+                "Saved to Gallery",
+                saved === 1
+                  ? media[0].name
+                  : `${saved} media files are in Pictures/OpenDrop and Movies/OpenDrop.`,
+                "success",
+              );
+            }
+          }
           return;
         }
       } catch {
@@ -1250,6 +1345,8 @@ export default function App() {
                 onPeerTap={(peer) => void tapPeer(peer)}
                 onSendSnippet={sendSnippet}
                 onSendAll={() => void sendToAll()}
+                incomingText={sharedText}
+                onIncomingTextApplied={() => setSharedText(null)}
                 onError={(message) =>
                   pushToast("Something went wrong", humanizeError(message), "danger")
                 }

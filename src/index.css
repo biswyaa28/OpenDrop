@@ -2365,6 +2365,34 @@ code {
   display: none;
 }
 
+/* Screenshot import sits beside the camera, so it is a full-width target that
+   clears the 44px minimum tap size on touch devices. */
+.scan-import-row {
+  display: flex;
+  flex-direction: column;
+}
+
+.scan-import-button {
+  width: 100%;
+  min-height: 44px;
+  border-color: var(--outline);
+  background: transparent;
+  color: var(--ink-primary);
+}
+
+.scan-import-button:hover:not(:disabled) {
+  border-color: var(--ink-primary);
+  background: var(--accent-softer);
+}
+
+.scan-import-input {
+  display: none;
+}
+
+.scan-import-error {
+  margin: 2px 0 0;
+}
+
 .scan-frame {
   position: absolute;
   inset: 12%;

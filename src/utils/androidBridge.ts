@@ -14,8 +14,20 @@ export interface OpenDropAndroidBridge {
    * `window.__opendropTransfers.resolve(id, json)`.
    */
   resolveContentUrisAsync(jsonArrayOfUris: string, callbackId: string): void;
-  /** Drain files delivered through the Android Share Sheet. */
+  /** Drain files and text delivered through the Android Share Sheet. */
+  consumePendingShare?(): string;
+  /** Drain files delivered through the Android Share Sheet (legacy API). */
   consumePendingSharedFiles(): string;
+  /**
+   * Copy a received image/video into Pictures/OpenDrop or Movies/OpenDrop via
+   * MediaStore. Returns `"ok"` or a user-facing error message. Missing on older
+   * shells, so callers treat it as optional.
+   */
+  saveMediaToGallery?(
+    filePath: string,
+    mimeType: string,
+    displayName: string,
+  ): string;
   /** Keep the screen awake while a transfer is active. */
   setKeepScreenOn(enabled: boolean): void;
   /**
@@ -266,11 +278,96 @@ export function openLocalFile(path: string): boolean {
   }
 }
 
+/** One file the Android Share Sheet handed to OpenDrop. */
+export interface AndroidSharedFile {
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+}
+
+/** A single Share Sheet delivery: files, plain text, or both. */
+export interface AndroidSharedPayload {
+  files: AndroidSharedFile[];
+  text: string;
+}
+
+export function emptySharedPayload(): AndroidSharedPayload {
+  return { files: [], text: "" };
+}
+
+function parseSharedPayload(raw: string): AndroidSharedPayload {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return emptySharedPayload();
+    const record = parsed as { files?: unknown; text?: unknown };
+    const files = Array.isArray(record.files)
+      ? record.files.flatMap((entry): AndroidSharedFile[] => {
+          if (!entry || typeof entry !== "object") return [];
+          const item = entry as Record<string, unknown>;
+          if (typeof item.path !== "string" || !item.path.trim()) return [];
+          return [
+            {
+              path: item.path,
+              name:
+                typeof item.name === "string" && item.name.trim()
+                  ? item.name
+                  : item.path.split(/[\\/]/).pop() || item.path,
+              size:
+                typeof item.size === "number" && Number.isFinite(item.size)
+                  ? item.size
+                  : 0,
+              mime: typeof item.mime === "string" ? item.mime : "",
+            },
+          ];
+        })
+      : [];
+    return {
+      files,
+      text: typeof record.text === "string" ? record.text.trim() : "",
+    };
+  } catch (err) {
+    console.warn("opendrop: could not read the shared payload", err);
+    return emptySharedPayload();
+  }
+}
+
+/** Drain the native Share Sheet queue. Never throws, and is empty off Android. */
+export function consumePendingShare(): AndroidSharedPayload {
+  const api = bridge();
+  if (!api) return emptySharedPayload();
+  try {
+    if (api.consumePendingShare) {
+      return parseSharedPayload(api.consumePendingShare());
+    }
+    // Older shell: files only, as a bare path array.
+    const legacy = api.consumePendingSharedFiles
+      ? parsePathArray(api.consumePendingSharedFiles())
+      : [];
+    return {
+      files: legacy.map((path) => ({
+        path,
+        name: path.split(/[\\/]/).pop() || path,
+        size: 0,
+        mime: "",
+      })),
+      text: "",
+    };
+  } catch (err) {
+    console.warn("opendrop: could not read shared items", err);
+    return emptySharedPayload();
+  }
+}
+
 /** Files shared into OpenDrop while the app was cold or backgrounded. */
 export function consumePendingSharedPaths(): string[] {
   const api = bridge();
-  if (!api?.consumePendingSharedFiles) return [];
+  if (!api) return [];
   try {
+    if (api.consumePendingShare) {
+      return consumePendingShare().files.map((file) => file.path);
+    }
+    if (!api.consumePendingSharedFiles) return [];
     return parsePathArray(api.consumePendingSharedFiles());
   } catch (err) {
     console.warn("opendrop: could not read shared files", err);
@@ -282,18 +379,113 @@ export function consumePendingSharedPaths(): string[] {
  * Subscribe to Share Sheet deliveries. The native side emits a DOM event after
  * the streams have been copied into the cache.
  */
-export function subscribeToSharedFiles(
-  handler: (paths: string[]) => void,
+export function subscribeToSharedItems(
+  handler: (payload: AndroidSharedPayload) => void,
 ): () => void {
   if (typeof window === "undefined") return () => undefined;
 
   const listener = () => {
-    const paths = consumePendingSharedPaths();
-    if (paths.length > 0) handler(paths);
+    const payload = consumePendingShare();
+    if (payload.files.length > 0 || payload.text) handler(payload);
   };
 
+  window.addEventListener("opendrop-android-share", listener);
   window.addEventListener("opendrop-share-received", listener);
-  return () => window.removeEventListener("opendrop-share-received", listener);
+  return () => {
+    window.removeEventListener("opendrop-android-share", listener);
+    window.removeEventListener("opendrop-share-received", listener);
+  };
+}
+
+/**
+ * Subscribe to Share Sheet files only. Kept for callers that predate the
+ * payload-carrying bridge.
+ */
+export function subscribeToSharedFiles(
+  handler: (paths: string[]) => void,
+): () => void {
+  return subscribeToSharedItems((payload) => {
+    const paths = payload.files.map((file) => file.path);
+    if (paths.length > 0) handler(paths);
+  });
+}
+
+/**
+ * Mirror a received image or video into Pictures/OpenDrop or Movies/OpenDrop
+ * on Android. Returns false on every other platform, when the shell predates
+ * the bridge, or when the native side rejected the copy.
+ */
+export function saveMediaToGallery(
+  filePath: string,
+  mimeType: string,
+  displayName: string,
+): boolean {
+  const api = bridge();
+  if (!api?.saveMediaToGallery) return false;
+  try {
+    return api.saveMediaToGallery(filePath, mimeType, displayName) === "ok";
+  } catch (err) {
+    console.warn("opendrop: could not save the file to the gallery", err);
+    return false;
+  }
+}
+
+/** Whether received images/videos are auto-saved into the gallery. */
+export const AUTO_SAVE_GALLERY_KEY = "opendrop:auto-save-gallery";
+
+export function isGalleryAutoSaveEnabled(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    // Default on: Android users expect a received photo to show up in Gallery.
+    return window.localStorage.getItem(AUTO_SAVE_GALLERY_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function setGalleryAutoSaveEnabled(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(AUTO_SAVE_GALLERY_KEY, enabled ? "true" : "false");
+  } catch {
+    // Private mode: the default (on) still applies for this session.
+  }
+}
+
+/** MIME type for the gallery injection, derived from a file name. */
+export function mediaMimeForName(name: string): string | null {
+  const extension = name.split(".").pop()?.toLowerCase() ?? "";
+  switch (extension) {
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "png":
+      return "image/png";
+    case "gif":
+      return "image/gif";
+    case "webp":
+      return "image/webp";
+    case "heic":
+    case "heif":
+      return "image/heic";
+    case "bmp":
+      return "image/bmp";
+    case "mp4":
+    case "m4v":
+      return "video/mp4";
+    case "webm":
+      return "video/webm";
+    case "mkv":
+      return "video/x-matroska";
+    case "mov":
+      return "video/quicktime";
+    case "3gp":
+      return "video/3gpp";
+    case "avi":
+      return "video/x-msvideo";
+    default:
+      return null;
+  }
 }
 
 // ---------------------------------------------------------------------------

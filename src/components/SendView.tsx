@@ -40,6 +40,9 @@ interface SendViewProps {
   ) => Promise<boolean>;
   /** Offer the current selection to every paired device at once. */
   onSendAll?: () => void;
+  /** Text handed over by the Android Share Sheet; opens Quick Text prefilled. */
+  incomingText?: { id: number; text: string } | null;
+  onIncomingTextApplied?: () => void;
   onError: (message: string) => void;
 }
 
@@ -63,6 +66,8 @@ export default function SendView({
   onPeerTap,
   onSendSnippet,
   onSendAll,
+  incomingText,
+  onIncomingTextApplied,
   onError,
 }: SendViewProps) {
   const [dragging, setDragging] = useState(false);
@@ -85,6 +90,15 @@ export default function SendView({
   }, []);
 
   const isMobileTarget = isAndroid() || isNarrowScreen;
+
+  // A Share Sheet text delivery lands here: open Quick Text with the message
+  // prefilled so the user only has to pick a device and tap Send.
+  useEffect(() => {
+    if (!incomingText) return;
+    setSnippetText(incomingText.text);
+    setQuickOpen(true);
+    onIncomingTextApplied?.();
+  }, [incomingText, onIncomingTextApplied]);
 
   // Snippets are only accepted from paired devices, so an unpaired LAN peer
   // must never become the implicit recipient.

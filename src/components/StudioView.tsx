@@ -30,9 +30,12 @@ import type { Updater } from "../lib/updater";
 import type { Feedback } from "../utils/feedback";
 import {
   hasAndroidBridge,
+  isGalleryAutoSaveEnabled,
   isNotificationAccessEnabled,
   openNotificationAccessSettings,
+  setGalleryAutoSaveEnabled,
 } from "../utils/androidBridge";
+import { currentPlatform } from "../utils/open";
 import { normalizeSelection } from "../utils/files";
 import M3Switch from "./ui/M3Switch";
 import NewtonsCradle from "./ui/NewtonsCradle";
@@ -88,9 +91,11 @@ export default function StudioView({
   const [deviceName, setDeviceName] = useState(settings?.device_name ?? "");
   const [relayTouched, setRelayTouched] = useState(false);
   const [notificationAccess, setNotificationAccess] = useState(false);
+  const [galleryAutoSave, setGalleryAutoSave] = useState(isGalleryAutoSaveEnabled);
   // Android hands the picker back content:// URIs, which are not usable as a
   // filesystem download directory. Received files go to Download/OpenDrop.
   const androidDownloads = hasAndroidBridge();
+  const android = currentPlatform() === "android";
 
   useEffect(() => {
     setDeviceName(settings?.device_name ?? "");
@@ -433,6 +438,19 @@ export default function StudioView({
                 <span className="setting-title">Quick Settings Tile</span>
               </div>
             </div>
+
+            {android && (
+              <SwitchRow
+                icon={<Download size={16} />}
+                title="Auto-save media to Gallery"
+                checked={galleryAutoSave}
+                onChange={(value) => {
+                  feedback.tap();
+                  setGalleryAutoSave(value);
+                  setGalleryAutoSaveEnabled(value);
+                }}
+              />
+            )}
           </div>
 
           {settings.muted_notification_apps.length > 0 && (
