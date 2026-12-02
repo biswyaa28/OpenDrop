@@ -69,7 +69,7 @@ export default function OfferModal({
         </span>
       </div>
 
-      {offer.pin && (
+      {offer?.pin && (
         <div className="offer-pin" role="note">
           <span>Confirm this PIN on the sending device</span>
           <strong>{offer.pin}</strong>

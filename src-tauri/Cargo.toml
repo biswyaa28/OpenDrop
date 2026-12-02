@@ -1,6 +1,6 @@
 [package]
 name = "opendrop"
-version = "0.2.4"
+version = "0.3.0"
 description = "Zero-infrastructure, cross-network P2P file and folder transfer"
 authors = ["OpenDrop"]
 edition = "2024"

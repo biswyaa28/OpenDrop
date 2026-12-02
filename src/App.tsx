@@ -1341,6 +1341,10 @@ export default function App() {
           setQuickSharePeers(event.payload);
         }),
         listen<OutboundPinEvent>("outbound-pin", (event) => {
+          if (!event.payload) {
+            setOutboundPin(null);
+            return;
+          }
           setOutboundPin(event.payload);
           pushToast(
             `Quick Share PIN ${event.payload.pin}`,
@@ -1769,7 +1773,9 @@ export default function App() {
       <TransferBanner
         transfer={currentTransfer}
         pin={
-          outboundPin?.transfer_id === currentTransfer?.transfer_id
+          outboundPin &&
+          currentTransfer &&
+          outboundPin.transfer_id === currentTransfer.transfer_id
             ? outboundPin.pin
             : null
         }
