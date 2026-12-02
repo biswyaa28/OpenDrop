@@ -133,9 +133,49 @@ pub struct PeerDevice {
     pub is_paired: bool,
     #[serde(default)]
     pub is_nearby_lan: bool,
+    /// How this peer became known: `"lan"` (mDNS/beacon), `"manual"` (direct
+    /// IP/Tailscale probe) or `"paired"` (loaded from the trust store). Empty
+    /// for records written before the field existed.
+    #[serde(default)]
+    pub source: String,
     /// Unix epoch milliseconds.
     #[serde(default)]
     pub last_seen: u64,
+}
+
+/// A `host:port` the user typed into the manual connect field, remembered so
+/// the peer reappears after a restart even when multicast discovery is blocked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManualEndpoint {
+    /// Normalized `ip:port` of the peer's OpenDrop probe listener.
+    pub address: String,
+    pub endpoint_id: String,
+    pub name: String,
+    pub os: String,
+    /// Unix epoch milliseconds of the last successful probe.
+    #[serde(default)]
+    pub last_connected: u64,
+}
+
+/// One address another device can use to reach this OpenDrop instance without
+/// mDNS. `address` is already `ip:port` and ready for the copy button.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectAddress {
+    pub address: String,
+    pub ip: String,
+    pub port: u16,
+    /// `"tailscale"` for 100.64.0.0/10, otherwise `"lan"`.
+    pub kind: String,
+}
+
+/// The direct-connect panel in Devices/Studio: which port the probe listener
+/// uses and every reachable LAN/Tailscale address for it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectInfo {
+    pub port: u16,
+    /// Port assumed when the user types a bare IP (the probe tries this first).
+    pub default_port: u16,
+    pub addresses: Vec<DirectAddress>,
 }
 
 /// One file inside a transfer offer.

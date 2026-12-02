@@ -14,8 +14,8 @@ use tokio::sync::{Mutex as TokioMutex, oneshot};
 use crate::{
     engine::Engine,
     models::{
-        AppSettings, ClipboardEntry, Identity, PeerDevice, PhoneNotification, PreparedStagedPath,
-        QuickSharePeer, TransferRecord,
+        AppSettings, ClipboardEntry, DirectInfo, Identity, PeerDevice, PhoneNotification,
+        PreparedStagedPath, QuickSharePeer, TransferRecord,
     },
     p2p::{self, AppState, ClipboardSyncScope},
 };
@@ -74,6 +74,8 @@ pub async fn update_settings(
         }
     }
 
+    crate::set_tray_status(&_app, saved.quick_share_enabled);
+
     Ok(saved)
 }
 
@@ -108,6 +110,30 @@ pub async fn get_local_addrs(state: State<'_, Arc<Engine>>) -> CommandResult<Vec
     Ok(p2p::local_dial_addrs(&state))
 }
 
+/// Direct-connect addresses for this device: LAN and Tailscale (`100.64/10`)
+/// IPv4s paired with the live TCP probe port. Copy one to another device that
+/// cannot see mDNS.
+#[tauri::command]
+pub async fn get_direct_addresses(state: State<'_, Arc<Engine>>) -> CommandResult<DirectInfo> {
+    let state = engine(&state).await?;
+    Ok(crate::manual::direct_addresses(&state))
+}
+
+/// Connect to a peer by direct address instead of multicast discovery.
+///
+/// `address` accepts `host:port` or a bare IPv4/Tailscale IP (the documented
+/// default port is then used). The peer is added to the active discovered
+/// state with `source: "manual"` and remembered for the next launch.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn connect_manual_peer(
+    state: State<'_, Arc<Engine>>,
+    address: String,
+) -> CommandResult<PeerDevice> {
+    crate::manual::connect_manual_peer(engine(&state).await?, address)
+        .await
+        .map_err(display_error)
+}
+
 /// Answer an inbound pairing request. Approval is the only path that persists
 /// the peer; a decline sends `PairAck { accepted: false }` back to the sender.
 #[tauri::command(rename_all = "snake_case")]
@@ -134,6 +160,7 @@ pub async fn remove_paired_peer(
         .await
         .map_err(display_error)?;
     if removed {
+        crate::manual::forget_peer(&state, &endpoint_id).await;
         state.broadcast_peers().await;
     }
     Ok(removed)

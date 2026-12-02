@@ -1982,6 +1982,114 @@ code {
   color: var(--ink-muted);
 }
 
+/* Manual peer connect for networks that drop multicast. */
+.direct-connect {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.direct-connect .section-heading {
+  margin-bottom: 0;
+}
+
+.direct-connect-hint {
+  max-width: 62ch;
+  color: var(--ink-secondary);
+  font-size: 0.68rem;
+  line-height: 1.55;
+}
+
+.direct-address-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-md);
+  list-style: none;
+}
+
+.direct-address-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--outline);
+  background: var(--surface-2);
+}
+
+.direct-address-row:first-child {
+  border-top: 0;
+}
+
+.direct-address {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-size: 0.68rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.direct-copy {
+  flex: none;
+}
+
+.direct-address-empty {
+  padding: 12px;
+  border: 1px dashed var(--outline);
+  border-radius: var(--radius-md);
+  color: var(--ink-muted);
+  font-size: 0.66rem;
+  line-height: 1.5;
+}
+
+.direct-connect-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.direct-connect-form .m3-field {
+  flex: 1;
+  min-width: 180px;
+}
+
+.direct-connect-input,
+.direct-connect-submit {
+  min-height: 44px;
+}
+
+.direct-connect-submit {
+  flex: none;
+}
+
+.form-success {
+  color: var(--ink-secondary);
+  font-size: 0.66rem;
+  line-height: 1.5;
+}
+
+.pair-manual-panel {
+  margin-top: 12px;
+}
+
+@media (max-width: 560px) {
+  .direct-connect-form {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .direct-connect-submit {
+    width: 100%;
+  }
+}
+
 /* ==========================================================================
    Studio
    ========================================================================== */

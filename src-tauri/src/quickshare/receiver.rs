@@ -21,7 +21,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::models::TransferProgressEvent;
+use crate::models::{TransferItem, TransferProgressEvent};
 
 use super::{
     proto::{self, nc, share},
@@ -57,6 +57,19 @@ pub struct OfferInfo {
     pub pin: String,
 }
 
+/// Terminal state of one Quick Share receive, emitted once the offer has been
+/// answered so the Tauri bridge can append it to the shared transfer history.
+pub struct FinishedTransfer {
+    pub transfer_id: String,
+    pub peer_name: String,
+    pub items: Vec<TransferItem>,
+    pub total_size: u64,
+    /// Files actually written. Empty unless `status` is `completed`.
+    pub saved_paths: Vec<String>,
+    /// `"completed"`, `"declined"`, `"cancelled"` or `"failed"`.
+    pub status: String,
+}
+
 /// Events the transport layer hands to the Tauri bridge.
 pub enum ReceiverEvent {
     Offer {
@@ -64,6 +77,7 @@ pub enum ReceiverEvent {
         decision: oneshot::Sender<bool>,
     },
     Progress(TransferProgressEvent),
+    Finished(FinishedTransfer),
 }
 
 pub struct ReceiverConfig {
@@ -245,6 +259,14 @@ where
         .fold(0u64, |total, file| total.saturating_add(file.size));
     let label = offer_label(&files);
     let transfer_id = Uuid::new_v4().to_string();
+    let items: Vec<TransferItem> = files
+        .iter()
+        .map(|file| TransferItem {
+            relative_path: file.name.clone(),
+            size: file.size,
+        })
+        .collect();
+    let peer_name = sender_name.clone();
 
     emit_progress(
         &events,
@@ -292,6 +314,17 @@ where
             &events,
             progress_event(&transfer_id, &label, 0, total_size, 0, "declined", None),
         );
+        emit_finished(
+            &events,
+            FinishedTransfer {
+                transfer_id,
+                peer_name,
+                items,
+                total_size,
+                saved_paths: Vec::new(),
+                status: "declined".to_string(),
+            },
+        );
         return Ok(());
     }
 
@@ -316,6 +349,17 @@ where
                     "failed",
                     Some(err.to_string()),
                 ),
+            );
+            emit_finished(
+                &events,
+                FinishedTransfer {
+                    transfer_id,
+                    peer_name,
+                    items,
+                    total_size,
+                    saved_paths: Vec::new(),
+                    status: "failed".to_string(),
+                },
             );
             return Err(err);
         }
@@ -463,6 +507,14 @@ where
 
     if let Err(err) = outcome {
         cleanup_sinks(&mut sinks).await;
+        let message = err.to_string();
+        // The sender aborting is the user-facing "cancelled" case; every other
+        // error (protocol, disk, short payload) is a failure.
+        let status = if message.contains("cancelled") {
+            "cancelled"
+        } else {
+            "failed"
+        };
         emit_progress(
             &events,
             progress_event(
@@ -471,14 +523,30 @@ where
                 0,
                 total_size,
                 0,
-                "failed",
-                Some(err.to_string()),
+                status,
+                Some(message),
             ),
+        );
+        emit_finished(
+            &events,
+            FinishedTransfer {
+                transfer_id,
+                peer_name,
+                items,
+                total_size,
+                saved_paths: Vec::new(),
+                status: status.to_string(),
+            },
         );
         return Err(err);
     }
 
     // Drop the writers without deleting anything: the files are complete.
+    let mut saved_paths: Vec<String> = sinks
+        .values()
+        .map(|sink| sink.path.to_string_lossy().to_string())
+        .collect();
+    saved_paths.sort();
     sinks.clear();
     emit_progress(
         &events,
@@ -491,6 +559,17 @@ where
             "completed",
             None,
         ),
+    );
+    emit_finished(
+        &events,
+        FinishedTransfer {
+            transfer_id,
+            peer_name,
+            items,
+            total_size,
+            saved_paths,
+            status: "completed".to_string(),
+        },
     );
     let _ = send_disconnection(&mut writer, &keys, &mut send_seq).await;
     Ok(())
@@ -863,6 +942,10 @@ fn emit_progress(
     event: TransferProgressEvent,
 ) {
     let _ = events.send(ReceiverEvent::Progress(event));
+}
+
+fn emit_finished(events: &mpsc::UnboundedSender<ReceiverEvent>, finished: FinishedTransfer) {
+    let _ = events.send(ReceiverEvent::Finished(finished));
 }
 
 async fn wait_for_decision<W>(

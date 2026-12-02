@@ -19,11 +19,14 @@ use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
 use tokio::sync::RwLock;
 
-use crate::models::{AppSettings, PeerDevice, TransferRecord, default_device_name, now_millis};
+use crate::models::{
+    AppSettings, ManualEndpoint, PeerDevice, TransferRecord, default_device_name, now_millis,
+};
 
 const SETTINGS_FILE: &str = "settings.json";
 const PEERS_FILE: &str = "paired_peers.json";
 const HISTORY_FILE: &str = "transfer_history.json";
+const MANUAL_FILE: &str = "manual_endpoints.json";
 const SECRET_FILE: &str = "secret.key";
 
 /// Only the latest transfers are kept so the history file stays small even
@@ -35,6 +38,7 @@ pub struct Storage {
     settings: RwLock<AppSettings>,
     paired_peers: RwLock<Vec<PeerDevice>>,
     transfer_history: RwLock<Vec<TransferRecord>>,
+    manual_endpoints: RwLock<Vec<ManualEndpoint>>,
 }
 
 impl Storage {
@@ -104,11 +108,30 @@ impl Storage {
             }
         };
 
+        let manual_path = data_dir.join(MANUAL_FILE);
+        let manual_endpoints = match read_json::<Vec<ManualEndpoint>>(&manual_path).await {
+            Ok(Some(endpoints)) => endpoints
+                .into_iter()
+                .filter(|endpoint| !endpoint.address.trim().is_empty())
+                .take(16)
+                .collect(),
+            Ok(None) => Vec::new(),
+            Err(err) => {
+                eprintln!(
+                    "opendrop: ignoring unreadable {}: {err:#}",
+                    manual_path.display()
+                );
+                quarantine(&manual_path).await;
+                Vec::new()
+            }
+        };
+
         Ok(Self {
             data_dir,
             settings: RwLock::new(settings),
             paired_peers: RwLock::new(paired_peers),
             transfer_history: RwLock::new(transfer_history),
+            manual_endpoints: RwLock::new(manual_endpoints),
         })
     }
 
@@ -247,6 +270,48 @@ impl Storage {
         guard.clear();
         write_json(&self.data_dir.join(HISTORY_FILE), &*guard).await
     }
+
+    /// Recently typed direct endpoints, newest first.
+    pub async fn manual_endpoints(&self) -> Vec<ManualEndpoint> {
+        let mut endpoints = self.manual_endpoints.read().await.clone();
+        endpoints.sort_by_key(|entry| std::cmp::Reverse(entry.last_connected));
+        endpoints
+    }
+
+    /// Remember (or refresh) a direct endpoint so startup can probe it again.
+    ///
+    /// The list is capped: a user testing many addresses must not grow the
+    /// config file without bound. Only the newest sixteen survive.
+    pub async fn remember_manual_endpoint(&self, mut endpoint: ManualEndpoint) -> Result<()> {
+        endpoint.address = endpoint.address.trim().to_string();
+        if endpoint.address.is_empty() {
+            return Ok(());
+        }
+        endpoint.name = truncate_chars(endpoint.name.trim(), 64);
+        endpoint.os = truncate_chars(endpoint.os.trim(), 32);
+
+        let mut guard = self.manual_endpoints.write().await;
+        guard.retain(|existing| {
+            existing.address != endpoint.address
+                && existing.endpoint_id != endpoint.endpoint_id
+        });
+        guard.push(endpoint);
+        guard.sort_by_key(|entry| std::cmp::Reverse(entry.last_connected));
+        guard.truncate(16);
+        write_json(&self.data_dir.join(MANUAL_FILE), &*guard).await
+    }
+
+    /// Forget a direct endpoint by endpoint id, used when the peer is removed.
+    pub async fn remove_manual_endpoint(&self, endpoint_id: &str) -> Result<bool> {
+        let mut guard = self.manual_endpoints.write().await;
+        let before = guard.len();
+        guard.retain(|entry| entry.endpoint_id != endpoint_id);
+        let removed = guard.len() != before;
+        if removed {
+            write_json(&self.data_dir.join(MANUAL_FILE), &*guard).await?;
+        }
+        Ok(removed)
+    }
 }
 
 /// Keep only the newest [`HISTORY_LIMIT`] entries in place.
@@ -296,6 +361,11 @@ fn upsert(
         os: truncate_chars(os, 32),
         is_paired: is_paired.unwrap_or(false),
         is_nearby_lan: false,
+        source: if is_paired.unwrap_or(false) {
+            "paired".into()
+        } else {
+            String::new()
+        },
         last_seen,
     };
     peers.push(peer.clone());
@@ -489,6 +559,7 @@ mod tests {
             os: "macos".into(),
             is_paired,
             is_nearby_lan: true,
+            source: "paired".into(),
             last_seen: 1,
         }
     }

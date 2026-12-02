@@ -181,6 +181,7 @@ async fn run(state: Arc<AppState>) -> Result<()> {
                             os,
                             is_paired,
                             is_nearby_lan: true,
+                            source: "lan".into(),
                             last_seen: now_millis(),
                         };
 
@@ -386,6 +387,7 @@ async fn handle_beacon(state: &AppState, self_id: &str, payload: &[u8], from: So
         os: beacon.os,
         is_paired: state.storage.is_paired(&id).await,
         is_nearby_lan: true,
+        source: "lan".into(),
         last_seen: now_millis(),
     };
 
@@ -513,7 +515,7 @@ pub(crate) fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
 }
 
 /// The bound QUIC port of this device's iroh endpoint.
-fn quic_port(state: &AppState) -> u16 {
+pub(crate) fn quic_port(state: &AppState) -> u16 {
     // `endpoint.addr()` can still be empty until networking settles, so prefer
     // the bound socket.
     state

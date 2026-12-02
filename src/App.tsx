@@ -1023,6 +1023,24 @@ export default function App() {
     [pushToast, sendToPeer],
   );
 
+  // Manual IP/Tailscale connect bypasses mDNS. The backend probes the peer,
+  // registers its direct address with iroh and remembers the endpoint, so the
+  // list only has to be refreshed afterwards.
+  const connectManualPeer = useCallback(
+    async (address: string): Promise<PeerDevice> => {
+      const peer = await invoke<PeerDevice>("connect_manual_peer", { address });
+      await refreshPeers();
+      feedbackRef.current?.success();
+      pushToast(
+        "Direct connection ready",
+        `${peer.name} · ${address}`,
+        "success",
+      );
+      return peer;
+    },
+    [pushToast, refreshPeers],
+  );
+
   const removePeer = useCallback(
     async (peer: PeerDevice) => {
       try {
@@ -1414,6 +1432,11 @@ export default function App() {
         listen<PairPendingEvent>("outgoing-pair-pending", (event) => {
           setPendingPairSas(event.payload.sas_code);
         }),
+        // "Send Files…" in the tray menu asks the WebView to land on the Send
+        // tab after the window is revealed.
+        listen<string>("tray-navigate", (event) => {
+          if (event.payload === "send") setTab("send");
+        }),
         listen<string>("peer-paired", (event) => {
           setPendingPairSas(null);
           feedbackRef.current?.success();
@@ -1710,6 +1733,7 @@ export default function App() {
                   });
                   setPairOpen(true);
                 }}
+                onConnectManual={connectManualPeer}
                 onRemove={(peer) => void removePeer(peer)}
               />
             )}
@@ -1786,6 +1810,7 @@ export default function App() {
               setPairPrefill(null);
             }}
             onPaired={handlePaired}
+            onManualConnect={connectManualPeer}
           />
         </Suspense>
       )}

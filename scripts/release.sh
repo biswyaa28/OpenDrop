@@ -69,6 +69,16 @@ function update(file, mutate) {
   fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
 }
 
+function replace(file, pattern, replacement) {
+  if (!fs.existsSync(file)) return;
+  const text = fs.readFileSync(file, "utf8");
+  const next = text.replace(pattern, replacement);
+  if (next === text) {
+    throw new Error(`version was not found in ${file}`);
+  }
+  fs.writeFileSync(file, next);
+}
+
 update("package.json", (pkg) => {
   pkg.version = version;
 });
@@ -81,6 +91,35 @@ update("package-lock.json", (lock) => {
     lock.packages[""].version = version;
   }
 });
+
+// The Rust crate and its lockfile carry the same version as the JS side; a
+// mismatch makes the updater compare the wrong release.
+replace("src-tauri/Cargo.toml", /^version = "[^"]+"/m, `version = "${version}"`);
+replace(
+  "src-tauri/Cargo.lock",
+  /(name = "opendrop"\nversion = ")[^"]+(")/,
+  `$1${version}$2`,
+);
+
+// Tauri writes these properties from tauri.conf.json during an Android build,
+// but the release bump runs before that build and the generated file is what
+// Gradle actually reads. versionCode is read by the Play Store, so it must
+// increase monotonically: 0.3.0 -> 3000.
+const [major, minor, patch] = version.split(".").map(Number);
+const versionCode = major * 1_000_000 + minor * 1_000 + patch;
+const properties = "src-tauri/gen/android/app/tauri.properties";
+if (fs.existsSync(properties)) {
+  let text = fs.readFileSync(properties, "utf8");
+  text = text.replace(
+    /^tauri\.android\.versionName=.*$/m,
+    `tauri.android.versionName=${version}`,
+  );
+  text = text.replace(
+    /^tauri\.android\.versionCode=.*$/m,
+    `tauri.android.versionCode=${versionCode}`,
+  );
+  fs.writeFileSync(properties, text);
+}
 ' "$VERSION"
 
 echo "==> Building macOS app + DMG (updater artifacts enabled)"

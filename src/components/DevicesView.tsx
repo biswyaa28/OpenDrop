@@ -1,8 +1,17 @@
 import { useState } from "react";
-import { MonitorSmartphone, Plus, Send, Trash2, Wifi } from "lucide-react";
+import {
+  Cable,
+  MonitorSmartphone,
+  Plus,
+  Send,
+  Trash2,
+  Wifi,
+} from "lucide-react";
 import type { PeerDevice, QuickSharePeer } from "../types";
 import { osLabel, shortEndpoint } from "../utils/format";
 import type { Feedback } from "../utils/feedback";
+import { useDirectAddresses } from "../utils/useDirectAddresses";
+import DirectConnect from "./DirectConnect";
 import OSIcon from "./ui/OSIcon";
 
 interface DevicesViewProps {
@@ -14,6 +23,8 @@ interface DevicesViewProps {
   onPairNew: () => void;
   /** Pair a device that is already visible on this network. */
   onPairDiscovered: (peer: PeerDevice) => void;
+  /** Dial a `host:port` when multicast discovery is blocked. */
+  onConnectManual: (address: string) => Promise<PeerDevice>;
   onRemove: (peer: PeerDevice) => void;
 }
 
@@ -24,10 +35,12 @@ export default function DevicesView({
   onQuickShareSend,
   onPairNew,
   onPairDiscovered,
+  onConnectManual,
   onRemove,
 }: DevicesViewProps) {
   // Unpairing is destructive and only needs a second tap, not a modal.
   const [confirming, setConfirming] = useState<string | null>(null);
+  const direct = useDirectAddresses();
   const paired = peers.filter((peer) => peer.is_paired);
   const discovered = peers.filter((peer) => !peer.is_paired);
   // Quick Share targets have no pairing flow; they only support sending.
@@ -139,6 +152,10 @@ export default function DevicesView({
         )}
       </section>
 
+      <section className="m3-card devices-card">
+        <DirectConnect info={direct} onConnect={onConnectManual} />
+      </section>
+
       {nearbyCount > 0 && (
         <section className="m3-card devices-card">
           <div className="section-heading">
@@ -157,9 +174,15 @@ export default function DevicesView({
                 <div className="device-copy">
                   <div className="device-name-row">
                     <strong>{peer.name}</strong>
-                    <span className="reach-badge is-lan">
-                      <Wifi size={11} /> LAN
-                    </span>
+                    {peer.source === "manual" ? (
+                      <span className="reach-badge is-wan">
+                        <Cable size={11} /> DIRECT
+                      </span>
+                    ) : (
+                      <span className="reach-badge is-lan">
+                        <Wifi size={11} /> LAN
+                      </span>
+                    )}
                   </div>
                   <span className="device-meta">
                     {osLabel(peer.os)} · <code>{shortEndpoint(peer.endpoint_id)}</code>

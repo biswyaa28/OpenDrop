@@ -1,6 +1,7 @@
 mod commands;
 mod discovery;
 mod engine;
+mod manual;
 mod models;
 mod p2p;
 mod staging;
@@ -34,16 +35,51 @@ pub(crate) fn reveal_window(app: &tauri::AppHandle) {
     let _ = app;
 }
 
+/// Build the menu-bar menu. Kept separate so a settings change can rebuild the
+/// status line without tearing the tray icon down.
+#[cfg(desktop)]
+fn tray_menu<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    quick_share: bool,
+) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem};
+
+    let state = if quick_share { "On" } else { "Off" };
+    let status = MenuItem::with_id(
+        app,
+        "status",
+        format!("OpenDrop • Ready (Quick Share {state})"),
+        false,
+        None::<&str>,
+    )?;
+    let show = MenuItem::with_id(app, "show", "Open OpenDrop", true, None::<&str>)?;
+    let send = MenuItem::with_id(app, "send", "Send Files…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit OpenDrop", true, None::<&str>)?;
+
+    Menu::with_items(app, &[&status, &show, &send, &quit])
+}
+
+/// Rewrite the menu's status item after the Quick Share preference changes.
+/// Mobile has no tray, so the helper is a no-op there and callers stay
+/// platform-neutral.
+pub(crate) fn set_tray_status(app: &tauri::AppHandle, quick_share: bool) {
+    #[cfg(desktop)]
+    if let Some(tray) = app.tray_by_id(TRAY_ID)
+        && let Ok(menu) = tray_menu(app, quick_share)
+    {
+        let _ = tray.set_menu(Some(menu));
+    }
+    #[cfg(not(desktop))]
+    let _ = (app, quick_share);
+}
+
 /// macOS menu-bar item. Desktop only: the tray-icon feature is compiled on all
 /// platforms, but a tray has no meaning on mobile.
 #[cfg(desktop)]
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let show = MenuItem::with_id(app, "show", "Show OpenDrop", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = tray_menu(app.handle(), true)?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -51,6 +87,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .tooltip("OpenDrop")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => reveal_window(app),
+            "send" => {
+                // Bring the window forward first, then ask the WebView to land
+                // on the staging tab. The listener is registered once at boot
+                // and survives the window being hidden to the tray.
+                reveal_window(app);
+                let _ = tauri::Emitter::emit(app, "tray-navigate", "send");
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -111,6 +154,8 @@ pub fn run() {
                 commands::get_peers,
                 commands::pair_with_peer,
                 commands::get_local_addrs,
+                commands::get_direct_addresses,
+                commands::connect_manual_peer,
                 commands::respond_to_pair_request,
                 commands::remove_paired_peer,
                 commands::send_paths,
@@ -165,7 +210,12 @@ pub fn run() {
                     let engine = handle.state::<Arc<Engine>>().inner().clone();
                     match engine.state().await {
                         Ok(state) => {
-                            if state.storage.settings().await.quick_share_enabled
+                            let quick_share =
+                                state.storage.settings().await.quick_share_enabled;
+                            // Boot paints the tray before settings are readable,
+                            // so correct the menu's status line once here.
+                            crate::set_tray_status(&handle, quick_share);
+                            if quick_share
                                 && let Err(err) = manager.start().await
                             {
                                 eprintln!(

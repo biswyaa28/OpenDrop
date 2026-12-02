@@ -47,6 +47,25 @@ export interface PeerDevice {
   is_paired: boolean;
   is_nearby_lan: boolean;
   last_seen: number;
+  /** How the peer was found: `lan`, `manual`, `paired`, or empty for older records. */
+  source?: string;
+}
+
+/** One address another device can dial without mDNS. */
+export interface DirectAddress {
+  /** Ready-to-copy `ip:port`. */
+  address: string;
+  ip: string;
+  port: number;
+  kind: "lan" | "tailscale";
+}
+
+/** Payload of `get_direct_addresses`; drives the Connect by IP panel. */
+export interface DirectInfo {
+  port: number;
+  /** Port assumed when the user types a bare IP. */
+  default_port: number;
+  addresses: DirectAddress[];
 }
 
 /** An Android Quick Share receiver found over mDNS. */

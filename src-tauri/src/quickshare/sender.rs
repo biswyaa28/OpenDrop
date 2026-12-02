@@ -75,6 +75,15 @@ pub enum SenderEvent {
     Progress(TransferProgressEvent),
 }
 
+/// How a session ended. A deliberate rejection is still `Ok`, so the caller can
+/// tell "Android declined" apart from a transport failure when writing history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    Completed,
+    Declined,
+    Failed,
+}
+
 /// Drive one outbound Quick Share session to completion.
 ///
 /// The caller owns the TCP connection; this function owns everything above it.
@@ -84,7 +93,7 @@ pub async fn send<S>(
     stream: S,
     request: SendRequest,
     events: mpsc::UnboundedSender<SenderEvent>,
-) -> Result<()>
+) -> Result<SendOutcome>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -114,7 +123,7 @@ async fn run_session<R, W>(
     writer: &mut W,
     request: &SendRequest,
     events: &mpsc::UnboundedSender<SenderEvent>,
-) -> Result<()>
+) -> Result<SendOutcome>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -245,7 +254,7 @@ where
                     ),
                 );
                 let _ = send_disconnection(writer, &keys, &mut send_sequence).await;
-                return Ok(());
+                return Ok(SendOutcome::Declined);
             }
         };
 
@@ -263,7 +272,7 @@ where
                 ),
             );
             let _ = send_disconnection(writer, &keys, &mut send_sequence).await;
-            return Ok(());
+            return Ok(SendOutcome::Declined);
         }
 
         let Some(response) = frame.connection_response else {
@@ -285,7 +294,7 @@ where
                     ),
                 );
                 let _ = send_disconnection(writer, &keys, &mut send_sequence).await;
-                return Ok(());
+                return Ok(SendOutcome::Declined);
             }
             Some(Ok(share::ResponseStatus::NotEnoughSpace)) => {
                 emit_progress(
@@ -301,7 +310,7 @@ where
                     ),
                 );
                 let _ = send_disconnection(writer, &keys, &mut send_sequence).await;
-                return Ok(());
+                return Ok(SendOutcome::Failed);
             }
             Some(Ok(share::ResponseStatus::TimedOut)) => {
                 emit_progress(
@@ -317,7 +326,7 @@ where
                     ),
                 );
                 let _ = send_disconnection(writer, &keys, &mut send_sequence).await;
-                return Ok(());
+                return Ok(SendOutcome::Declined);
             }
             Some(Ok(other)) => {
                 emit_progress(
@@ -333,7 +342,7 @@ where
                     ),
                 );
                 let _ = send_disconnection(writer, &keys, &mut send_sequence).await;
-                return Ok(());
+                return Ok(SendOutcome::Declined);
             }
             _ => continue,
         }
@@ -481,7 +490,7 @@ where
     // The receiver often closes as soon as the last payload lands, so a failed
     // goodbye write is expected and must not turn a completed transfer red.
     let _ = send_disconnection(writer, &keys, &mut send_sequence).await;
-    Ok(())
+    Ok(SendOutcome::Completed)
 }
 
 // ---------------------------------------------------------------------------

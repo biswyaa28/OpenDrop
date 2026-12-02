@@ -14,9 +14,11 @@ import {
 import type { Identity, PeerDevice } from "../types";
 import { parsePairingInput, pairingUri, type PairingInput } from "../utils/pairing";
 import { useLocalAddrs } from "../utils/useLocalAddrs";
+import { useDirectAddresses } from "../utils/useDirectAddresses";
 import { osLabel, humanizeError } from "../utils/format";
 import { qrPalette } from "../themes";
 import type { Feedback } from "../utils/feedback";
+import DirectConnect from "./DirectConnect";
 import Modal from "./ui/Modal";
 import SegmentedControl from "./ui/SegmentedControl";
 
@@ -34,6 +36,8 @@ interface PairModalProps {
   prefill?: { endpointId: string; name?: string } | null;
   onClose: () => void;
   onPaired: (peer: PeerDevice, nickname?: string) => void;
+  /** Dial an address when mDNS is unavailable; resolves to the connected peer. */
+  onManualConnect: (address: string) => Promise<PeerDevice>;
 }
 
 type ScanState = "idle" | "starting" | "scanning" | "pairing" | "error";
@@ -42,6 +46,7 @@ const MODES = [
   { id: "show", label: "Show My QR" },
   { id: "scan", label: "Scan QR" },
   { id: "paste", label: "Paste Code / ID" },
+  { id: "manual", label: "IP / Tailscale" },
 ];
 
 /**
@@ -79,6 +84,7 @@ export default function PairModal({
   prefill,
   onClose,
   onPaired,
+  onManualConnect,
 }: PairModalProps) {
   const [mode, setMode] = useState(() =>
     prefill ? "paste" : defaultMode(identity),
@@ -100,6 +106,7 @@ export default function PairModal({
   const [importError, setImportError] = useState<string | null>(null);
 
   const localAddrs = useLocalAddrs();
+  const direct = useDirectAddresses();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -560,6 +567,14 @@ export default function PairModal({
             </p>
           )}
         </form>
+      ) : mode === "manual" ? (
+        <div className="pair-manual-panel">
+          <DirectConnect
+            info={direct}
+            onConnect={onManualConnect}
+            onConnected={onClose}
+          />
+        </div>
       ) : scanned || awaitingApproval ? (
         <div className="pair-wait-panel">
           {pairError ? (

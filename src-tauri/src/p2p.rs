@@ -191,6 +191,14 @@ pub struct AppState {
     /// and freshly paired peers connect before that data propagates.
     pub address_lookup: MemoryLookup,
     pub lan_peers: RwLock<HashMap<String, PeerDevice>>,
+    /// Peers reached through `connect_manual_peer` (or loaded from the saved
+    /// endpoint list). Kept separate from mDNS so a blocked multicast network
+    /// still shows the device and a restart can probe the same address again.
+    pub manual_peers: RwLock<HashMap<String, PeerDevice>>,
+    /// TCP port another device probes to learn this endpoint's QUIC address.
+    /// Normally the fixed manual-connect port; an ephemeral fallback when that
+    /// port is already taken.
+    pub probe_port: u16,
     router: OnceLock<Router>,
     pending_offers: Mutex<HashMap<String, PendingOffer>>,
     /// Inbound pairing requests awaiting the local user's explicit approval.
@@ -379,7 +387,8 @@ impl AppState {
         Ok(saved)
     }
 
-    /// Merge trusted peers with currently visible LAN peers.
+    /// Merge trusted peers with currently visible LAN peers and manual
+    /// direct-connect peers.
     pub async fn peers(&self) -> Vec<PeerDevice> {
         let paired = self.storage.paired_peers().await;
         let lan = self.lan_peers.read().await;
@@ -395,6 +404,26 @@ impl AppState {
                 Some(existing) => {
                     existing.is_nearby_lan = true;
                     existing.last_seen = existing.last_seen.max(peer.last_seen);
+                    existing.source = peer.source.clone();
+                    if !peer.name.trim().is_empty() {
+                        existing.name = peer.name.clone();
+                    }
+                    if !peer.os.trim().is_empty() {
+                        existing.os = peer.os.clone();
+                    }
+                }
+                None => {
+                    merged.insert(id.clone(), peer.clone());
+                }
+            }
+        }
+
+        for (id, peer) in self.manual_peers.read().await.iter() {
+            match merged.get_mut(id) {
+                Some(existing) => {
+                    existing.is_nearby_lan |= peer.is_nearby_lan;
+                    existing.last_seen = existing.last_seen.max(peer.last_seen);
+                    existing.source = "manual".into();
                     if !peer.name.trim().is_empty() {
                         existing.name = peer.name.clone();
                     }
@@ -971,6 +1000,10 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
     let store: Store = fs_store.into();
     let clipboard_history_path = data_dir.join("clipboard-history.json");
 
+    // Bind the manual-connect probe before the state exists so the advertised
+    // address in the UI always points at a live listener.
+    let (probe_listener, probe_port) = crate::manual::bind_probe_listener().await?;
+
     let state = Arc::new(AppState {
         app: app.clone(),
         data_dir,
@@ -980,6 +1013,8 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         storage,
         address_lookup,
         lan_peers: RwLock::new(HashMap::new()),
+        manual_peers: RwLock::new(HashMap::new()),
+        probe_port,
         router: OnceLock::new(),
         pending_offers: Mutex::new(HashMap::new()),
         pending_pairs: Mutex::new(HashMap::new()),
@@ -1014,6 +1049,13 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         .accept(iroh_blobs::ALPN, BlobsProtocol::new(&state.store, None))
         .spawn();
     let _ = state.router.set(router);
+
+    // Direct-connect support: keep the probe listener alive for the process and
+    // repopulate the saved manual endpoints so a campus/enterprise network that
+    // drops multicast still shows the peers after a restart.
+    crate::manual::load_saved_peers(&state).await;
+    crate::manual::start_probe_listener(state.clone(), probe_listener);
+    crate::manual::reconnect_saved(state.clone());
 
     // Fire-and-forget: Android frequently blocks mDNS multicast sockets, and a
     // discovery failure must never abort setup and take the WebView down with
@@ -3551,7 +3593,7 @@ pub fn cleanup_staged_paths(state: &AppState, paths: &[String]) {
 
 /// Persist a terminal transfer state for the frontend history list. History is
 /// a convenience, so a disk error must never fail the transfer itself.
-async fn record_transfer(state: &AppState, record: TransferRecord) {
+pub(crate) async fn record_transfer(state: &AppState, record: TransferRecord) {
     if let Err(err) = state.storage.append_transfer_record(record).await {
         eprintln!("opendrop: failed to persist transfer history: {err:#}");
     }

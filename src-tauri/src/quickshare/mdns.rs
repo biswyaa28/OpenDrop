@@ -26,13 +26,16 @@ use tokio::{
 
 use crate::{
     engine::Engine,
-    models::{OutboundPinEvent, QuickSharePeer, TransferItem, TransferOffer, TransferProgressEvent},
+    models::{
+        OutboundPinEvent, QuickSharePeer, TransferItem, TransferOffer, TransferProgressEvent,
+        TransferRecord, now_millis,
+    },
 };
 
 use super::{
     ble::BleAdvertiser,
-    receiver::{self, OfferInfo, ReceiverConfig, ReceiverEvent},
-    sender::{self, OutboundFile, SendRequest, SenderEvent},
+    receiver::{self, FinishedTransfer, OfferInfo, ReceiverConfig, ReceiverEvent},
+    sender::{self, OutboundFile, SendOutcome, SendRequest, SenderEvent},
 };
 
 pub const SERVICE_TYPE: &str = "_FC9F5ED42C8A._tcp.local.";
@@ -248,6 +251,18 @@ impl QuickShareManager {
         // archive while the first session is still reading it.
         crate::staging::retain(&staged_paths);
 
+        // History mirrors the real files on the wire, so a folder shows up as
+        // the `.zip` archive that was actually transferred.
+        let record_items: Vec<TransferItem> = prepared
+            .iter()
+            .map(|item| TransferItem {
+                relative_path: item.name.clone(),
+                size: item.size,
+            })
+            .collect();
+        let record_total: u64 = record_items.iter().map(|item| item.size).sum();
+        let record_preview = text.as_deref().map(|text| text.chars().take(120).collect());
+
         let request = SendRequest {
             transfer_id: transfer_id.clone(),
             device_name,
@@ -258,6 +273,19 @@ impl QuickShareManager {
         let app = self.app.clone();
         let task_transfer_id = transfer_id.clone();
         let task_paths = staged_paths.clone();
+        let task_peer_name = target.peer.name.clone();
+        let task_record = TransferRecord {
+            transfer_id: transfer_id.clone(),
+            direction: "send".into(),
+            peer_name: target.peer.name.clone(),
+            items: record_items,
+            total_size: record_total,
+            saved_path: None,
+            saved_paths: Vec::new(),
+            preview: record_preview,
+            status: "failed".into(),
+            timestamp: now_millis(),
+        };
 
         tokio::spawn(async move {
             let (events, mut inbox) = mpsc::unbounded_channel();
@@ -303,18 +331,29 @@ impl QuickShareManager {
                             error: Some(format!("connecting to {}: {err:#}", target.peer.name)),
                         },
                     );
+                    record_quick_share(&app, &task_record).await;
                     crate::staging::release(&task_paths);
                     return;
                 }
             };
 
-            if let Err(err) = sender::send(stream, request, events).await {
-                eprintln!(
-                    "opendrop: Quick Share send to {} failed: {err:#}",
-                    target.peer.name
-                );
-            }
+            let status = match sender::send(stream, request, events).await {
+                Ok(SendOutcome::Completed) => "completed",
+                Ok(SendOutcome::Declined) => "declined",
+                Ok(SendOutcome::Failed) => "failed",
+                Err(err) => {
+                    eprintln!(
+                        "opendrop: Quick Share send to {} failed: {err:#}",
+                        task_peer_name
+                    );
+                    "failed"
+                }
+            };
             let _ = pump.await;
+            let mut record = task_record;
+            record.status = status.to_string();
+            record.timestamp = now_millis();
+            record_quick_share(&app, &record).await;
             crate::staging::release(&task_paths);
         });
 
@@ -525,6 +564,9 @@ async fn handle_connection(
                 ReceiverEvent::Progress(progress) => {
                     let _ = pump_app.emit("transfer-progress", progress);
                 }
+                ReceiverEvent::Finished(finished) => {
+                    record_finished(&pump_app, finished).await;
+                }
             }
         }
     });
@@ -545,6 +587,43 @@ async fn resolve_download_dir(app: &AppHandle) -> std::path::PathBuf {
             dirs::download_dir().unwrap_or_else(std::env::temp_dir)
         }
     }
+}
+
+/// Append a Quick Share transfer to the shared history file. Quick Share does
+/// not run through the iroh engine, so the storage it writes into is resolved
+/// here rather than borrowed from a caller.
+async fn record_quick_share(app: &AppHandle, record: &TransferRecord) {
+    let engine = app.state::<Arc<Engine>>().inner().clone();
+    match engine.state().await {
+        Ok(state) => crate::p2p::record_transfer(&state, record.clone()).await,
+        Err(err) => eprintln!("opendrop: failed to record Quick Share history: {err}"),
+    }
+}
+
+async fn record_finished(app: &AppHandle, finished: FinishedTransfer) {
+    // Quick Share writes every file straight into the download directory. A
+    // single file opens directly; a collection opens the directory that holds
+    // all of them, matching the P2P receive history.
+    let saved_path = match finished.saved_paths.as_slice() {
+        [only] => Some(only.clone()),
+        [first, ..] => std::path::Path::new(first)
+            .parent()
+            .map(|parent| parent.to_string_lossy().to_string()),
+        [] => None,
+    };
+    let record = TransferRecord {
+        transfer_id: finished.transfer_id,
+        direction: "receive".into(),
+        peer_name: finished.peer_name,
+        items: finished.items,
+        total_size: finished.total_size,
+        saved_path,
+        saved_paths: finished.saved_paths,
+        preview: None,
+        status: finished.status,
+        timestamp: now_millis(),
+    };
+    record_quick_share(app, &record).await;
 }
 
 fn publish_offer(
