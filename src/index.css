@@ -3791,6 +3791,8 @@ code {
 
   .m3-modal-header {
     padding: 12px 14px 10px;
+    /* The bottom sheet can reach the status bar on edge-to-edge builds. */
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
   }
 
   .m3-modal-body {

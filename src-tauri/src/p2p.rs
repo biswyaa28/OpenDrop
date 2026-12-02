@@ -2030,7 +2030,7 @@ impl ControlHandler {
                 Ok(BlobStatus::Complete { size }) => size,
                 _ => bail!("downloaded blob for {} is incomplete", relative.display()),
             };
-            actual.push((relative.to_string_lossy().to_string(), size));
+            actual.push((manifest_name(&relative.to_string_lossy()), size));
         }
         verify_offer_manifest(&offer.items, &actual, offer.total_size)?;
 
@@ -3705,6 +3705,13 @@ fn verify_ticket_sender(ticket_id: EndpointId, sender: EndpointId) -> Result<()>
     Ok(())
 }
 
+/// Manifest names are authored with `/`, but a sanitized path round-trips
+/// through `PathBuf` and comes back with `\` on Windows. Compare both sides in
+/// one canonical form so a nested collection is not rejected there.
+fn manifest_name(name: &str) -> String {
+    name.replace('\\', "/")
+}
+
 /// Check the downloaded collection against the manifest the user approved.
 ///
 /// `actual` holds the sanitized relative path and size of every downloaded
@@ -3723,15 +3730,18 @@ fn verify_offer_manifest(
         );
     }
 
-    let mut remaining: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut remaining: BTreeMap<String, u64> = BTreeMap::new();
     for item in expected {
-        let entry = remaining.entry(item.relative_path.as_str()).or_default();
+        let entry = remaining
+            .entry(manifest_name(&item.relative_path))
+            .or_default();
         *entry = entry.saturating_add(item.size);
     }
 
     let mut total = 0u64;
     for (path, size) in actual {
-        let Some(expected_size) = remaining.remove(path.as_str()) else {
+        let path = manifest_name(path);
+        let Some(expected_size) = remaining.remove(&path) else {
             bail!("payload contains a file that was not offered: {path}");
         };
         if expected_size != *size {
@@ -3766,9 +3776,8 @@ fn safe_relative_path(name: &str) -> Result<PathBuf> {
         if segment == ".." {
             bail!("collection contained a parent-directory escape");
         }
-        #[cfg(windows)]
-        if segment.contains(':') {
-            bail!("collection contained an absolute Windows path");
+        if !crate::file_names::is_safe_component(segment) {
+            bail!("collection contained an unsafe file name");
         }
         relative.push(segment);
     }
@@ -4130,6 +4139,18 @@ mod tests {
         ];
 
         assert!(verify_offer_manifest(&expected, &actual, 15).is_ok());
+    }
+
+    #[test]
+    fn offer_manifest_compares_paths_independently_of_separators() {
+        // On Windows the sanitized `PathBuf` renders `folder/a.txt` as
+        // `folder\a.txt`; the offer still uses forward slashes.
+        let expected = vec![item("folder/a.txt", 5), item("folder\\b.txt", 6)];
+        let actual = vec![
+            ("folder\\a.txt".to_string(), 5),
+            ("folder/b.txt".to_string(), 6),
+        ];
+        assert!(verify_offer_manifest(&expected, &actual, 11).is_ok());
     }
 
     #[test]

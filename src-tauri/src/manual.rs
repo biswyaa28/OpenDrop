@@ -37,7 +37,10 @@ use crate::{
 /// "OpenDrop port" a user can type after a bare Tailscale/LAN IP.
 pub const DEFAULT_PORT: u16 = 53317;
 const PROBE_MAGIC: &str = "OPENDROP/1 PROBE";
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Every step of a manual connection is bounded by this. Four seconds is long
+/// enough for a slow Tailscale handshake but short enough that a mistyped
+/// address cannot pin the UI for the old five-second wait.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_PROBE_LINE: usize = 2048;
 /// Saved endpoints older than this are still probed; a stale entry simply
 /// costs one failed connect at startup.
@@ -326,6 +329,14 @@ pub fn parse_manual_address(raw: &str) -> Result<(String, u16)> {
         }
         return Ok((addr.ip().to_string(), addr.port()));
     }
+    // A bracketed IPv6 literal without a port is not a `SocketAddr` but is
+    // unambiguous; accept it and apply the default probe port.
+    if let Some(inner) = value.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        let ip: IpAddr = inner
+            .parse()
+            .map_err(|_| anyhow!("invalid IPv6 address"))?;
+        return Ok((ip.to_string(), DEFAULT_PORT));
+    }
     if let Ok(ip) = value.parse::<IpAddr>() {
         return Ok((ip.to_string(), DEFAULT_PORT));
     }
@@ -408,6 +419,26 @@ mod tests {
         assert_eq!(
             parse_manual_address(" opendrop://10.0.0.2:4000/ignored ").unwrap(),
             ("10.0.0.2".to_string(), 4000)
+        );
+    }
+
+    #[test]
+    fn ipv6_literals_are_accepted_in_every_form() {
+        assert_eq!(
+            parse_manual_address("[::1]:4000").unwrap(),
+            ("::1".to_string(), 4000)
+        );
+        assert_eq!(
+            parse_manual_address("[::1]").unwrap(),
+            ("::1".to_string(), DEFAULT_PORT)
+        );
+        assert_eq!(
+            parse_manual_address("2001:db8::1").unwrap(),
+            ("2001:db8::1".to_string(), DEFAULT_PORT)
+        );
+        assert_eq!(
+            parse_manual_address("[2001:db8::1]:53317").unwrap(),
+            ("2001:db8::1".to_string(), 53317)
         );
     }
 

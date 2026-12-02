@@ -31,6 +31,15 @@ use super::{
 /// A single frame larger than this is treated as a protocol error instead of
 /// allocating without bound.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+/// Upper bound on all `BYTES` payloads buffered while reassembling a frame.
+/// A peer that never sends `LAST_CHUNK` must not be able to grow the heap.
+const MAX_BUFFERED_BYTES: usize = MAX_FRAME_BYTES;
+/// Upper bound on distinct payload ids buffered at once.
+const MAX_BUFFERED_PAYLOADS: usize = 64;
+/// A single introduction carrying more files than this is rejected outright.
+const MAX_FILES_PER_TRANSFER: usize = 4096;
+/// Keep this much space free after a completed transfer.
+const FREE_SPACE_HEADROOM: u64 = 32 * 1024 * 1024;
 /// How long `OfferModal` has to answer before the sender is told no.
 const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Android drops a connection that stops answering keep-alives.
@@ -823,6 +832,12 @@ fn endpoint_name(info: &[u8]) -> Option<String> {
 }
 
 fn parse_files(introduction: &share::IntroductionFrame) -> Result<Vec<IncomingFile>> {
+    if introduction.file_metadata.len() > MAX_FILES_PER_TRANSFER {
+        bail!(
+            "introduction advertised {} files (limit {MAX_FILES_PER_TRANSFER})",
+            introduction.file_metadata.len()
+        );
+    }
     let mut files = Vec::with_capacity(introduction.file_metadata.len());
     let mut seen = std::collections::HashSet::new();
     for metadata in &introduction.file_metadata {
@@ -849,16 +864,7 @@ fn parse_files(introduction: &share::IntroductionFrame) -> Result<Vec<IncomingFi
 }
 
 fn sanitize_file_name(name: &str) -> Option<String> {
-    let name = name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(name)
-        .trim();
-    if name.is_empty() || name == "." || name == ".." {
-        None
-    } else {
-        Some(name.to_string())
-    }
+    crate::file_names::sanitize_component(name)
 }
 
 fn offer_label(files: &[IncomingFile]) -> String {
@@ -903,6 +909,16 @@ fn feed_bytes(
         if expected != offset {
             buffers.remove(&id);
             bail!("out-of-order payload chunk");
+        }
+        if !buffers.contains_key(&id) && buffers.len() >= MAX_BUFFERED_PAYLOADS {
+            bail!("too many concurrently buffered payloads");
+        }
+        let buffered: usize = buffers
+            .values()
+            .fold(0usize, |total, buffer| total.saturating_add(buffer.len()));
+        if buffered.saturating_add(body.len()) > MAX_BUFFERED_BYTES {
+            buffers.remove(&id);
+            bail!("buffered payload data exceeds {MAX_BUFFERED_BYTES} bytes");
         }
         buffers.entry(id).or_default().extend_from_slice(body);
     }
@@ -987,6 +1003,22 @@ async fn prepare_files(
         .await
         .with_context(|| format!("creating {}", directory.display()))?;
 
+    // Refuse a transfer that cannot plausibly fit instead of creating files
+    // until the disk fills. Metadata may omit sizes (older senders), in which
+    // case there is nothing to preflight and the per-chunk write check remains.
+    let declared: u64 = files
+        .iter()
+        .fold(0u64, |total, file| total.saturating_add(file.size));
+    if declared > 0
+        && let Ok(available) = fs2::available_space(directory)
+        && declared.saturating_add(FREE_SPACE_HEADROOM) > available
+    {
+        bail!(
+            "not enough free space in {}: the transfer needs {declared} but only {available} is available",
+            directory.display()
+        );
+    }
+
     let mut sinks = HashMap::with_capacity(files.len());
     let mut claimed = std::collections::HashSet::new();
     let prepared: Result<()> = async {
@@ -1059,5 +1091,50 @@ async fn cleanup_sinks(sinks: &mut HashMap<i64, ReceivedFile>) {
     for sink in files {
         drop(sink.file);
         let _ = tokio::fs::remove_file(&sink.path).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_names_are_reduced_to_a_safe_component() {
+        assert_eq!(
+            sanitize_file_name("../../etc/passwd").as_deref(),
+            Some("passwd")
+        );
+        assert_eq!(sanitize_file_name(".."), None);
+        assert_eq!(sanitize_file_name("a\0b"), None);
+        assert_eq!(sanitize_file_name("CON.txt").as_deref(), Some("_CON.txt"));
+        assert_eq!(sanitize_file_name("report?.pdf").as_deref(), Some("report_.pdf"));
+    }
+
+    #[test]
+    fn feed_bytes_rejects_an_unbounded_payload() {
+        let mut buffers = HashMap::new();
+        let block = vec![0u8; 1024 * 1024];
+        let mut offset = 0usize;
+        while offset < MAX_BUFFERED_BYTES {
+            let body = &block[..(MAX_BUFFERED_BYTES - offset).min(block.len())];
+            feed_bytes(&mut buffers, 1, offset as i64, body, false).expect("within the cap");
+            offset += body.len();
+        }
+        assert!(
+            feed_bytes(&mut buffers, 1, offset as i64, b"x", false).is_err(),
+            "one byte past the cap must be rejected"
+        );
+    }
+
+    #[test]
+    fn feed_bytes_limits_distinct_payloads() {
+        let mut buffers = HashMap::new();
+        for id in 0..MAX_BUFFERED_PAYLOADS as i64 {
+            feed_bytes(&mut buffers, id, 0, b"x", false).expect("small payload");
+        }
+        assert!(
+            feed_bytes(&mut buffers, MAX_BUFFERED_PAYLOADS as i64, 0, b"x", false).is_err(),
+            "an extra payload id must be rejected"
+        );
     }
 }

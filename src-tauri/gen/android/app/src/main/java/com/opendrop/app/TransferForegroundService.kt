@@ -53,6 +53,19 @@ class TransferForegroundService : Service() {
     }
   }
 
+  /**
+   * Android 15+ calls this when a `dataSync`/`connectedDevice` foreground
+   * service has run for its time limit. The transfer itself is owned by the
+   * WebView, so dropping the notification is the safe response; without this
+   * override the platform throws and the service is killed abruptly.
+   */
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    Log.w(TAG, "Foreground service timed out (type=$fgsType)")
+    running = false
+    removeNotification()
+    stopSelf(startId)
+  }
+
   override fun onDestroy() {
     running = false
     removeNotification()

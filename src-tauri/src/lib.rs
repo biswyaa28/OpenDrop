@@ -1,6 +1,7 @@
 mod commands;
 mod discovery;
 mod engine;
+mod file_names;
 mod manual;
 mod models;
 mod p2p;

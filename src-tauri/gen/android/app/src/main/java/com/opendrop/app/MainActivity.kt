@@ -43,6 +43,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -212,6 +213,9 @@ class MainActivity : TauriActivity() {
     val receiver =
       object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+          // The broadcast is not exported, but a package can still deliver an
+          // intent with the same action; only act on our own result envelope.
+          if (intent.action != INSTALL_RESULT_ACTION) return
           val status = intent.getIntExtra(
             PackageInstaller.EXTRA_STATUS,
             PackageInstaller.STATUS_FAILURE,
@@ -1104,6 +1108,21 @@ class MainActivity : TauriActivity() {
      */
     private fun installApkWithSession(apk: File): String {
       val installer = this@MainActivity.packageManager.packageInstaller
+      // A previous attempt killed before commit leaves a session behind, and
+      // stale sessions count against the installer quota until the app is
+      // force-stopped. Only this app can create sessions that `mySessions`
+      // reports, so abandoning them before a new update is safe.
+      try {
+        installer.mySessions.forEach { stale ->
+          try {
+            installer.abandonSession(stale.sessionId)
+          } catch (err: Exception) {
+            Log.w(TAG, "Could not abandon install session ${stale.sessionId}", err)
+          }
+        }
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not enumerate install sessions", err)
+      }
       val params =
         PackageInstaller.SessionParams(
           PackageInstaller.SessionParams.MODE_FULL_INSTALL,
@@ -1134,6 +1153,15 @@ class MainActivity : TauriActivity() {
             flags,
           )
         session.commit(pending.intentSender)
+      } catch (err: Exception) {
+        // Leaving an uncommitted session behind burns one of the installer's
+        // few slots; drop it before surfacing the original failure.
+        try {
+          installer.abandonSession(sessionId)
+        } catch (abandonErr: Exception) {
+          Log.w(TAG, "Could not abandon failed install session $sessionId", abandonErr)
+        }
+        throw err
       } finally {
         session.close()
       }
@@ -1435,22 +1463,46 @@ class MainActivity : TauriActivity() {
     return uris.distinct()
   }
 
+  private data class SharedSource(
+    val input: InputStream,
+    val displayName: String,
+    val mime: String,
+  )
+
   private fun copySharedUris(uris: List<Uri>) {
+    val sharedDir = File(cacheDir, SHARED_INBOUND_DIR)
+    // The read grant attached to the incoming intent is scoped to this
+    // activity. Opening every stream here, before onNewIntent returns, keeps
+    // the descriptors valid while the actual copy runs on a worker thread; a
+    // provider that revokes the grant when the activity pauses can no longer
+    // truncate the share halfway through.
+    val sources = uris.mapNotNull { uri ->
+      try {
+        val input = contentResolver.openInputStream(uri) ?: return@mapNotNull null
+        val displayName =
+          queryDisplayName(uri)?.takeIf { it.isNotBlank() }
+            ?: "shared_${System.currentTimeMillis()}"
+        val mime = contentResolver.getType(uri) ?: mimeTypeFor(displayName)
+        SharedSource(input, displayName, mime)
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not open shared URI $uri", err)
+        null
+      }
+    }
+    if (sources.isEmpty()) return
+
     Thread {
-      val sharedDir = File(cacheDir, SHARED_INBOUND_DIR)
       pruneSharedInbound(sharedDir)
-      val copied = uris.mapNotNull { uri ->
-        val displayName = queryDisplayName(uri)
-          ?: "shared_${System.currentTimeMillis()}"
-        val mime = contentResolver.getType(uri)
-          ?: mimeTypeFor(displayName)
-        copyToCache(uri, sharedDir, "shared_")?.let { file ->
-          SharedFile(
-            path = file.absolutePath,
-            name = displayName,
-            size = file.length(),
-            mime = mime,
-          )
+      val copied = sources.mapNotNull { source ->
+        source.input.use { input ->
+          copyStreamToCache(input, sharedDir, "shared_", source.displayName)?.let { file ->
+            SharedFile(
+              path = file.absolutePath,
+              name = source.displayName,
+              size = file.length(),
+              mime = source.mime,
+            )
+          }
         }
       }
       if (copied.isEmpty()) return@Thread
@@ -1499,12 +1551,29 @@ class MainActivity : TauriActivity() {
 
   private fun copyToCache(uri: Uri, directory: File, prefix: String): File? {
     return try {
+      val displayName =
+        queryDisplayName(uri)?.takeIf { it.isNotBlank() }
+          ?: "file_${System.currentTimeMillis()}"
+      val input = contentResolver.openInputStream(uri) ?: return null
+      input.use { copyStreamToCache(it, directory, prefix, displayName) }
+    } catch (err: Exception) {
+      Log.w(TAG, "Could not copy $uri", err)
+      null
+    }
+  }
+
+  private fun copyStreamToCache(
+    input: InputStream,
+    directory: File,
+    prefix: String,
+    displayName: String,
+  ): File? {
+    return try {
       if (!directory.exists() && !directory.mkdirs()) {
         Log.w(TAG, "Could not create cache directory ${directory.absolutePath}")
         return null
       }
 
-      val displayName = queryDisplayName(uri) ?: "file_${System.currentTimeMillis()}"
       val safeName = sanitizeFileName(displayName)
       var target = File(directory, "$prefix${System.currentTimeMillis()}_$safeName")
       var duplicate = 1
@@ -1513,13 +1582,10 @@ class MainActivity : TauriActivity() {
         duplicate += 1
       }
 
-      contentResolver.openInputStream(uri)?.use { input ->
-        target.outputStream().use { output -> input.copyTo(output) }
-      } ?: return null
-
+      target.outputStream().use { output -> input.copyTo(output) }
       target
     } catch (err: Exception) {
-      Log.w(TAG, "Could not copy $uri", err)
+      Log.w(TAG, "Could not write a shared file to ${directory.absolutePath}", err)
       null
     }
   }

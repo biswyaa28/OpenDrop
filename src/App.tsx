@@ -210,6 +210,13 @@ export default function App() {
   const [measuringCount, setMeasuringCount] = useState(0);
   const [busyPeerId, setBusyPeerId] = useState<string | null>(null);
   const [transfers, setTransfers] = useState<TransferProgressEvent[]>([]);
+  /**
+   * Progress events arrive per chunk. Buffering them until the next animation
+   * frame keeps a gigabit transfer from re-rendering the whole shell hundreds
+   * of times a second while still showing smooth motion.
+   */
+  const pendingProgress = useRef(new Map<string, TransferProgressEvent>());
+  const progressFrame = useRef<number | null>(null);
   const [snippets, setSnippets] = useState<TextSnippetEvent[]>([]);
   const [phoneNotifications, setPhoneNotifications] = useState<PhoneNotification[]>([]);
   const [offers, setOffers] = useState<TransferOffer[]>([]);
@@ -1263,10 +1270,12 @@ export default function App() {
     }
   }, [pushToast]);
 
-  const handleProgress = useCallback(
-    (event: TransferProgressEvent) => {
-      setTransfers((current) => {
-        const others = current.filter(
+  const applyProgress = useCallback((events: TransferProgressEvent[]) => {
+    if (events.length === 0) return;
+    setTransfers((current) => {
+      let next = current;
+      for (const event of events) {
+        const others = next.filter(
           (item) => item.transfer_id !== event.transfer_id,
         );
         // Never let a running transfer push a terminal event out of the list:
@@ -1278,10 +1287,41 @@ export default function App() {
         const finished = others.filter((item) =>
           TERMINAL.includes(item.status),
         );
-        return [event, ...active, ...finished].slice(0, 4);
-      });
+        next = [event, ...active, ...finished].slice(0, 4);
+      }
+      return next;
+    });
+  }, []);
 
-      if (!TERMINAL.includes(event.status)) return;
+  const flushProgress = useCallback(() => {
+    progressFrame.current = null;
+    if (pendingProgress.current.size === 0) return;
+    const events = [...pendingProgress.current.values()];
+    pendingProgress.current.clear();
+    applyProgress(events);
+  }, [applyProgress]);
+
+  const handleProgress = useCallback(
+    (event: TransferProgressEvent) => {
+      if (!event) return;
+
+      if (!TERMINAL.includes(event.status)) {
+        pendingProgress.current.set(event.transfer_id, event);
+        if (progressFrame.current === null) {
+          progressFrame.current = window.requestAnimationFrame(flushProgress);
+        }
+        return;
+      }
+
+      // Terminal events must not sit behind a queued frame: apply everything
+      // buffered first, then this event, so the final state always wins.
+      if (progressFrame.current !== null) {
+        window.cancelAnimationFrame(progressFrame.current);
+        progressFrame.current = null;
+      }
+      const queued = [...pendingProgress.current.values()];
+      pendingProgress.current.clear();
+      applyProgress([...queued, event]);
 
       // The PIN was only needed while Android waited for the user; once the
       // transfer resolves there is nothing left to compare.
@@ -1325,8 +1365,17 @@ export default function App() {
         );
       }, 6500);
     },
-    [exportReceived, loadHistory, pushToast, schedule],
+    [applyProgress, exportReceived, flushProgress, loadHistory, pushToast, schedule],
   );
+
+  useEffect(() => {
+    return () => {
+      if (progressFrame.current !== null) {
+        window.cancelAnimationFrame(progressFrame.current);
+        progressFrame.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -1335,9 +1384,11 @@ export default function App() {
     async function subscribe() {
       const active = await Promise.all([
         listen<PeerDevice[]>("peers-updated", (event) => {
+          if (!Array.isArray(event.payload)) return;
           setPeers(event.payload);
         }),
         listen<QuickSharePeer[]>("quickshare-peers-updated", (event) => {
+          if (!Array.isArray(event.payload)) return;
           setQuickSharePeers(event.payload);
         }),
         listen<OutboundPinEvent>("outbound-pin", (event) => {
@@ -1353,7 +1404,7 @@ export default function App() {
           );
         }),
         listen<AppSettings>("settings-updated", (event) => {
-          if (pendingSaves.current > 0) return;
+          if (!event.payload || pendingSaves.current > 0) return;
           settingsRef.current = event.payload;
           setSettings(event.payload);
         }),
@@ -1361,6 +1412,7 @@ export default function App() {
           handleProgress(event.payload);
         }),
         listen<TransferOffer>("incoming-offer", (event) => {
+          if (!event.payload?.transfer_id) return;
           const pending = offersRef.current;
           if (
             pending.some(
@@ -1388,6 +1440,7 @@ export default function App() {
           feedbackRef.current?.tap();
         }),
         listen<TextSnippetEvent>("incoming-text-snippet", (event) => {
+          if (!event.payload?.snippet_id) return;
           setSnippets((queue) =>
             [
               event.payload,
@@ -1399,6 +1452,7 @@ export default function App() {
           feedbackRef.current?.tap();
         }),
         listen<PhoneNotification>("phone-notification", (event) => {
+          if (!event.payload) return;
           addPhoneNotification(event.payload);
           pushToast(
             event.payload.app_name || "Phone notification",
@@ -1407,6 +1461,7 @@ export default function App() {
           feedbackRef.current?.tap();
         }),
         listen<ClipboardSyncedEvent>("clipboard-synced", (event) => {
+          if (!event.payload) return;
           // Remember the digest before writing so the local watcher cannot
           // echo this remote value back to the peer that sent it.
           void noteAppliedRemoteClipboard(event.payload.text);
@@ -1420,10 +1475,12 @@ export default function App() {
         // Android only: Rust cannot touch `ClipboardManager`, so the receiver
         // asks this WebView bridge to perform the local write.
         listen<string>("remote-clipboard-sync", (event) => {
+          if (!event.payload) return;
           void noteAppliedRemoteClipboard(event.payload);
           writeAndroidClipboard(event.payload);
         }),
         listen<PairRequestEvent>("incoming-pair-request", (event) => {
+          if (!event.payload?.request_id) return;
           setPairRequests((queue) =>
             queue.some(
               (item) => item.request_id === event.payload.request_id,
@@ -1434,14 +1491,17 @@ export default function App() {
           feedbackRef.current?.tap();
         }),
         listen<PairPendingEvent>("outgoing-pair-pending", (event) => {
+          if (!event.payload) return;
           setPendingPairSas(event.payload.sas_code);
         }),
         // "Send Files…" in the tray menu asks the WebView to land on the Send
         // tab after the window is revealed.
         listen<string>("tray-navigate", (event) => {
-          if (event.payload === "send") setTab("send");
+          if (event.payload !== "send") return;
+          setTab("send");
         }),
         listen<string>("peer-paired", (event) => {
+          if (!event.payload) return;
           setPendingPairSas(null);
           feedbackRef.current?.success();
           pushToast(

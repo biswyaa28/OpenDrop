@@ -187,21 +187,10 @@ fn display_name(path: &Path) -> String {
         .to_string()
 }
 
-/// Replace characters that would escape the archive file name.
+/// Replace characters that would escape the archive file name and apply the
+/// same cross-platform rules as the receive paths.
 fn sanitize_component(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|character| match character {
-            '/' | '\\' | ':' | '\0' => '_',
-            other if other.is_control() => '_',
-            other => other,
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "Folder".to_string()
-    } else {
-        cleaned
-    }
+    crate::file_names::sanitize_component(name).unwrap_or_else(|| "Folder".to_string())
 }
 
 fn zip_directory(root: &Path, archive: &Path) -> Result<()> {

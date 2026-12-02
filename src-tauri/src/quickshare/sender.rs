@@ -36,6 +36,12 @@ use super::{
 /// 64 KiB is the same chunk size NearDrop and Quick Share use.
 pub const CHUNK_SIZE: usize = 64 * 1024;
 
+/// A receiver that never sends `LAST_CHUNK` must not grow the reassembly map
+/// without bound. A Quick Share application frame is small; this headroom is
+/// generous while still finite.
+const MAX_SHARE_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SHARE_BUFFER_PAYLOADS: usize = 64;
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 /// The Android user has to see the PIN and tap Accept. Giving them three
@@ -662,6 +668,15 @@ where
         };
         let id = header.id.unwrap_or(0);
         if let Some(body) = chunk.body {
+            if !buffers.contains_key(&id) && buffers.len() >= MAX_SHARE_BUFFER_PAYLOADS {
+                bail!("receiver buffered too many payloads");
+            }
+            let buffered: usize = buffers
+                .values()
+                .fold(0usize, |total, buffer| total.saturating_add(buffer.len()));
+            if buffered.saturating_add(body.len()) > MAX_SHARE_BUFFER_BYTES {
+                bail!("receiver payload exceeds {MAX_SHARE_BUFFER_BYTES} bytes");
+            }
             buffers.entry(id).or_default().extend_from_slice(&body);
         }
         if chunk.flags.unwrap_or(0) & nc::LAST_CHUNK != 0 {

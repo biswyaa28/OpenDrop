@@ -21,17 +21,52 @@ src-tauri/gen/android/keystore.properties
 .kilo/
 .kilocode/
 
+# Local tool state (not part of the project)
+.freebuff/
+
+# Audit and agent-generated reports
+AUDIT_REPORT.md
+audit-report*.md
+
+# Environment files — keep the example template
+.env
+.env.*
+!.env.example
+
+# Build and test caches
+.vite/
+coverage/
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
 .idea
 .DS_Store
+._*
+*~
+*.orig
+*.rej
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
 
+# OS metadata
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
 # Release binaries — distributed via GitHub Releases, never committed
 *.dmg
 *.apk
+*.aab
+*.ipa
+*.msi
+*.deb
+*.rpm
+*.AppImage
+*.exe
