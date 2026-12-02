@@ -55,21 +55,39 @@ import { basename, humanizeError } from "./utils/format";
 import { isAndroid } from "./utils/open";
 import { useFeedback } from "./utils/feedback";
 import {
+  consumePendingTransferCancel,
   consumePendingShare,
   exportReceivedToDownloads,
   isGalleryAutoSaveEnabled,
   mediaMimeForName,
   resolveAndroidPaths,
   saveMediaToGallery,
+  setAndroidLiveClipboard,
   setBackHandled,
   setKeepScreenOn,
+  startTransferService,
+  stopTransferService,
   subscribeToBack,
   subscribeToClipboardChanges,
+  subscribeToManualClipboardPushes,
   subscribeToPhoneNotifications,
   subscribeToSharedItems,
+  subscribeToTransferCancel,
+  syncAndroidClipboardNow,
+  updateTransferService,
   writeAndroidClipboard,
   type AndroidSharedPayload,
 } from "./utils/androidBridge";
+import {
+  clearAppliedRemoteClipboard,
+  noteAppliedRemoteClipboard,
+  shouldSyncLocalClipboard,
+} from "./utils/clipboardSync";
+import {
+  getLiveClipboardConfig,
+  pushLiveClipboardConfigToBackend,
+  useLiveClipboardSync,
+} from "./utils/liveClipboard";
 
 const TERMINAL: TransferProgressEvent["status"][] = [
   "completed",
@@ -214,6 +232,10 @@ export default function App() {
     text: string;
   } | null>(null);
 
+  // Opt-in live clipboard sync, persisted in localStorage and mirrored into
+  // the Rust engine + Android shell. Both views bind to the same store.
+  const liveClipboard = useLiveClipboardSync();
+
   // Pair requests queue up instead of overwriting each other; the oldest
   // unanswered one owns the sheet.
   const pairRequest = pairRequests[0] ?? null;
@@ -233,6 +255,13 @@ export default function App() {
   const toastSeq = useRef(0);
   const sharedTextSeq = useRef(0);
   const timers = useRef<number[]>([]);
+  // Read by the notification Cancel listener without re-subscribing on every
+  // progress tick.
+  const transfersRef = useRef<TransferProgressEvent[]>([]);
+  const transferServiceActive = useRef(false);
+  const transferServiceUpdatedAt = useRef(0);
+  // True when a notification Cancel arrived while the activity was destroyed.
+  const [coldCancelPending, setColdCancelPending] = useState(false);
 
   const feedback = useFeedback(settings);
   // One shared controller: the launch check, the banner and Settings all see
@@ -246,6 +275,38 @@ export default function App() {
   useEffect(() => {
     stagedRef.current = staged;
   }, [staged]);
+
+  useEffect(() => {
+    transfersRef.current = transfers;
+  }, [transfers]);
+
+  // Restore/refresh the live-sync preference in both native runtimes. Running
+  // it on every change keeps the Rust watcher, the Android listener and the UI
+  // in lockstep; running it on mount restores what localStorage saved.
+  useEffect(() => {
+    pushLiveClipboardConfigToBackend(liveClipboard);
+    if (isAndroid()) setAndroidLiveClipboard(liveClipboard.enabled);
+    if (!liveClipboard.enabled) clearAppliedRemoteClipboard();
+  }, [liveClipboard.enabled, liveClipboard.scope]);
+
+  // The desktop watcher only polls while the app is visible; Android
+  // redelivers clipboard changes on focus, but a resume check makes the first
+  // post-background copy visible immediately.
+  useEffect(() => {
+    const report = () => {
+      const visible = document.visibilityState === "visible";
+      void invoke("set_clipboard_watcher_active", { active: visible }).catch(
+        () => undefined,
+      );
+      if (visible && isAndroid() && getLiveClipboardConfig().enabled) {
+        syncAndroidClipboardNow();
+      }
+    };
+
+    report();
+    document.addEventListener("visibilitychange", report);
+    return () => document.removeEventListener("visibilitychange", report);
+  }, []);
 
   useEffect(() => {
     offersRef.current = offers;
@@ -649,13 +710,20 @@ export default function App() {
       },
     );
 
-    const unsubscribeClipboard = subscribeToClipboardChanges((text) => {
-      void invoke<number>("push_clipboard_text", { text })
+    // Apply the same blank/size policy and remote-echo guard as Rust. The
+    // native shell already gates automatic captures on the live switch; the
+    // check here also covers older shells and the manual Quick Settings tile.
+    const pushClipboard = (text: string) => {
+      void shouldSyncLocalClipboard(text)
+        .then((allowed) => {
+          if (!allowed) return null;
+          return invoke<number>("push_clipboard_text", { text });
+        })
         .then((count) => {
-          if (count > 0) {
+          if (count && count > 0) {
             pushToast(
               "Clipboard sent",
-              `Pushed to ${count} paired device${count === 1 ? "" : "s"}.`,
+              `Pushed to ${count} device${count === 1 ? "" : "s"}.`,
               "success",
             );
           }
@@ -663,11 +731,21 @@ export default function App() {
         .catch((err) => {
           console.warn("opendrop: clipboard sync failed", err);
         });
+    };
+
+    const unsubscribeClipboard = subscribeToClipboardChanges((text) => {
+      if (!getLiveClipboardConfig().enabled) return;
+      pushClipboard(text);
     });
+    // The Quick Settings tile is an explicit action: it pushes even when live
+    // capture is switched off.
+    const unsubscribeManualClipboard =
+      subscribeToManualClipboardPushes(pushClipboard);
 
     return () => {
       unsubscribeNotifications();
       unsubscribeClipboard();
+      unsubscribeManualClipboard();
     };
   }, [addPhoneNotification, pushToast]);
 
@@ -1307,6 +1385,9 @@ export default function App() {
           feedbackRef.current?.tap();
         }),
         listen<ClipboardSyncedEvent>("clipboard-synced", (event) => {
+          // Remember the digest before writing so the local watcher cannot
+          // echo this remote value back to the peer that sent it.
+          void noteAppliedRemoteClipboard(event.payload.text);
           writeAndroidClipboard(event.payload.text);
           pushToast(
             "Clipboard synced",
@@ -1317,6 +1398,7 @@ export default function App() {
         // Android only: Rust cannot touch `ClipboardManager`, so the receiver
         // asks this WebView bridge to perform the local write.
         listen<string>("remote-clipboard-sync", (event) => {
+          void noteAppliedRemoteClipboard(event.payload);
           writeAndroidClipboard(event.payload);
         }),
         listen<PairRequestEvent>("incoming-pair-request", (event) => {
@@ -1411,6 +1493,98 @@ export default function App() {
     setKeepScreenOn(transferActive);
   }, [transferActive]);
   useEffect(() => () => setKeepScreenOn(false), []);
+
+  // Android: promote the transfer to a foreground service so One UI cannot
+  // suspend the QUIC socket when the screen locks or the user switches apps.
+  // Progress updates are throttled to ~250 ms; the service stops as soon as no
+  // transfer is preparing/offering/transferring.
+  useEffect(() => {
+    if (!isAndroid()) return;
+
+    if (!activeTransfer) {
+      if (transferServiceActive.current) {
+        transferServiceActive.current = false;
+        stopTransferService();
+      }
+      return;
+    }
+
+    const percent =
+      activeTransfer.total_bytes > 0
+        ? Math.min(
+            100,
+            Math.round(
+              (activeTransfer.bytes_transferred / activeTransfer.total_bytes) * 100,
+            ),
+          )
+        : 0;
+    const peer = activeTransfer.peer_name?.trim() || "OpenDrop peer";
+    const title =
+      activeTransfer.direction === "send"
+        ? `Sending to ${peer}`
+        : `Receiving from ${peer}`;
+    const count = activeTransfer.item_count ?? 0;
+    const detail = `${activeTransfer.file_name}${
+      count > 1 ? ` · ${count} items` : ""
+    } · ${percent}%`;
+
+    const now = Date.now();
+    if (!transferServiceActive.current) {
+      transferServiceActive.current = true;
+      transferServiceUpdatedAt.current = now;
+      startTransferService(title, detail);
+      return;
+    }
+    if (now - transferServiceUpdatedAt.current < 250) return;
+    transferServiceUpdatedAt.current = now;
+    updateTransferService(title, detail, percent);
+  }, [activeTransfer]);
+
+  useEffect(
+    () => () => {
+      if (transferServiceActive.current) {
+        transferServiceActive.current = false;
+        stopTransferService();
+      }
+    },
+    [],
+  );
+
+  // The notification's Cancel action reaches the WebView two ways: a warm
+  // activity gets the DOM event, a destroyed one leaves a claim that is read
+  // once on boot. Both abort every running leg through the normal cancel
+  // command so the peer is notified too.
+  const cancelActiveTransfers = useCallback(() => {
+    for (const item of transfersRef.current) {
+      if (!TERMINAL.includes(item.status)) {
+        void cancelTransfer(item.transfer_id);
+      }
+    }
+  }, [cancelTransfer]);
+
+  useEffect(() => {
+    if (!isAndroid()) return;
+    return subscribeToTransferCancel(cancelActiveTransfers);
+  }, [cancelActiveTransfers]);
+
+  useEffect(() => {
+    if (!isAndroid()) return;
+    if (consumePendingTransferCancel()) setColdCancelPending(true);
+  }, []);
+
+  // Progress events for a transfer kept alive by the foreground service may
+  // arrive a tick after mount, so wait for the first one before cancelling.
+  // The timeout drops a stale claim instead of cancelling a later transfer.
+  useEffect(() => {
+    if (!coldCancelPending) return;
+    if (transfers.some((item) => !TERMINAL.includes(item.status))) {
+      setColdCancelPending(false);
+      cancelActiveTransfers();
+      return;
+    }
+    const timer = window.setTimeout(() => setColdCancelPending(false), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [coldCancelPending, transfers, cancelActiveTransfers]);
 
   if (!booted) {
     return <BootScreen />;

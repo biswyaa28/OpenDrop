@@ -77,18 +77,28 @@ const MAX_CONTROL_FRAME: usize = 8 * 1024 * 1024;
 /// Text/clipboard snippets are small by nature; keep the control frame budget
 /// available for legitimate traffic instead of letting one peer fill it.
 const MAX_SNIPPET_BYTES: usize = 64 * 1024;
+/// Opt-in live clipboard sync accepts larger payloads (a pasted document can
+/// be a few hundred kilobytes) but still refuses anything that would bloat
+/// every control frame. Values above this are simply skipped.
+const MAX_LIVE_CLIPBOARD_BYTES: usize = 256 * 1024;
 /// Newest synced clips kept for the Clipboard view. In memory only: clipboard
 /// text can hold secrets, so the log is never written to disk.
 const CLIPBOARD_LOG_LIMIT: usize = 40;
+/// How long a remote clip written to the OS clipboard is remembered for echo
+/// suppression. Longer than the poll interval plus a slow clipboard write,
+/// short enough that a user deliberately copying the same text again is still
+/// treated as a local change.
+const REMOTE_CLIPBOARD_ECHO_WINDOW: Duration = Duration::from_secs(15);
 /// How long a sender waits for the receiver's acknowledgement.
 const SNIPPET_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Snippets are labelled this way in transfer history.
 const SNIPPET_LABEL: &str = "Text snippet";
 const SNIPPET_PREVIEW_CHARS: usize = 160;
-/// How often the desktop clipboard is polled for changes. Slow enough to stay
-/// invisible in battery/CPU use, fast enough to feel instant across devices.
+/// How often the desktop clipboard is polled for changes while live sync is
+/// enabled and the app is active. Fast enough to feel immediate, cheap enough
+/// that an idle poll is invisible in battery/CPU use.
 #[cfg(not(target_os = "android"))]
-const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(900);
+const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(800);
 /// Newest mirrored phone notifications kept in memory for the Receive feed.
 const PHONE_NOTIFICATION_LIMIT: usize = 100;
 /// Per-field caps for mirrored notifications. A notification payload is much
@@ -123,6 +133,47 @@ const FREE_SPACE_HEADROOM: u64 = 32 * 1024 * 1024;
 /// `examples/throughput.rs`; see `transport` for how to re-run it.
 const CONGESTION_CONTROLLER: crate::transport::CongestionController =
     crate::transport::CongestionController::Default;
+
+/// Who receives an automatically captured clipboard value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardSyncScope {
+    /// Only devices the user explicitly paired with. The safe default.
+    Paired,
+    /// Paired devices plus every OpenDrop peer currently visible on the LAN.
+    All,
+}
+
+impl ClipboardSyncScope {
+    /// Parse the value persisted by the frontend (`"paired"` / `"all"`).
+    /// Unknown values fall back to the safe default instead of broadcasting.
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "all" | "all_discovered" | "discovered" => Self::All,
+            _ => Self::Paired,
+        }
+    }
+
+    pub fn includes_discovered(self) -> bool {
+        matches!(self, Self::All)
+    }
+}
+
+/// A clipboard digest this device wrote on behalf of a peer, with the moment
+/// it was applied. The watcher compares against this instead of a permanent
+/// hash so the same text copied again later is still a real local change.
+#[derive(Debug, Clone)]
+struct AppliedRemoteClip {
+    hash: String,
+    at: Instant,
+}
+
+impl AppliedRemoteClip {
+    /// Whether `hash` is still the applied remote clip at `now`. Kept pure so
+    /// the short echo window can be tested without sleeping.
+    fn matches(&self, hash: &str, now: Instant) -> bool {
+        self.hash == hash && now.saturating_duration_since(self.at) < REMOTE_CLIPBOARD_ECHO_WINDOW
+    }
+}
 
 /// Shared state injected into Tauri commands and the control protocol handler.
 pub struct AppState {
@@ -163,6 +214,18 @@ pub struct AppState {
     /// the desktop watcher and inbound sync so a clip that just arrived is
     /// never echoed back to the peer that sent it.
     last_clipboard_hash: Mutex<Option<String>>,
+    /// Short-lived digest of the remote clip this device just applied to the
+    /// OS clipboard. The watcher checks it before announcing a local change so
+    /// the same value cannot bounce back and forth between two devices.
+    last_applied_remote_hash: Mutex<Option<AppliedRemoteClip>>,
+    /// Opt-in live clipboard sync. Off until the frontend restores the
+    /// localStorage preference and calls `set_live_clipboard_sync`.
+    live_clipboard: AtomicBool,
+    /// Whether live captures also go to discovered (not just paired) peers.
+    clipboard_all_peers: AtomicBool,
+    /// Desktop watcher activity. The frontend reports visibility so an app in
+    /// the background does not read the clipboard every 800 ms.
+    clipboard_active: AtomicBool,
     /// Mirrored phone notifications, newest first, capped at
     /// [`PHONE_NOTIFICATION_LIMIT`].
     phone_notifications: Mutex<VecDeque<PhoneNotification>>,
@@ -370,12 +433,97 @@ impl AppState {
         }
     }
 
-    /// Claim `text` as the newest local clipboard value. Returns its SHA-256
-    /// when it is new, or `None` when it is empty, oversized or was already
-    /// seen (including text this device wrote on behalf of a peer).
-    pub fn claim_clipboard_text(&self, text: &str) -> Option<String> {
+    /// Claim a live clipboard capture (up to 256 KB). Also drops the value when
+    /// it is the remote clip this device just applied, so a peer cannot make
+    /// the watcher echo its own text back.
+    pub fn claim_live_clipboard_text(&self, text: &str) -> Option<String> {
+        // Reject blank/oversized values before paying for the digest: a pasted
+        // multi-megabyte blob must not be hashed on every poll.
+        if !clipboard_payload_ok(text) {
+            return None;
+        }
+        let hash = sha256_hex(text);
+        if self.is_applied_remote_echo(&hash) {
+            return None;
+        }
         let mut guard = self.last_clipboard_hash.lock().ok()?;
-        take_fresh_clipboard(&mut guard, text)
+        take_fresh_live_clipboard(&mut guard, text)
+    }
+
+    /// Turn live clipboard capture on/off and choose who receives it. The
+    /// frontend persists the choice in localStorage; this mirrors it into the
+    /// engine so the watcher can act without reading settings on every tick.
+    pub fn set_live_clipboard(&self, enabled: bool, scope: ClipboardSyncScope) {
+        self.live_clipboard.store(enabled, Ordering::Relaxed);
+        self.clipboard_all_peers
+            .store(scope.includes_discovered(), Ordering::Relaxed);
+        // Wakes a parked watcher so enabling starts the baseline immediately
+        // and disabling stops the polling without waiting for the next tick.
+        self.clipboard_wake.notify_one();
+    }
+
+    /// Desktop-only: the Android shell drives capture from its own listener.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub fn live_clipboard_enabled(&self) -> bool {
+        self.live_clipboard.load(Ordering::Relaxed)
+    }
+
+    pub fn clipboard_scope(&self) -> ClipboardSyncScope {
+        if self.clipboard_all_peers.load(Ordering::Relaxed) {
+            ClipboardSyncScope::All
+        } else {
+            ClipboardSyncScope::Paired
+        }
+    }
+
+    /// Report whether the app is foregrounded. Desktop polling only reads the
+    /// clipboard while this is true; Android's listener is driven by the
+    /// WebView visibility side of the bridge instead.
+    pub fn set_clipboard_active(&self, active: bool) {
+        self.clipboard_active.store(active, Ordering::Relaxed);
+        self.clipboard_wake.notify_one();
+    }
+
+    /// Desktop-only: consulted by the polling watcher.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub fn clipboard_active(&self) -> bool {
+        self.clipboard_active.load(Ordering::Relaxed)
+    }
+
+    /// Remember the digest of a clip received from a peer and written to the
+    /// OS clipboard, with the current instant.
+    pub fn note_applied_remote_hash(&self, hash: &str) {
+        if let Ok(mut guard) = self.last_applied_remote_hash.lock() {
+            *guard = Some(AppliedRemoteClip {
+                hash: hash.to_string(),
+                at: Instant::now(),
+            });
+        }
+    }
+
+    /// True while `hash` is the remote clip this device just applied. The
+    /// window is short so a deliberate re-copy of the same text still syncs.
+    pub fn is_applied_remote_echo(&self, hash: &str) -> bool {
+        let Ok(guard) = self.last_applied_remote_hash.lock() else {
+            return false;
+        };
+        guard
+            .as_ref()
+            .is_some_and(|applied| applied.matches(hash, Instant::now()))
+    }
+
+    /// Whether a sync push from `origin` may write this device's clipboard.
+    /// Paired devices always may; with the broad scope a currently discovered
+    /// LAN peer may too. The connection itself is already authenticated by
+    /// iroh, so the id cannot be spoofed.
+    pub async fn allows_clipboard_sync_from(&self, origin: &str) -> bool {
+        if self.storage.is_paired(origin).await {
+            return true;
+        }
+        if !self.clipboard_scope().includes_discovered() {
+            return false;
+        }
+        self.lan_peers.read().await.contains_key(origin)
     }
 
     /// Remember a clip that just crossed the network, newest first.
@@ -389,7 +537,7 @@ impl AppState {
         text: &str,
         peer_id: Option<&str>,
     ) -> Option<ClipboardEntry> {
-        if text.trim().is_empty() || text.len() > MAX_SNIPPET_BYTES {
+        if !clipboard_payload_ok(text) {
             return None;
         }
 
@@ -685,6 +833,8 @@ impl AppState {
             TransferProgressEvent {
                 transfer_id: transfer_id.to_string(),
                 direction: active.direction.clone(),
+                peer_name: active.peer_name.clone(),
+                item_count: active.items.len(),
                 file_name: items_label(&active.items),
                 bytes_transferred: 0,
                 total_bytes: active.total_size,
@@ -838,6 +988,12 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         staged_refs: Mutex::new(HashMap::new()),
         settings_writes: TokioMutex::new(()),
         last_clipboard_hash: Mutex::new(None),
+        last_applied_remote_hash: Mutex::new(None),
+        // Opt-in: nothing is captured until the frontend restores the user's
+        // localStorage preference and calls `set_live_clipboard_sync`.
+        live_clipboard: AtomicBool::new(false),
+        clipboard_all_peers: AtomicBool::new(false),
+        clipboard_active: AtomicBool::new(true),
         phone_notifications: Mutex::new(VecDeque::new()),
         clipboard_wake: Notify::new(),
         clipboard_log: Mutex::new(VecDeque::new()),
@@ -1245,9 +1401,13 @@ impl ControlHandler {
                 }
 
                 // Clipboard sync writes straight into the OS clipboard with no
-                // prompt, so unlike a file offer it is paired-only.
-                let paired = self.state.storage.is_paired(&origin_id).await;
-                if let Err(err) = ensure_paired_for_sync(paired, &origin_id) {
+                // prompt, so it is paired-only by default. The broad scope opts
+                // into also accepting a currently discovered LAN peer; the id
+                // is already authenticated by iroh either way.
+                if !self.state.allows_clipboard_sync_from(&origin_id).await {
+                    let err = anyhow!(
+                        "clipboard sync is only accepted from paired or discovered peers ({origin_id})"
+                    );
                     let _ = write_message(
                         &mut send,
                         &ControlMessage::TransferFailed {
@@ -1264,11 +1424,14 @@ impl ControlHandler {
                 // `note_clipboard_hash` both dedupes and records the hash, so
                 // the watcher will not echo the clip this device just wrote.
                 let fresh = settings.clipboard_sync
-                    && !text.trim().is_empty()
-                    && text.len() <= MAX_SNIPPET_BYTES
+                    && clipboard_payload_ok(&text)
                     && self.state.note_clipboard_hash(&sha256);
 
                 if fresh {
+                    // Record the remote digest before the clipboard write so the
+                    // next poll (or Android focus event) can recognise it even
+                    // if the platform's clipboard event arrives first.
+                    self.state.note_applied_remote_hash(&sha256);
                     if let Err(err) = write_local_clipboard(&self.state, &text).await {
                         eprintln!("opendrop: could not write the synced clipboard: {err:#}");
                     }
@@ -1460,6 +1623,8 @@ impl ControlHandler {
                 TransferProgressEvent {
                     transfer_id: offer.transfer_id.clone(),
                     direction: "receive".into(),
+                    peer_name: offer.sender_name.clone(),
+                    item_count: offer.items.len(),
                     file_name: offer_label(&offer),
                     bytes_transferred: 0,
                     total_bytes: offer.total_size,
@@ -1546,6 +1711,8 @@ impl ControlHandler {
                         TransferProgressEvent {
                             transfer_id: task_offer.transfer_id.clone(),
                             direction: "receive".into(),
+                            peer_name: task_offer.sender_name.clone(),
+                            item_count: task_offer.items.len(),
                             file_name: offer_label(&task_offer),
                             bytes_transferred: 0,
                             total_bytes: task_offer.total_size,
@@ -1619,6 +1786,8 @@ impl ControlHandler {
                 TransferProgressEvent {
                     transfer_id: offer.transfer_id.clone(),
                     direction: "receive".into(),
+                    peer_name: offer.sender_name.clone(),
+                    item_count: offer.items.len(),
                     file_name: offer_label(&offer),
                     bytes_transferred: 0,
                     total_bytes: offer.total_size,
@@ -1705,6 +1874,8 @@ impl ControlHandler {
             TransferProgressEvent {
                 transfer_id: offer.transfer_id.clone(),
                 direction: "receive".into(),
+                peer_name: offer.sender_name.clone(),
+                item_count: offer.items.len(),
                 file_name: label.clone(),
                 bytes_transferred: 0,
                 total_bytes: offer.total_size,
@@ -1761,6 +1932,8 @@ impl ControlHandler {
                             TransferProgressEvent {
                                 transfer_id: offer.transfer_id.clone(),
                                 direction: "receive".into(),
+                                peer_name: offer.sender_name.clone(),
+                                item_count: offer.items.len(),
                                 file_name: label.clone(),
                                 bytes_transferred: done,
                                 total_bytes: offer.total_size,
@@ -1869,6 +2042,8 @@ impl ControlHandler {
             TransferProgressEvent {
                 transfer_id: offer.transfer_id.clone(),
                 direction: "receive".into(),
+                peer_name: offer.sender_name.clone(),
+                item_count: offer.items.len(),
                 file_name: label,
                 bytes_transferred: offer.total_size,
                 total_bytes: offer.total_size,
@@ -2093,6 +2268,8 @@ pub async fn send_transfer(
         TransferProgressEvent {
             transfer_id: transfer_id.clone(),
             direction: "send".into(),
+            peer_name: peer_name.clone(),
+            item_count: 0,
             file_name: "Preparing files…".into(),
             bytes_transferred: 0,
             total_bytes: 0,
@@ -2157,6 +2334,8 @@ pub async fn send_transfer(
         TransferProgressEvent {
             transfer_id: transfer_id.clone(),
             direction: "send".into(),
+            peer_name: peer_name.clone(),
+            item_count: prepared.items.len(),
             file_name: label.clone(),
             bytes_transferred: 0,
             total_bytes: prepared.total_size,
@@ -2262,6 +2441,8 @@ async fn send_offer(
                         TransferProgressEvent {
                             transfer_id: offer.transfer_id.clone(),
                             direction: "send".into(),
+                            peer_name: peer_name.to_string(),
+                            item_count: offer.items.len(),
                             file_name: label.to_string(),
                             bytes_transferred: 0,
                             total_bytes: offer.total_size,
@@ -2297,6 +2478,8 @@ async fn send_offer(
                     TransferProgressEvent {
                         transfer_id: offer.transfer_id.clone(),
                         direction: "send".into(),
+                        peer_name: peer_name.to_string(),
+                        item_count: offer.items.len(),
                         file_name: label.to_string(),
                         bytes_transferred: 0,
                         total_bytes: offer.total_size,
@@ -2321,6 +2504,8 @@ async fn send_offer(
                     TransferProgressEvent {
                         transfer_id: offer.transfer_id.clone(),
                         direction: "send".into(),
+                        peer_name: peer_name.to_string(),
+                        item_count: offer.items.len(),
                         file_name: label.to_string(),
                         bytes_transferred,
                         total_bytes,
@@ -2340,6 +2525,8 @@ async fn send_offer(
                     TransferProgressEvent {
                         transfer_id: offer.transfer_id.clone(),
                         direction: "send".into(),
+                        peer_name: peer_name.to_string(),
+                        item_count: offer.items.len(),
                         file_name: label.to_string(),
                         bytes_transferred: offer.total_size,
                         total_bytes: offer.total_size,
@@ -2632,7 +2819,7 @@ fn read_clipboard_file(path: &Path) -> Vec<ClipboardEntry> {
     }
     file.entries
         .into_iter()
-        .filter(|entry| !entry.text.trim().is_empty() && entry.text.len() <= MAX_SNIPPET_BYTES)
+        .filter(|entry| clipboard_payload_ok(&entry.text))
         .take(CLIPBOARD_LOG_LIMIT)
         .collect()
 }
@@ -2660,6 +2847,11 @@ fn note_clipboard_hash(last: &mut Option<String>, hash: &str) -> bool {
 /// Clipboard and notification pushes are paired-only. They bypass the offer
 /// sheet and act on the user's clipboard/feed directly, so a stranger must
 /// never reach them.
+///
+/// The inbound clipboard arm now uses [`AppState::allows_clipboard_sync_from`],
+/// which extends this rule to discovered peers only when the user selected the
+/// broad live-sync scope; the plain guard remains for notification mirroring
+/// and for the unit test that pins the default trust boundary.
 fn ensure_paired_for_sync(is_paired: bool, sender: &str) -> Result<()> {
     if !is_paired {
         bail!("cross-device sync is only accepted from paired devices ({sender})");
@@ -2699,12 +2891,23 @@ fn read_system_clipboard_text(state: &AppState) -> Option<String> {
     state.app.clipboard().read_text().ok()
 }
 
+/// Whether a text payload is safe to put on the clipboard sync channel.
+/// Empty/whitespace-only values carry no information, and anything above the
+/// 256 KB budget would bloat every control frame for little benefit.
+fn clipboard_payload_ok(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_LIVE_CLIPBOARD_BYTES
+}
+
 /// Whether `text` is a new clipboard value worth announcing, returning its
 /// digest when it is.
 ///
 /// Empty, oversized and already-seen values are rejected. An accepted value's
 /// digest is recorded, so the next poll — and a peer echoing the same clip
 /// back — cannot announce it twice.
+///
+/// Only the unit tests still exercise the 64 KB snippet budget directly; the
+/// live watcher uses [`take_fresh_live_clipboard`] below.
+#[cfg(test)]
 fn take_fresh_clipboard(last: &mut Option<String>, text: &str) -> Option<String> {
     if text.trim().is_empty() || text.len() > MAX_SNIPPET_BYTES {
         return None;
@@ -2713,45 +2916,64 @@ fn take_fresh_clipboard(last: &mut Option<String>, text: &str) -> Option<String>
     note_clipboard_hash(last, &hash).then_some(hash)
 }
 
-/// Poll the desktop clipboard and fan every new value out to paired peers.
+/// Live clipboard variant of [`take_fresh_clipboard`], using the larger
+/// opt-in payload budget.
+fn take_fresh_live_clipboard(last: &mut Option<String>, text: &str) -> Option<String> {
+    if !clipboard_payload_ok(text) {
+        return None;
+    }
+    let hash = sha256_hex(text);
+    note_clipboard_hash(last, &hash).then_some(hash)
+}
+
+/// Poll the desktop clipboard while live sync is enabled and the app is active,
+/// then fan each new value out to the selected peers.
 ///
 /// `arboard` exposes no cross-platform change notification, so a poll is the
-/// portable option. While clipboard sync is switched off the task parks on
-/// `clipboard_wake` instead of ticking, so an idle app performs no clipboard
-/// reads, no settings clones and no digest work. Re-enabling the switch
-/// re-baselines against the clipboard, so text copied while sync was off (a
-/// password, say) is not pushed the moment it comes back on.
+/// portable option. While live sync is off the task parks on `clipboard_wake`
+/// instead of ticking, so an idle app performs no clipboard reads and no digest
+/// work. Re-enabling re-baselines against the clipboard, so text copied while
+/// sync was off (a password, say) is not pushed the moment it comes back on.
 #[cfg(not(target_os = "android"))]
 fn spawn_clipboard_watcher(state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(CLIPBOARD_POLL_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut enabled = false;
+        let mut watching = false;
 
         loop {
-            if !enabled {
-                if !state.storage.settings().await.clipboard_sync {
-                    // Nothing to do until the switch changes.
-                    state.clipboard_wake.notified().await;
-                    continue;
-                }
+            if !state.live_clipboard_enabled() {
+                watching = false;
+                // Nothing to do until the user opts in.
+                state.clipboard_wake.notified().await;
+                continue;
+            }
+
+            if !watching {
                 // Adopt whatever is already on the clipboard instead of
-                // broadcasting it: only changes made while sync is on are sent.
+                // broadcasting it: only changes made while live sync is on are
+                // sent. This also runs after a disable/enable cycle.
                 state.set_last_clipboard_hash(
                     read_system_clipboard_text(&state)
-                        .filter(|text| !text.trim().is_empty() && text.len() <= MAX_SNIPPET_BYTES)
+                        .filter(|text| clipboard_payload_ok(text))
                         .map(|text| sha256_hex(&text)),
                 );
-                enabled = true;
+                watching = true;
                 ticker.reset();
             }
 
             tokio::select! {
                 _ = ticker.tick() => {
+                    // The frontend reports visibility; a background window must
+                    // not read the clipboard every 800 ms.
+                    if !state.clipboard_active() {
+                        continue;
+                    }
+
                     let Some(text) = read_system_clipboard_text(&state) else {
                         continue;
                     };
-                    let Some(hash) = state.claim_clipboard_text(&text) else {
+                    let Some(hash) = state.claim_live_clipboard_text(&text) else {
                         continue;
                     };
 
@@ -2762,13 +2984,14 @@ fn spawn_clipboard_watcher(state: Arc<AppState>) {
                         timestamp: now_millis(),
                         text: text.clone(),
                     };
-                    if broadcast_to_paired(&state, message).await > 0 {
+                    let scope = state.clipboard_scope();
+                    if broadcast_clipboard(&state, message, scope).await > 0 {
                         state.record_clipboard(ClipboardDirection::Sent, &text, None);
                     }
                 }
                 _ = state.clipboard_wake.notified() => {
-                    // Re-read the switch; a disable must stop the polling.
-                    enabled = state.storage.settings().await.clipboard_sync;
+                    // Scope/visibility/enabled changed; re-evaluate at the top
+                    // of the loop without waiting for the next tick.
                 }
             }
         }
@@ -2834,6 +3057,45 @@ async fn broadcast_to_paired(state: &Arc<AppState>, message: ControlMessage) -> 
     sent
 }
 
+/// Fan a clipboard value out to the peers selected by the live-sync scope.
+///
+/// `Paired` is the default and keeps the same trust boundary as the rest of
+/// device sync. `All` additionally includes every OpenDrop peer currently
+/// visible over the LAN; the receiving side still applies its own scope before
+/// touching its clipboard, so this is a send-side widening only.
+async fn broadcast_clipboard(
+    state: &Arc<AppState>,
+    message: ControlMessage,
+    scope: ClipboardSyncScope,
+) -> usize {
+    let peers = state.peers().await;
+    let message = std::sync::Arc::new(message);
+    let mut sent = 0;
+
+    for peer in peers
+        .into_iter()
+        .filter(|peer| peer.is_paired || (scope.includes_discovered() && peer.is_nearby_lan))
+    {
+        let Ok(remote) = peer.endpoint_id.parse::<EndpointId>() else {
+            continue;
+        };
+        if remote == state.endpoint_id() {
+            continue;
+        }
+
+        sent += 1;
+        let state = state.clone();
+        let message = message.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = send_control_message(&state, remote, message.as_ref()).await {
+                eprintln!("opendrop: clipboard push to {} failed: {err:#}", remote);
+            }
+        });
+    }
+
+    sent
+}
+
 /// Drop clips past the retention window while the app stays open, so neither
 /// the Clipboard view nor the saved file keeps expired text.
 fn spawn_clipboard_expiry(state: Arc<AppState>) {
@@ -2852,7 +3114,9 @@ fn spawn_clipboard_expiry(state: Arc<AppState>) {
     });
 }
 
-/// Push a clipboard value captured on Android to every paired desktop.
+/// Push a clipboard value captured on Android to the peers selected by the
+/// live-sync scope (the Quick Settings tile is a deliberate manual push, so it
+/// works even when live capture is off).
 ///
 /// The hash is recorded before the fan-out so the local focus/tile path cannot
 /// immediately re-announce the same text.
@@ -2860,10 +3124,10 @@ pub async fn push_clipboard_text(state: &Arc<AppState>, text: String) -> Result<
     if text.trim().is_empty() {
         bail!("nothing to sync: the clipboard is empty");
     }
-    if text.len() > MAX_SNIPPET_BYTES {
+    if text.len() > MAX_LIVE_CLIPBOARD_BYTES {
         bail!(
             "clipboard text is larger than the {} KB limit",
-            MAX_SNIPPET_BYTES / 1024
+            MAX_LIVE_CLIPBOARD_BYTES / 1024
         );
     }
 
@@ -2872,9 +3136,9 @@ pub async fn push_clipboard_text(state: &Arc<AppState>, text: String) -> Result<
         return Ok(0);
     }
 
-    // The Kotlin focus/tile path can report the same clip more than once;
-    // announce only a value this device has not already seen.
-    let Some(hash) = state.claim_clipboard_text(&text) else {
+    // The Kotlin focus/tile path can report the same clip more than once, and
+    // a clip just applied from a peer must not be echoed back.
+    let Some(hash) = state.claim_live_clipboard_text(&text) else {
         return Ok(0);
     };
 
@@ -2885,7 +3149,7 @@ pub async fn push_clipboard_text(state: &Arc<AppState>, text: String) -> Result<
         origin_id: state.endpoint_id().to_string(),
         timestamp: now_millis(),
     };
-    let sent = broadcast_to_paired(state, message).await;
+    let sent = broadcast_clipboard(state, message, state.clipboard_scope()).await;
     if sent > 0 {
         state.record_clipboard(ClipboardDirection::Sent, &text, None);
     }
@@ -3354,6 +3618,8 @@ pub fn emit_failed(state: &AppState, transfer_id: &str, direction: &str, error: 
         TransferProgressEvent {
             transfer_id: transfer_id.to_string(),
             direction: direction.to_string(),
+            peer_name: String::new(),
+            item_count: 0,
             file_name: "Transfer".into(),
             bytes_transferred: 0,
             total_bytes: 0,
@@ -3640,7 +3906,7 @@ mod tests {
                 },
                 ClipboardEntry {
                     id: "huge".into(),
-                    text: "a".repeat(MAX_SNIPPET_BYTES + 1),
+                    text: "a".repeat(MAX_LIVE_CLIPBOARD_BYTES + 1),
                     direction: ClipboardDirection::Sent,
                     peer_id: None,
                     timestamp: 4,
@@ -3893,6 +4159,58 @@ mod tests {
 
         // Returning to an older value is a real change, not a duplicate.
         assert!(note_clipboard_hash(&mut last, "hash-a"));
+    }
+
+    #[test]
+    fn live_clipboard_accepts_larger_payloads_and_dedupes() {
+        let mut last = None;
+        let document = "x".repeat(MAX_LIVE_CLIPBOARD_BYTES);
+
+        assert!(
+            take_fresh_live_clipboard(&mut last, &document).is_some(),
+            "the 256 KB budget must accept a payload at the limit"
+        );
+        assert!(
+            take_fresh_live_clipboard(&mut last, &document).is_none(),
+            "the same live payload must not be announced twice"
+        );
+
+        let oversized = "x".repeat(MAX_LIVE_CLIPBOARD_BYTES + 1);
+        assert!(take_fresh_live_clipboard(&mut last, &oversized).is_none());
+        assert!(take_fresh_live_clipboard(&mut last, " \n\t").is_none());
+    }
+
+    #[test]
+    fn clipboard_scope_parsing_defaults_to_paired() {
+        assert_eq!(ClipboardSyncScope::parse("all"), ClipboardSyncScope::All);
+        assert_eq!(
+            ClipboardSyncScope::parse(" ALL_DISCOVERED "),
+            ClipboardSyncScope::All
+        );
+        assert_eq!(
+            ClipboardSyncScope::parse("paired"),
+            ClipboardSyncScope::Paired
+        );
+        // Anything a future/older frontend writes must not widen the audience.
+        assert_eq!(
+            ClipboardSyncScope::parse("everyone-on-the-internet"),
+            ClipboardSyncScope::Paired
+        );
+        assert!(!ClipboardSyncScope::Paired.includes_discovered());
+        assert!(ClipboardSyncScope::All.includes_discovered());
+    }
+
+    #[test]
+    fn applied_remote_hash_only_suppresses_echoes_inside_the_window() {
+        let applied = AppliedRemoteClip {
+            hash: "abc".into(),
+            at: Instant::now(),
+        };
+
+        assert!(applied.matches("abc", Instant::now()));
+        assert!(applied.matches("abc", applied.at + Duration::from_secs(5)));
+        assert!(!applied.matches("abc", applied.at + Duration::from_secs(30)));
+        assert!(!applied.matches("other", Instant::now()));
     }
 
     #[test]

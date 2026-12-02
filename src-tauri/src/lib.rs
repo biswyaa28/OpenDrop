@@ -116,6 +116,8 @@ pub fn run() {
                 commands::send_paths,
                 commands::send_text_snippet,
                 commands::push_clipboard_text,
+                commands::set_live_clipboard_sync,
+                commands::set_clipboard_watcher_active,
                 commands::get_clipboard_history,
                 commands::clear_clipboard_history,
                 commands::push_phone_notification,

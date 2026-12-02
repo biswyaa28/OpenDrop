@@ -64,6 +64,23 @@ export interface OpenDropAndroidBridge {
    * the SHA-256 so the next focus change does not echo it back.
    */
   writeClipboardText?(text: string): void;
+  /**
+   * Opt into/out of the native `OnPrimaryClipChangedListener`. When disabled
+   * the shell stops forwarding automatic captures; the Quick Settings tile
+   * still pushes explicitly.
+   */
+  setLiveClipboardSync?(enabled: boolean): void;
+  /** Read the primary clip now (foreground resume / visibility change). */
+  syncClipboardNow?(): void;
+  /**
+   * Keep an active transfer alive while the screen locks or the user switches
+   * apps. Android 8+ requires a foreground service for this.
+   */
+  startTransferService?(title: string, detail: string): void;
+  updateTransferService?(title: string, detail: string, progress: number): void;
+  stopTransferService?(): void;
+  /** True once when Cancel relaunched a destroyed activity; see App.tsx. */
+  consumePendingTransferCancel?(): boolean;
   /** Whether the user granted Notification Access to OpenDrop. */
   isNotificationAccessEnabled?(): boolean;
   /** Open the system Notification Access screen. */
@@ -89,6 +106,8 @@ export interface OpenDropAndroidBridge {
 export interface OpenDropNativeCallbacks {
   onNotification?: (payload: unknown) => void;
   onClipboardChanged?: (text: unknown) => void;
+  /** A deliberate push, e.g. the Quick Settings tile, when live sync is off. */
+  onClipboardManual?: (text: unknown) => void;
   /**
    * Installer helpers. The shell registers the same bridge instance under both
    * `__opendropNative` and `OpenDropAndroid`, so these answer from either.
@@ -602,6 +621,8 @@ export function setKeepScreenOn(enabled: boolean): void {
 
 const notificationHandlers = new Set<(notification: PhoneNotification) => void>();
 const clipboardHandlers = new Set<(text: string) => void>();
+/** Deliberate pushes (Quick Settings tile) that bypass the live-sync gate. */
+const manualClipboardHandlers = new Set<(text: string) => void>();
 let nativeCallbacksInstalled = false;
 
 function parsePhoneNotification(raw: unknown): PhoneNotification | null {
@@ -635,6 +656,14 @@ function dispatchNativeEvent(kind: string, payload: unknown) {
   }
   if (kind === "clipboard" && typeof payload === "string" && payload.trim()) {
     for (const handler of clipboardHandlers) handler(payload);
+    return;
+  }
+  if (
+    kind === "clipboard-manual" &&
+    typeof payload === "string" &&
+    payload.trim()
+  ) {
+    for (const handler of manualClipboardHandlers) handler(payload);
   }
 }
 
@@ -649,6 +678,7 @@ function ensureNativeCallbacks() {
   const callbacks: OpenDropNativeCallbacks = {
     onNotification: (payload) => dispatchNativeEvent("notification", payload),
     onClipboardChanged: (text) => dispatchNativeEvent("clipboard", text),
+    onClipboardManual: (text) => dispatchNativeEvent("clipboard-manual", text),
   };
 
   // On Android the shell injects `__opendropNative` as a Java-backed object,
@@ -664,6 +694,7 @@ function ensureNativeCallbacks() {
     try {
       existing.onNotification = callbacks.onNotification;
       existing.onClipboardChanged = callbacks.onClipboardChanged;
+      existing.onClipboardManual = callbacks.onClipboardManual;
       if (existing.onNotification === callbacks.onNotification) return;
     } catch {
       // Fall through to the plain-object replacement below.
@@ -711,6 +742,21 @@ export function subscribeToClipboardChanges(
 }
 
 /**
+ * Subscribe to deliberate clipboard pushes (the Quick Settings tile). These
+ * bypass the live-sync switch: tapping the tile is an explicit user action.
+ */
+export function subscribeToManualClipboardPushes(
+  handler: (text: string) => void,
+): () => void {
+  ensureNativeCallbacks();
+  manualClipboardHandlers.add(handler);
+  drainPendingNativeEvents();
+  return () => {
+    manualClipboardHandlers.delete(handler);
+  };
+}
+
+/**
  * Write a remote clipboard value on Android. The shell records its digest so
  * the next focus change does not push it straight back to the sender.
  */
@@ -721,6 +767,99 @@ export function writeAndroidClipboard(text: string): void {
     api.writeClipboardText(text);
   } catch (err) {
     console.warn("opendrop: could not write the Android clipboard", err);
+  }
+}
+
+/**
+ * Toggle the native clipboard listener. On Android 10+ the OS only delivers a
+ * change to the focused app, so the shell also re-reads on focus; disabling
+ * this stops automatic forwards while leaving the Quick Settings tile working.
+ */
+export function setAndroidLiveClipboard(enabled: boolean): void {
+  const api = bridge();
+  if (!api?.setLiveClipboardSync) return;
+  try {
+    api.setLiveClipboardSync(enabled);
+  } catch (err) {
+    console.warn("opendrop: could not toggle the native clipboard watcher", err);
+  }
+}
+
+/** Read the primary clip now, e.g. when the app returns to the foreground. */
+export function syncAndroidClipboardNow(): void {
+  const api = bridge();
+  if (!api?.syncClipboardNow) return;
+  try {
+    api.syncClipboardNow();
+  } catch (err) {
+    console.warn("opendrop: could not refresh the Android clipboard", err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Foreground transfer service
+// ---------------------------------------------------------------------------
+
+/** Start (or refresh) the ongoing transfer notification on Android. */
+export function startTransferService(title: string, detail: string): void {
+  const api = bridge();
+  if (!api?.startTransferService) return;
+  try {
+    api.startTransferService(title, detail);
+  } catch (err) {
+    console.warn("opendrop: could not start the transfer service", err);
+  }
+}
+
+/** Update peer/progress text on the ongoing notification. */
+export function updateTransferService(
+  title: string,
+  detail: string,
+  progress: number,
+): void {
+  const api = bridge();
+  if (!api?.updateTransferService) return;
+  try {
+    api.updateTransferService(title, detail, progress);
+  } catch (err) {
+    console.warn("opendrop: could not update the transfer service", err);
+  }
+}
+
+/** Remove the ongoing notification once no transfer is in flight. */
+export function stopTransferService(): void {
+  const api = bridge();
+  if (!api?.stopTransferService) return;
+  try {
+    api.stopTransferService();
+  } catch (err) {
+    console.warn("opendrop: could not stop the transfer service", err);
+  }
+}
+
+/**
+ * Run `handler` when the user taps Cancel on the ongoing notification. The
+ * shell forwards the action as a DOM event so the normal cancel path runs.
+ */
+export function subscribeToTransferCancel(handler: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  window.addEventListener("opendrop-transfer-cancel", handler);
+  return () => window.removeEventListener("opendrop-transfer-cancel", handler);
+}
+
+/**
+ * Claim a Cancel that arrived while the activity was destroyed. Returns `true`
+ * once; the caller must then abort whatever transfer it finds still running.
+ * The warm path uses `subscribeToTransferCancel` instead.
+ */
+export function consumePendingTransferCancel(): boolean {
+  const api = bridge();
+  if (!api?.consumePendingTransferCancel) return false;
+  try {
+    return api.consumePendingTransferCancel() === true;
+  } catch (err) {
+    console.warn("opendrop: could not read the pending transfer cancel", err);
+    return false;
   }
 }
 

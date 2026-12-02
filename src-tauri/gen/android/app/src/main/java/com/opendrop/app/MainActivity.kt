@@ -88,6 +88,28 @@ class MainActivity : TauriActivity() {
   @Volatile private var lastClipboardHash: String? = null
 
   /**
+   * When [lastClipboardHash] was recorded. The guard is deliberately short:
+   * a remote clip must not echo back, but copying the same text again later
+   * is a genuine local change and should sync.
+   */
+  @Volatile private var lastClipboardHashAt: Long = 0L
+
+  /**
+   * Whether the user opted into live clipboard sync in the WebView. Written
+   * from the JavaScript bridge thread and read from the clipboard listener, so
+   * it is volatile. Off by default: no automatic capture until the frontend
+   * restores the localStorage preference and calls setLiveClipboardSync.
+   */
+  @Volatile private var liveClipboardSync = false
+
+  /**
+   * Set when the notification Cancel relaunched a destroyed activity. The
+   * WebView consumes it through `consumePendingTransferCancel` once its
+   * transfer listener is live, so the action cannot be lost to the boot race.
+   */
+  private var pendingTransferCancel = false
+
+  /**
    * Whether the webview has something to do on Back (close a sheet, leave a
    * non-default tab). Written from the JavaScript bridge thread, read from the
    * main thread, so it is volatile.
@@ -113,6 +135,11 @@ class MainActivity : TauriActivity() {
     handleShareIntent(intent)
     registerBackHandler()
     attachClipboardWatcher()
+    if (intent.getBooleanExtra(TransferForegroundService.EXTRA_CANCEL_TRANSFER, false)) {
+      intent.removeExtra(TransferForegroundService.EXTRA_CANCEL_TRANSFER)
+      // The WebView does not exist yet; replay this after the bridge is ready.
+      pendingTransferCancel = true
+    }
   }
 
   /**
@@ -153,6 +180,26 @@ class MainActivity : TauriActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleShareIntent(intent)
+    if (intent.getBooleanExtra(TransferForegroundService.EXTRA_CANCEL_TRANSFER, false)) {
+      intent.removeExtra(TransferForegroundService.EXTRA_CANCEL_TRANSFER)
+      dispatchTransferCancel()
+    }
+  }
+
+  /**
+   * Forward the notification's Cancel action to the WebView, which owns the
+   * transfer registry and can abort every active leg through `cancel_transfer`.
+   */
+  private fun dispatchTransferCancel() {
+    pendingTransferCancel = false
+    TransferForegroundService.stop(this)
+    val view = webView ?: return
+    view.post {
+      view.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('opendrop-transfer-cancel'));",
+        null,
+      )
+    }
   }
 
   /**
@@ -427,6 +474,7 @@ class MainActivity : TauriActivity() {
       // Adopt the current clip: launching OpenDrop should not immediately
       // broadcast whatever was copied before the app opened.
       lastClipboardHash = readClipboardText()?.takeIf { it.isNotBlank() }?.let(::sha256)
+      lastClipboardHashAt = System.currentTimeMillis()
     } catch (err: Exception) {
       Log.w(TAG, "Could not watch the clipboard", err)
     }
@@ -448,14 +496,28 @@ class MainActivity : TauriActivity() {
    * and the Quick Settings trampoline land here, so the hash check is the
    * single place that stops a synced clip from being sent straight back.
    */
-  internal fun forwardClipboardText(text: String?) {
+  internal fun forwardClipboardText(text: String?, force: Boolean = false) {
+    // Automatic captures respect the opt-in switch. The Quick Settings tile
+    // passes force=true because tapping it is an explicit user action.
+    if (!force && !liveClipboardSync) return
     if (text.isNullOrBlank()) return
     if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) return
 
     val hash = sha256(text)
-    if (hash == lastClipboardHash) return
+    val now = System.currentTimeMillis()
+    if (
+      !force &&
+        hash == lastClipboardHash &&
+        now - lastClipboardHashAt < CLIPBOARD_ECHO_WINDOW_MS
+    ) {
+      return
+    }
     lastClipboardHash = hash
-    deliverNativeEvent("clipboard", JSONObject.quote(text))
+    lastClipboardHashAt = now
+    deliverNativeEvent(
+      if (force) "clipboard-manual" else "clipboard",
+      JSONObject.quote(text),
+    )
   }
 
   /**
@@ -468,6 +530,7 @@ class MainActivity : TauriActivity() {
     val callback = when (kind) {
       "notification" -> "onNotification"
       "clipboard" -> "onClipboardChanged"
+      "clipboard-manual" -> "onClipboardManual"
       else -> return
     }
     val view = webView ?: return
@@ -494,6 +557,37 @@ class MainActivity : TauriActivity() {
     val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
     return buildString(digest.size * 2) {
       for (byte in digest) append("%02x".format(byte.toInt() and 0xff))
+    }
+  }
+
+  /** Keep notification text short enough for every OEM's collapsed view. */
+  private fun normalizeServiceText(value: String?, fallback: String): String {
+    val trimmed = value?.trim().orEmpty()
+    if (trimmed.isEmpty()) return fallback
+    return trimmed.take(MAX_SERVICE_TEXT_CHARS)
+  }
+
+  /**
+   * Android 13+ requires POST_NOTIFICATIONS before a service notification is
+   * visible. Ask once, on the first transfer, and never make the transfer wait
+   * for the answer.
+   */
+  private fun requestNotificationPermissionIfNeeded() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val granted =
+      ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+    if (granted) return
+    runOnUiThread {
+      try {
+        ActivityCompat.requestPermissions(
+          this,
+          arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+          NOTIFICATION_PERMISSION_REQUEST,
+        )
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not request notification permission", err)
+      }
     }
   }
 
@@ -773,6 +867,7 @@ class MainActivity : TauriActivity() {
     fun writeClipboardText(text: String) {
       if (text.isEmpty()) return
       lastClipboardHash = sha256(text)
+      lastClipboardHashAt = System.currentTimeMillis()
       runOnUiThread {
         try {
           val manager = clipboardManager
@@ -784,6 +879,78 @@ class MainActivity : TauriActivity() {
           Log.w(TAG, "Could not write the clipboard", err)
         }
       }
+    }
+
+    /**
+     * Toggle automatic clipboard capture. Turning it on adopts the current
+     * clip as the baseline, so enabling the switch does not immediately push
+     * whatever was copied before the opt-in.
+     */
+    @JavascriptInterface
+    fun setLiveClipboardSync(enabled: Boolean) {
+      if (enabled && !liveClipboardSync) {
+        lastClipboardHash =
+          readClipboardText()
+            ?.takeIf {
+              it.isNotBlank() &&
+                it.toByteArray(Charsets.UTF_8).size <= MAX_CLIPBOARD_BYTES
+            }
+            ?.let(::sha256)
+        lastClipboardHashAt = System.currentTimeMillis()
+      }
+      liveClipboardSync = enabled
+    }
+
+    /** Read the current clip on foreground resume without waiting for a change. */
+    @JavascriptInterface
+    fun syncClipboardNow() {
+      runOnUiThread {
+        if (liveClipboardSync) forwardClipboardText(readClipboardText())
+      }
+    }
+
+    /**
+     * Promote the ongoing notification to a foreground service. Notification
+     * permission is requested on the first transfer and denying it only hides
+     * the notification; the transfer itself still proceeds.
+     */
+    @JavascriptInterface
+    fun startTransferService(title: String, detail: String) {
+      requestNotificationPermissionIfNeeded()
+      TransferForegroundService.start(
+        this@MainActivity,
+        normalizeServiceText(title, "OpenDrop transfer"),
+        normalizeServiceText(detail, "Transfer in progress"),
+      )
+    }
+
+    @JavascriptInterface
+    fun updateTransferService(title: String, detail: String, progress: Int) {
+      TransferForegroundService.update(
+        this@MainActivity,
+        normalizeServiceText(title, "OpenDrop transfer"),
+        normalizeServiceText(detail, "Transfer in progress"),
+        progress,
+      )
+    }
+
+    @JavascriptInterface
+    fun stopTransferService() {
+      TransferForegroundService.stop(this@MainActivity)
+    }
+
+    /**
+     * True once if the notification's Cancel action relaunched a destroyed
+     * activity. The WebView consumes this on boot, after its transfer registry
+     * is listening: replaying the action earlier would race the React mount and
+     * silently drop the cancel. A warm activity uses
+     * `opendrop-transfer-cancel` instead.
+     */
+    @JavascriptInterface
+    fun consumePendingTransferCancel(): Boolean {
+      if (!pendingTransferCancel) return false
+      pendingTransferCancel = false
+      return true
     }
 
     /** Whether OpenDrop currently holds Android Notification Access. */
@@ -1391,7 +1558,12 @@ class MainActivity : TauriActivity() {
     const val TAG = "OpenDropAndroid"
     const val CAMERA_PERMISSION_REQUEST = 4107
     const val LEGACY_WRITE_PERMISSION_REQUEST = 4108
-    const val MAX_CLIPBOARD_BYTES = 64 * 1024
+    const val NOTIFICATION_PERMISSION_REQUEST = 4110
+    // Live clipboard sync accepts up to 256 KB, matching the Rust/Kotlin echo
+    // suppression budget and the WebView-side SHA-256 policy.
+    const val MAX_CLIPBOARD_BYTES = 256 * 1024
+    const val MAX_SERVICE_TEXT_CHARS = 120
+    const val CLIPBOARD_ECHO_WINDOW_MS = 15_000L
     const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     const val SHARED_INBOUND_DIR = "shared_inbound"
     const val SHARED_INBOUND_MAX_AGE_MS = 24 * 60 * 60 * 1000L

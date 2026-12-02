@@ -37,9 +37,16 @@ import {
 } from "../utils/androidBridge";
 import { currentPlatform } from "../utils/open";
 import { normalizeSelection } from "../utils/files";
+import { useLiveClipboardSync } from "../utils/liveClipboard";
+import type { ClipboardSyncScope } from "../types";
 import M3Switch from "./ui/M3Switch";
 import NewtonsCradle from "./ui/NewtonsCradle";
 import SegmentedControl from "./ui/SegmentedControl";
+
+const LIVE_SCOPE_OPTIONS: { id: string; label: string }[] = [
+  { id: "paired", label: "Paired only" },
+  { id: "all", label: "All discovered" },
+];
 
 interface StudioViewProps {
   settings: AppSettings | null;
@@ -92,6 +99,9 @@ export default function StudioView({
   const [relayTouched, setRelayTouched] = useState(false);
   const [notificationAccess, setNotificationAccess] = useState(false);
   const [galleryAutoSave, setGalleryAutoSave] = useState(isGalleryAutoSaveEnabled);
+  // Opt-in live capture. Persisted in localStorage by the shared store and
+  // mirrored into Rust/Android by App.tsx.
+  const liveClipboard = useLiveClipboardSync();
   // Android hands the picker back content:// URIs, which are not usable as a
   // filesystem download directory. Received files go to Download/OpenDrop.
   const androidDownloads = hasAndroidBridge();
@@ -355,6 +365,36 @@ export default function StudioView({
             checked={settings.clipboard_sync}
             onChange={(value) => onSave({ clipboard_sync: value })}
           />
+          <SwitchRow
+            icon={<Clipboard size={16} />}
+            title="Live Clipboard Sync"
+            checked={liveClipboard.enabled}
+            badge={liveClipboard.enabled ? "Live" : undefined}
+            onChange={liveClipboard.setEnabled}
+          />
+          {liveClipboard.enabled && (
+            <div className="control-block live-clipboard-scope">
+              <div className="control-label">
+                <span className="setting-icon" aria-hidden>
+                  <Clipboard size={16} />
+                </span>
+                <div>
+                  <strong>Live Sync Scope</strong>
+                  <span className="setting-hint">
+                    Automatic clipboard capture only while this app is active.
+                  </span>
+                </div>
+              </div>
+              <SegmentedControl
+                options={LIVE_SCOPE_OPTIONS}
+                value={liveClipboard.scope}
+                onChange={(value) =>
+                  liveClipboard.setScope(value as ClipboardSyncScope)
+                }
+                ariaLabel="Live clipboard sync scope"
+              />
+            </div>
+          )}
           <SwitchRow
             icon={<Bell size={16} />}
             title="Notification Mirroring"

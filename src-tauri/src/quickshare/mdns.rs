@@ -292,6 +292,8 @@ impl QuickShareManager {
                         TransferProgressEvent {
                             transfer_id: task_transfer_id.clone(),
                             direction: "send".into(),
+                            peer_name: target.peer.name.clone(),
+                            item_count: 1,
                             file_name: target.peer.name.clone(),
                             bytes_transferred: 0,
                             total_bytes: 0,

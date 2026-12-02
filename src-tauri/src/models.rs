@@ -200,6 +200,12 @@ pub struct TransferProgressEvent {
     pub transfer_id: String,
     /// `"send"` or `"receive"`.
     pub direction: String,
+    /// Device on the other end, used by the Android foreground notification.
+    #[serde(default)]
+    pub peer_name: String,
+    /// How many files/folders the transfer carries; `0` until an offer exists.
+    #[serde(default)]
+    pub item_count: usize,
     pub file_name: String,
     pub bytes_transferred: u64,
     pub total_bytes: u64,

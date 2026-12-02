@@ -2219,6 +2219,16 @@ code {
   font-weight: 700;
 }
 
+.setting-hint {
+  color: var(--ink-muted);
+  font-size: 0.62rem;
+  line-height: 1.35;
+}
+
+.live-clipboard-scope {
+  gap: 10px;
+}
+
 .soft-badge {
   padding: 1px 4px;
   border: 1px dashed var(--outline);

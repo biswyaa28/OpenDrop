@@ -846,6 +846,8 @@ fn progress_event(
     TransferProgressEvent {
         transfer_id: transfer_id.to_string(),
         direction: "receive".to_string(),
+        peer_name: String::new(),
+        item_count: 1,
         file_name: file_name.to_string(),
         bytes_transferred,
         total_bytes,

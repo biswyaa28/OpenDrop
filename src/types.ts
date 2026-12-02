@@ -1,5 +1,13 @@
 /** Shared IPC and view-model types. Field names mirror the Rust structs. */
 
+/**
+ * Who receives an automatic live-clipboard capture.
+ *
+ * `paired` is the default and matches OpenDrop's trust boundary; `all` also
+ * includes OpenDrop peers currently visible on the local network.
+ */
+export type ClipboardSyncScope = "paired" | "all";
+
 export interface Identity {
   endpoint_id: string;
   device_name: string;
@@ -97,6 +105,10 @@ export type TransferStatus =
 export interface TransferProgressEvent {
   transfer_id: string;
   direction: "send" | "receive";
+  /** Device on the other end; empty for Quick Share until an offer exists. */
+  peer_name?: string;
+  /** Number of files/folders carried; `0` while still preparing. */
+  item_count?: number;
   file_name: string;
   bytes_transferred: number;
   total_bytes: number;

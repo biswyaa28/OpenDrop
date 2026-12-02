@@ -41,16 +41,20 @@ internal object OpenDropBridge {
     deliver("notification", json)
   }
 
-  /** Forward clipboard text captured by the Quick Settings trampoline. */
+  /**
+   * Forward clipboard text captured by the Quick Settings trampoline. The tile
+   * is a deliberate action, so it bypasses the live-sync opt-in while still
+   * deduping against the last clip the shell saw.
+   */
   fun deliverClipboard(text: String) {
     val target = synchronized(lock) { activity }
     if (target != null) {
       // Route through the activity so it can dedupe against the last remote
       // clip before the value is pushed back to the paired devices.
-      target.forwardClipboardText(text)
+      target.forwardClipboardText(text, force = true)
       return
     }
-    deliver("clipboard", JSONObject.quote(text))
+    deliver("clipboard-manual", JSONObject.quote(text))
   }
 
   /** Tell a visible WebView to drop a notification the phone dismissed. */

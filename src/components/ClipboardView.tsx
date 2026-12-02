@@ -8,14 +8,20 @@ import {
   Check,
   ClipboardList,
   Copy,
+  RefreshCw,
   Save,
   Timer,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import type { AppSettings, ClipboardEntry } from "../types";
+import type {
+  AppSettings,
+  ClipboardEntry,
+  ClipboardSyncScope,
+} from "../types";
 import type { Feedback } from "../utils/feedback";
 import { hasAndroidBridge, writeAndroidClipboard } from "../utils/androidBridge";
+import { useLiveClipboardSync } from "../utils/liveClipboard";
 import { relativeTime, shortEndpoint } from "../utils/format";
 import M3Switch from "./ui/M3Switch";
 import SegmentedControl from "./ui/SegmentedControl";
@@ -38,6 +44,11 @@ const RETENTION_OPTIONS: { id: string; label: string }[] = [
   { id: "0", label: "Never" },
 ];
 
+const LIVE_SCOPE_OPTIONS: { id: string; label: string }[] = [
+  { id: "paired", label: "Paired only" },
+  { id: "all", label: "All discovered" },
+];
+
 /**
  * Clipboard sync controls and the recent clips that crossed the network.
  *
@@ -53,6 +64,9 @@ export default function ClipboardView({
   const [entries, setEntries] = useState<ClipboardEntry[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Quick mirror of the Studio toggle; both bind to the same localStorage
+  // store, so changing it here updates App.tsx and the native runtimes.
+  const liveClipboard = useLiveClipboardSync();
 
   useEffect(() => {
     let disposed = false;
@@ -138,9 +152,14 @@ export default function ClipboardView({
             <ClipboardList size={18} aria-hidden />
             <h2>Clipboard</h2>
           </div>
-          <span className={`soft-badge ${settings.clipboard_sync ? "is-on" : ""}`}>
-            {settings.clipboard_sync ? "Sync on" : "Sync off"}
-          </span>
+          <div className="heading-actions">
+            <span className={`soft-badge ${settings.clipboard_sync ? "is-on" : ""}`}>
+              {settings.clipboard_sync ? "Sync on" : "Sync off"}
+            </span>
+            <span className={`soft-badge ${liveClipboard.enabled ? "is-on" : ""}`}>
+              {liveClipboard.enabled ? "Live" : "Live off"}
+            </span>
+          </div>
         </div>
 
         <div className="setting-list">
@@ -157,6 +176,34 @@ export default function ClipboardView({
               label="Clipboard Sync"
             />
           </div>
+          <div className="setting-row">
+            <span className="setting-icon" aria-hidden>
+              <RefreshCw size={16} />
+            </span>
+            <div className="setting-copy">
+              <span className="setting-title">Live Clipboard Sync</span>
+              <span className="setting-hint">
+                Capture local copies automatically while the app is active.
+              </span>
+            </div>
+            <M3Switch
+              checked={liveClipboard.enabled}
+              onChange={liveClipboard.setEnabled}
+              label="Live Clipboard Sync"
+            />
+          </div>
+          {liveClipboard.enabled && (
+            <div className="control-block live-clipboard-scope">
+              <SegmentedControl
+                options={LIVE_SCOPE_OPTIONS}
+                value={liveClipboard.scope}
+                onChange={(value) =>
+                  liveClipboard.setScope(value as ClipboardSyncScope)
+                }
+                ariaLabel="Live clipboard sync scope"
+              />
+            </div>
+          )}
           <div className="setting-row">
             <span className="setting-icon" aria-hidden>
               <Save size={16} />

@@ -14,10 +14,10 @@ use tokio::sync::{Mutex as TokioMutex, oneshot};
 use crate::{
     engine::Engine,
     models::{
-        AppSettings, ClipboardEntry, Identity, PeerDevice, PhoneNotification,
-        PreparedStagedPath, QuickSharePeer, TransferRecord,
+        AppSettings, ClipboardEntry, Identity, PeerDevice, PhoneNotification, PreparedStagedPath,
+        QuickSharePeer, TransferRecord,
     },
-    p2p::{self, AppState},
+    p2p::{self, AppState, ClipboardSyncScope},
 };
 
 use tauri::Manager;
@@ -251,6 +251,34 @@ pub async fn push_clipboard_text(
     p2p::push_clipboard_text(&state, text)
         .await
         .map_err(display_error)
+}
+
+/// Mirror the frontend's opt-in live clipboard preference into the engine.
+///
+/// The choice is persisted in `localStorage`, not `settings.json`, so it is
+/// restored on the next launch and pushed back here before the watcher starts
+/// acting on it. `scope` is `"paired"` (default) or `"all"`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_live_clipboard_sync(
+    state: State<'_, Arc<Engine>>,
+    enabled: bool,
+    scope: String,
+) -> CommandResult<bool> {
+    let state = engine(&state).await?;
+    state.set_live_clipboard(enabled, ClipboardSyncScope::parse(&scope));
+    Ok(enabled)
+}
+
+/// Tell the desktop watcher whether this app is foregrounded. Android drives
+/// its own polling from the WebView visibility bridge instead.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_clipboard_watcher_active(
+    state: State<'_, Arc<Engine>>,
+    active: bool,
+) -> CommandResult<bool> {
+    let state = engine(&state).await?;
+    state.set_clipboard_active(active);
+    Ok(active)
 }
 
 /// Recent clipboard values synced in either direction, newest first.
