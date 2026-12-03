@@ -29,6 +29,7 @@ interface DockNavigationProps {
   onTabChange: (tab: TabId) => void;
   stagedCount: number;
   pairedCount: number;
+  os?: string;
 }
 
 const DEFAULT_ICON_SIZE = 44;
@@ -39,6 +40,16 @@ function badgeFor(tab: TabId, stagedCount: number, pairedCount: number) {
   if (tab === "send" && stagedCount > 0) return stagedCount;
   if (tab === "devices" && pairedCount > 0) return pairedCount;
   return null;
+}
+
+function canMagnifyPointer(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return (
+    window.matchMedia("(hover: hover) and (pointer: fine)").matches &&
+    !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
 }
 
 interface DockProps {
@@ -53,7 +64,7 @@ interface DockProps {
 
 /**
  * MagicUI-inspired monochrome Dock container with smooth pointer-distance
- * magnification along its primary axis.
+ * magnification along its primary axis on fine-pointer desktop devices.
  */
 function Dock({
   orientation,
@@ -80,7 +91,7 @@ function Dock({
 
   const handleMouseMove = useCallback(
     (event: MouseEvent<HTMLElement>) => {
-      if (!enableMagnification) return;
+      if (!enableMagnification || !canMagnifyPointer()) return;
       const pointer =
         orientation === "vertical" ? event.clientY : event.clientX;
 
@@ -143,16 +154,18 @@ function DockIcon({ children, className = "", setRef }: DockIconProps) {
 /**
  * Primary navigation. A MagicUI-style monochrome vertical dock on desktop
  * viewports and a floating monochrome bottom dock on mobile/Android; both
- * preserve the 44px touch target and tab badges.
+ * preserve >= 44px touch targets and tab badges.
  */
 export function DockNavigation({
   activeTab,
   onTabChange,
   stagedCount,
   pairedCount,
+  os,
 }: DockNavigationProps) {
   const desktopItemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const mobileItemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const isMac = os === "macos";
 
   const activeIndex = Math.max(
     0,
@@ -174,6 +187,7 @@ export function DockNavigation({
             const badge = badgeFor(tab.id, stagedCount, pairedCount);
             const isActive = activeTab === tab.id;
             const showSeparator = tab.id === "studio";
+            const shortcut = isMac ? `⌘${index + 1}` : `Ctrl+${index + 1}`;
 
             return (
               <div key={tab.id} className="dock-item-group">
@@ -193,7 +207,7 @@ export function DockNavigation({
                     type="button"
                     className={`dock-button ${isActive ? "is-active" : ""}`}
                     onClick={() => onTabChange(tab.id)}
-                    aria-label={tab.label}
+                    aria-label={`${tab.label} (${shortcut})`}
                     aria-current={isActive ? "page" : undefined}
                   >
                     <span className="dock-icon-glyph">
@@ -204,7 +218,8 @@ export function DockNavigation({
                     )}
                   </button>
                   <span className="dock-tooltip" role="tooltip">
-                    {tab.label}
+                    <span>{tab.label}</span>
+                    <kbd className="dock-kbd">{shortcut}</kbd>
                   </span>
                 </DockIcon>
               </div>

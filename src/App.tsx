@@ -23,6 +23,7 @@ import UpdateBanner from "./components/UpdateBanner";
 import SnippetCard from "./components/SnippetCard";
 import ToastStack from "./components/ToastStack";
 import NewtonsCradle from "./components/ui/NewtonsCradle";
+import ProgressiveBlur from "./components/ui/ProgressiveBlur";
 import type {
   AppSettings,
   ClipboardSyncedEvent,
@@ -931,6 +932,86 @@ export default function App() {
   }, [peers, pushToast, sendToPeer]);
 
   const sheetOpen = pairOpen || pairRequests.length > 0 || offers.length > 0;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Reset scroll position to the top when switching primary tabs.
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, [tab]);
+
+  // Track visualViewport and Android IME occlusion so opening the virtual
+  // keyboard never hides active inputs or adjacent submit buttons.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    let baselineHeight = window.innerHeight;
+    let focusTimer: number | null = null;
+
+    const syncViewport = () => {
+      const layoutH = window.innerHeight;
+      const visualH = vv ? vv.height : layoutH;
+      const offsetTop = vv ? vv.offsetTop : 0;
+      if (visualH > baselineHeight) baselineHeight = visualH;
+
+      const overlayIme = Math.max(0, Math.round(layoutH - visualH - offsetTop));
+      const resizedShrink = Math.max(0, Math.round(baselineHeight - visualH));
+      const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+      const keyboardOpen = overlayIme > 90 || (coarse && resizedShrink > 130);
+
+      root.style.setProperty("--vvh", `${Math.round(visualH)}px`);
+      root.style.setProperty("--ime-offset", `${overlayIme}px`);
+      root.dataset.keyboardOpen = keyboardOpen ? "true" : "false";
+    };
+
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const tag = target.tagName;
+      if (tag !== "INPUT" && tag !== "TEXTAREA" && !target.isContentEditable) {
+        return;
+      }
+      if (focusTimer !== null) window.clearTimeout(focusTimer);
+      focusTimer = window.setTimeout(() => {
+        focusTimer = null;
+        syncViewport();
+        const group =
+          target.closest(
+            ".direct-connect-form, .field-row, .quick-text-content, .pair-paste-form, .m3-field",
+          ) ?? target;
+        group.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }, 160);
+    };
+
+    const onWindowResize = () => {
+      const active = document.activeElement;
+      const inField =
+        active instanceof HTMLElement &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.isContentEditable);
+      if (!inField) {
+        baselineHeight = Math.max(window.innerHeight, vv ? vv.height : 0);
+      }
+      syncViewport();
+    };
+
+    syncViewport();
+    vv?.addEventListener("resize", syncViewport);
+    vv?.addEventListener("scroll", syncViewport);
+    window.addEventListener("resize", onWindowResize);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", syncViewport);
+
+    return () => {
+      if (focusTimer !== null) window.clearTimeout(focusTimer);
+      vv?.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("scroll", syncViewport);
+      window.removeEventListener("resize", onWindowResize);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", syncViewport);
+    };
+  }, []);
 
   // Desktop shortcuts. Skipped while typing and while a sheet owns the screen,
   // so they can never fire behind a modal or inside the snippet textarea.
@@ -944,12 +1025,12 @@ export default function App() {
         return;
       }
 
-      if (event.key >= "1" && event.key <= "4") {
+      if (event.key >= "1" && event.key <= "5" && !sheetOpen) {
         event.preventDefault();
         setTab(TAB_IDS[Number(event.key) - 1]);
         return;
       }
-      if (event.key === ",") {
+      if (event.key === "," && !sheetOpen) {
         event.preventDefault();
         setTab("studio");
         return;
@@ -1710,139 +1791,149 @@ export default function App() {
         nearbyCount={nearbyCount}
       />
 
-      <div className="app-body">
-        <DockNavigation
-          activeTab={tab}
-          stagedCount={staged.length}
-          pairedCount={pairedCount}
-          onTabChange={(next) => {
-            if (next !== tab) feedback.tap();
-            setTab(next);
-          }}
-        />
+      <ProgressiveBlur position="top" />
 
-        <main className="app-main" id="main">
-          <div className="view-host">
-            {tab === "send" && (
-              <SendView
-                peers={peers}
-                quickSharePeers={quickSharePeers}
-                staged={staged}
-                totalSize={stagedSize}
-                measuring={measuring}
-                busyPeerId={busyPeerId}
-                feedback={feedback}
-                onAddPaths={addPaths}
-                onRemoveStaged={removeStaged}
-                onClearStaged={clearStaged}
-                onPeerTap={(peer) => void tapPeer(peer)}
-                onQuickShareTap={(peer) => void tapQuickSharePeer(peer)}
-                onSendSnippet={sendSnippet}
-                onSendAll={() => void sendToAll()}
-                incomingText={sharedText}
-                onIncomingTextApplied={() => setSharedText(null)}
-                onError={(message) =>
-                  pushToast("Something went wrong", humanizeError(message), "danger")
-                }
-              />
-            )}
-
-            {tab === "receive" && (
-              <ReceiveView
-                identity={identity}
-                theme={settings.theme}
-                history={history}
-                historyLoading={historyLoading}
-                clearingHistory={clearingHistory}
-                feedback={feedback}
-                phoneNotifications={phoneNotifications}
-                mutedNotificationApps={settings.muted_notification_apps}
-                onClearNotifications={() => void clearPhoneNotifications()}
-                onMuteApp={muteNotificationApp}
-                onUnmuteApp={unmuteNotificationApp}
-                onClearHistory={() => void clearHistory()}
-                onError={(message) =>
-                  pushToast("Something went wrong", humanizeError(message), "danger")
-                }
-              />
-            )}
-
-            {tab === "clipboard" && (
-              <ClipboardView
-                settings={settings}
-                feedback={feedback}
-                onSave={saveSettings}
-                onError={(message) =>
-                  pushToast("Something went wrong", humanizeError(message), "danger")
-                }
-              />
-            )}
-
-            {tab === "devices" && (
-              <DevicesView
-                peers={peers}
-                quickSharePeers={quickSharePeers}
-                feedback={feedback}
-                onQuickShareSend={(peer) => void tapQuickSharePeer(peer)}
-                onPairNew={() => {
-                  setPendingPairSas(null);
-                  setPairPrefill(null);
-                  setPairOpen(true);
-                }}
-                onPairDiscovered={(peer) => {
-                  setPendingPairSas(null);
-                  setPairPrefill({
-                    endpointId: peer.endpoint_id,
-                    name: peer.name,
-                  });
-                  setPairOpen(true);
-                }}
-                onConnectManual={connectManualPeer}
-                onRemove={(peer) => void removePeer(peer)}
-              />
-            )}
-
-            {tab === "studio" && (
-              <Suspense
-                fallback={
-                  <div className="m3-card loading-card">
-                    <NewtonsCradle size={40} label="Loading studio" />
-                    Loading customization studio…
-                  </div>
-                }
-              >
-                <StudioView
-                  settings={settings}
-                  feedback={feedback}
-                  updater={updater}
-                  onSave={saveSettings}
-                  onError={(message) =>
-                    pushToast(
-                      "Something went wrong",
-                      humanizeError(message),
-                      "danger",
-                    )
-                  }
-                />
-              </Suspense>
-            )}
-          </div>
-        </main>
-      </div>
-
-      <TransferBanner
-        transfer={currentTransfer}
-        pin={
-          outboundPin &&
-          currentTransfer &&
-          outboundPin.transfer_id === currentTransfer.transfer_id
-            ? outboundPin.pin
-            : null
-        }
-        onCancel={(transferId) => void cancelTransfer(transferId)}
+      <DockNavigation
+        activeTab={tab}
+        stagedCount={staged.length}
+        pairedCount={pairedCount}
+        os={identity.os}
+        onTabChange={(next) => {
+          if (next !== tab) feedback.tap();
+          setTab(next);
+        }}
       />
 
-      <UpdateBanner updater={updater} raised={Boolean(currentTransfer)} />
+      <div className="app-scroll" ref={scrollRef}>
+        <div className="app-body">
+          <main className="app-main" id="main">
+            <div className="view-host">
+              {tab === "send" && (
+                <SendView
+                  peers={peers}
+                  quickSharePeers={quickSharePeers}
+                  staged={staged}
+                  totalSize={stagedSize}
+                  measuring={measuring}
+                  busyPeerId={busyPeerId}
+                  feedback={feedback}
+                  onAddPaths={addPaths}
+                  onRemoveStaged={removeStaged}
+                  onClearStaged={clearStaged}
+                  onPeerTap={(peer) => void tapPeer(peer)}
+                  onQuickShareTap={(peer) => void tapQuickSharePeer(peer)}
+                  onSendSnippet={sendSnippet}
+                  onSendAll={() => void sendToAll()}
+                  incomingText={sharedText}
+                  onIncomingTextApplied={() => setSharedText(null)}
+                  onNotice={(title, detail) => pushToast(title, detail)}
+                  onError={(message) =>
+                    pushToast("Something went wrong", humanizeError(message), "danger")
+                  }
+                />
+              )}
+
+              {tab === "receive" && (
+                <ReceiveView
+                  identity={identity}
+                  theme={settings.theme}
+                  history={history}
+                  historyLoading={historyLoading}
+                  clearingHistory={clearingHistory}
+                  feedback={feedback}
+                  phoneNotifications={phoneNotifications}
+                  mutedNotificationApps={settings.muted_notification_apps}
+                  onClearNotifications={() => void clearPhoneNotifications()}
+                  onMuteApp={muteNotificationApp}
+                  onUnmuteApp={unmuteNotificationApp}
+                  onClearHistory={() => void clearHistory()}
+                  onError={(message) =>
+                    pushToast("Something went wrong", humanizeError(message), "danger")
+                  }
+                />
+              )}
+
+              {tab === "clipboard" && (
+                <ClipboardView
+                  settings={settings}
+                  feedback={feedback}
+                  onSave={saveSettings}
+                  onError={(message) =>
+                    pushToast("Something went wrong", humanizeError(message), "danger")
+                  }
+                />
+              )}
+
+              {tab === "devices" && (
+                <DevicesView
+                  peers={peers}
+                  quickSharePeers={quickSharePeers}
+                  feedback={feedback}
+                  onQuickShareSend={(peer) => void tapQuickSharePeer(peer)}
+                  onPairNew={() => {
+                    setPendingPairSas(null);
+                    setPairPrefill(null);
+                    setPairOpen(true);
+                  }}
+                  onPairDiscovered={(peer) => {
+                    setPendingPairSas(null);
+                    setPairPrefill({
+                      endpointId: peer.endpoint_id,
+                      name: peer.name,
+                    });
+                    setPairOpen(true);
+                  }}
+                  onConnectManual={connectManualPeer}
+                  onRemove={(peer) => void removePeer(peer)}
+                />
+              )}
+
+              {tab === "studio" && (
+                <Suspense
+                  fallback={
+                    <div className="m3-card loading-card">
+                      <NewtonsCradle size={40} label="Loading studio" />
+                      Loading customization studio…
+                    </div>
+                  }
+                >
+                  <StudioView
+                    settings={settings}
+                    feedback={feedback}
+                    updater={updater}
+                    onSave={saveSettings}
+                    onError={(message) =>
+                      pushToast(
+                        "Something went wrong",
+                        humanizeError(message),
+                        "danger",
+                      )
+                    }
+                  />
+                </Suspense>
+              )}
+            </div>
+          </main>
+        </div>
+      </div>
+
+      <ProgressiveBlur position="bottom" />
+
+      <div className="floating-hud">
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        <UpdateBanner updater={updater} raised={Boolean(currentTransfer)} />
+        <TransferBanner
+          transfer={currentTransfer}
+          pin={
+            outboundPin &&
+            currentTransfer &&
+            outboundPin.transfer_id === currentTransfer.transfer_id
+              ? outboundPin.pin
+              : null
+          }
+          onCancel={(transferId) => void cancelTransfer(transferId)}
+        />
+      </div>
 
       {snippets[0] && (
         <SnippetCard
@@ -1858,8 +1949,6 @@ export default function App() {
           }
         />
       )}
-
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
       {pairOpen && (
         <Suspense fallback={null}>
@@ -1911,6 +2000,7 @@ function BootScreen({
 }) {
   return (
     <div className="boot-screen">
+      <div className="boot-drag-region" data-tauri-drag-region aria-hidden />
       <div className="boot-grain" aria-hidden />
       <div className="boot-content">
         <span className="boot-mark" aria-hidden>

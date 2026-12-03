@@ -1,7 +1,6 @@
 <!doctype html>
 <html
   lang="en"
-  style="background: #141413; color: #f4f3ef"
   data-theme="eink-paper"
   data-shape="pill"
   data-surface="tonal"
@@ -34,8 +33,11 @@
     <style>
       html,
       body {
-        background: #141413;
-        color: #f4f3ef;
+        margin: 0;
+        background: #f4f3ef;
+        color: #141413;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: manipulation;
       }
       #boot-error {
         margin: 0;
@@ -47,6 +49,8 @@
         color: #f4f3ef;
         background: #141413;
         border-left: 3px solid #f4f3ef;
+        -webkit-user-select: text;
+        user-select: text;
       }
     </style>
     <!-- External, because the CSP forbids inline scripts. -->

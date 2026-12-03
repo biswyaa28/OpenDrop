@@ -102,7 +102,7 @@ export const THEMES: ThemeOption[] = [
     preview: {
       canvas: "#FFFFFF",
       surface: "#FFFFFF",
-      surfaceAlt: "#FFFFFF",
+      surfaceAlt: "#E2E2E2",
       ink: "#000000",
       accent: "#000000",
       accentInk: "#FFFFFF",

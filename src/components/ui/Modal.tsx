@@ -13,11 +13,15 @@ let openModals = 0;
 const closeStack: Array<() => void> = [];
 
 function handleEscape(event: KeyboardEvent) {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  const top = closeStack[closeStack.length - 1];
+  if (!top) return;
   // Only the topmost sheet answers, so Escape never closes the wrong one.
   // Exactly one listener is bound no matter how many sheets are stacked,
   // otherwise every mounted sheet would answer the same keydown.
-  closeStack[closeStack.length - 1]?.();
+  event.preventDefault();
+  event.stopPropagation();
+  top();
 }
 
 function pushModal(onClose: () => void) {
@@ -98,15 +102,16 @@ export default function Modal({
       >
         {variant === "sheet" && <span className="m3-sheet-handle" aria-hidden />}
         <header className="m3-modal-header">
-          <div>
+          <div className="m3-modal-heading">
             <h2 className="m3-modal-title">{title}</h2>
             {subtitle && <p className="m3-modal-subtitle">{subtitle}</p>}
           </div>
           <button
             type="button"
-            className="m3-icon-button"
+            className="m3-icon-button m3-modal-close"
             onClick={onClose}
             aria-label="Close"
+            data-tauri-drag-region="false"
           >
             <X size={18} />
           </button>
