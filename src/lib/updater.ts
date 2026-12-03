@@ -164,7 +164,14 @@ type InstallLaunchResult =
  */
 function androidInstaller(): AndroidInstallerBridge | undefined {
   if (typeof window === "undefined") return undefined;
-  return window.__opendropNative ?? window.OpenDropAndroid;
+  // `__opendropNative` can be replaced with a plain callback object when the
+  // Java-backed one rejects new properties, so prefer whichever carrier
+  // actually exposes the installer instead of returning a method-less object.
+  const callbacks = window.__opendropNative;
+  const native = window.OpenDropAndroid;
+  if (callbacks?.installApk) return callbacks;
+  if (native) return native;
+  return callbacks;
 }
 
 /**
@@ -175,8 +182,8 @@ function androidInstaller(): AndroidInstallerBridge | undefined {
  * the user never sees a generic failure with no cause.
  */
 function launchAndroidInstaller(apkPath: string): InstallLaunchResult {
-  const install = androidInstaller()?.installApk;
-  if (!install) {
+  const installer = androidInstaller();
+  if (!installer?.installApk) {
     return {
       launched: false,
       message:
@@ -184,7 +191,9 @@ function launchAndroidInstaller(apkPath: string): InstallLaunchResult {
     };
   }
   try {
-    const result = install(apkPath);
+    // Keep the receiver attached: Chromium WebView throws "Java bridge method
+    // can't be invoked on a non-injected object" for a detached bridge method.
+    const result = installer.installApk(apkPath);
     // Empty string is the current shell's success value; older shells answer
     // with `true`. Any other string is a user-facing failure.
     if (result === true || result === "") return { launched: true };
