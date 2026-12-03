@@ -25,7 +25,6 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
-import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
@@ -40,8 +39,6 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -288,9 +285,6 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  /** Latest CSS inset assignment script, replayed if insets arrive before page load. */
-  private var lastInsetsScript: String? = null
-
   /**
    * Android 10+ only delivers clipboard changes to the focused app. A clip
    * copied while OpenDrop was in the background therefore shows up here on the
@@ -298,10 +292,7 @@ class MainActivity : TauriActivity() {
    */
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
-    if (hasFocus) {
-      forwardClipboardText(readClipboardText())
-      lastInsetsScript?.let { script -> webView?.evaluateJavascript(script, null) }
-    }
+    if (hasFocus) forwardClipboardText(readClipboardText())
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -316,8 +307,6 @@ class MainActivity : TauriActivity() {
     } catch (err: Exception) {
       Log.w(TAG, "Could not configure WebView debugging", err)
     }
-    configureNativeWebViewErgonomics(webView)
-    configureWindowInsets(webView)
     // Do not replace webView.webViewClient: Tauri's https://tauri.localhost/
     // asset loader depends on it.
     // One instance answers under both names: `OpenDropAndroid` is the app's own
@@ -329,58 +318,6 @@ class MainActivity : TauriActivity() {
     configureMediaCapture(webView)
     // Replay notifications/clips captured while the WebView was rebuilding.
     OpenDropBridge.attach(this)
-  }
-
-  /**
-   * Strip browser-like overscroll glow and native WebView scrollbars so the
-   * surface behaves like a native Android screen.
-   */
-  private fun configureNativeWebViewErgonomics(webView: WebView) {
-    webView.overScrollMode = View.OVER_SCROLL_NEVER
-    webView.isVerticalScrollBarEnabled = false
-    webView.isHorizontalScrollBarEnabled = false
-  }
-
-  /**
-   * Mirror Android 15/16 edge-to-edge system-bar, cutout, and IME insets into
-   * CSS custom properties (`--android-inset-*`, `--android-ime-bottom`) in CSS
-   * pixels (`dp`). CSS combines these with `env(safe-area-inset-*)` via `max()`
-   * so devices whose WebView omits `env(safe-area-inset-*)` never overlap the
-   * status bar or gesture bar, while newer WebViews never double-pad.
-   */
-  private fun configureWindowInsets(webView: WebView) {
-    ViewCompat.setOnApplyWindowInsetsListener(webView) { view, windowInsets ->
-      val density = resources.displayMetrics.density.coerceAtLeast(1f)
-      val bars =
-        windowInsets.getInsets(
-          WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
-        )
-      val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-      val top = "%.1f".format(java.util.Locale.US, bars.top / density)
-      val bottom = "%.1f".format(java.util.Locale.US, bars.bottom / density)
-      val left = "%.1f".format(java.util.Locale.US, bars.left / density)
-      val right = "%.1f".format(java.util.Locale.US, bars.right / density)
-      val imeBottom =
-        "%.1f".format(
-          java.util.Locale.US,
-          (ime.bottom - bars.bottom).coerceAtLeast(0) / density,
-        )
-      val script =
-        "(function(){var s=document.documentElement&&document.documentElement.style;" +
-          "if(!s)return;" +
-          "s.setProperty('--android-inset-top','${top}px');" +
-          "s.setProperty('--android-inset-bottom','${bottom}px');" +
-          "s.setProperty('--android-inset-left','${left}px');" +
-          "s.setProperty('--android-inset-right','${right}px');" +
-          "s.setProperty('--android-ime-bottom','${imeBottom}px');" +
-          "})();"
-      lastInsetsScript = script
-      view.post { webView.evaluateJavascript(script, null) }
-      windowInsets
-    }
-    ViewCompat.requestApplyInsets(webView)
-    webView.postDelayed({ lastInsetsScript?.let { webView.evaluateJavascript(it, null) } }, 220L)
-    webView.postDelayed({ lastInsetsScript?.let { webView.evaluateJavascript(it, null) } }, 650L)
   }
 
   override fun onDestroy() {

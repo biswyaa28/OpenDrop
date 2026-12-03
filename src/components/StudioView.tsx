@@ -215,7 +215,6 @@ export default function StudioView({
                 </span>
                 <span className="theme-card-copy">
                   <strong>{theme.name}</strong>
-                  <span>{theme.tagline}</span>
                 </span>
                 {active && (
                   <span className="theme-check" aria-hidden>
@@ -303,7 +302,6 @@ export default function StudioView({
               className="m3-input"
               value={deviceName}
               maxLength={64}
-              enterKeyHint="done"
               onChange={(event) => setDeviceName(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") saveName();

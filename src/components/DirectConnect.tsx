@@ -104,9 +104,7 @@ export default function DirectConnect({ info, onConnect, onConnected }: DirectCo
               <span className={`reach-badge ${entry.kind === "tailscale" ? "is-wan" : "is-lan"}`}>
                 {entry.kind === "tailscale" ? "TAILSCALE" : "LAN"}
               </span>
-              <code className="direct-address" title={entry.address}>
-                {entry.address}
-              </code>
+              <code className="direct-address">{entry.address}</code>
               <button
                 type="button"
                 className="m3-text-button direct-copy"
@@ -145,7 +143,6 @@ export default function DirectConnect({ info, onConnect, onConnected }: DirectCo
               info ? `100.64.1.2:${info.default_port}` : "100.64.1.2:53317"
             }
             inputMode="url"
-            enterKeyHint="go"
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}

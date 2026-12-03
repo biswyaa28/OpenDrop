@@ -53,7 +53,7 @@ const LIVE_SCOPE_OPTIONS: { id: string; label: string }[] = [
  * Clipboard sync controls and the recent clips that crossed the network.
  *
  * The list is a view over the engine's in-memory log, so it starts empty after
- * every launch; nothing here is persisted unless Keep History is enabled.
+ * every launch; nothing here is persisted.
  */
 export default function ClipboardView({
   settings,
@@ -146,7 +146,7 @@ export default function ClipboardView({
 
   return (
     <div className="view-stack clipboard-view">
-      <section className="m3-card clipboard-controls-card">
+      <section className="m3-card">
         <div className="section-heading">
           <div className="heading-with-icon">
             <ClipboardList size={18} aria-hidden />
@@ -262,14 +262,12 @@ export default function ClipboardView({
         {loadError ? (
           <div className="history-empty">
             <TriangleAlert size={20} />
-            <strong>Could not load clips</strong>
             <p>{loadError}</p>
           </div>
         ) : entries.length === 0 ? (
           <div className="history-empty">
             <ClipboardList size={20} />
-            <strong>No synced clips yet</strong>
-            <p>Text copied between your devices appears here during this session.</p>
+            <p>No clips yet</p>
           </div>
         ) : (
           <ul className="clip-list">
