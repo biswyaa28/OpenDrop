@@ -504,7 +504,7 @@ export default function PairModal({
           </div>
 
           <div className="identity-details">
-            <span className="identity-name">
+            <span className="identity-name" title={identity?.device_name}>
               {identity?.device_name ?? "Connecting to engine…"}
             </span>
             <span className="identity-os">
@@ -559,6 +559,7 @@ export default function PairModal({
               onChange={(event) => setNickname(event.target.value)}
               placeholder="Studio Mac"
               maxLength={64}
+              enterKeyHint="done"
             />
           </label>
           {error && (

@@ -232,7 +232,7 @@ export default function ReceiveView({
         </div>
 
         <div className="identity-details">
-          <span className="identity-name">
+          <span className="identity-name" title={identity?.device_name}>
             {identity?.device_name ?? "Connecting…"}
           </span>
           <span className="identity-os">
@@ -254,232 +254,73 @@ export default function ReceiveView({
         </button>
       </section>
 
-      <section className="m3-card phone-feed-card">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <Bell size={17} />
-            <h2>Notifications</h2>
-          </div>
-          {visibleNotifications.length > 0 && (
-            <button
-              type="button"
-              className="m3-text-button danger-text"
-              onClick={onClearNotifications}
-            >
-              <Trash2 size={13} />
-              Clear All
-            </button>
-          )}
-        </div>
-
-        {visibleNotifications.length === 0 ? (
-          <div className="history-empty">
-            <Bell size={20} />
-            <p>No notifications</p>
-          </div>
-        ) : (
-          <ul className="phone-feed-list">
-            {visibleNotifications.map((notification) => {
-              const copiedNotification =
-                copiedNotificationId === notification.id;
-              return (
-                <li className="phone-feed-row" key={notification.id}>
-                  <span className="phone-app-badge" aria-hidden>
-                    {appInitials(notification.app_name)}
-                  </span>
-                  <div className="phone-feed-main">
-                    <div className="phone-feed-title">
-                      <strong>{notification.app_name}</strong>
-                      <span className="phone-feed-time">
-                        {relativeTime(notification.timestamp)}
-                      </span>
-                    </div>
-                    {notification.title && (
-                      <span className="phone-feed-subject">
-                        {notification.title}
-                      </span>
-                    )}
-                    {notification.text && (
-                      <span className="phone-feed-text">
-                        {notification.text}
-                      </span>
-                    )}
-                  </div>
-                  <div className="phone-feed-actions">
-                    <button
-                      type="button"
-                      className="m3-icon-button"
-                      onClick={() => void copyNotification(notification)}
-                      title="Copy message"
-                      aria-label={`Copy notification from ${notification.app_name}`}
-                    >
-                      {copiedNotification ? (
-                        <Check size={15} />
-                      ) : (
-                        <Copy size={15} />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      className="m3-icon-button"
-                      onClick={() => onMuteApp(notification.package_name)}
-                      title={`Mute ${notification.app_name}`}
-                      aria-label={`Mute notifications from ${notification.app_name}`}
-                    >
-                      <BellOff size={15} />
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-
-        {mutedNotificationApps.length > 0 && (
-          <div className="muted-apps">
-            <span className="muted-apps-label">Muted</span>
-            {mutedNotificationApps.map((packageName) => (
+      <div className="receive-feed-column">
+        <section className="m3-card phone-feed-card">
+          <div className="section-heading">
+            <div className="heading-with-icon">
+              <Bell size={17} />
+              <h2>Notifications</h2>
+            </div>
+            {visibleNotifications.length > 0 && (
               <button
-                key={packageName}
                 type="button"
-                className="filter-chip"
-                onClick={() => onUnmuteApp(packageName)}
-                title={`Unmute ${packageName}`}
+                className="m3-text-button danger-text"
+                onClick={onClearNotifications}
               >
-                {packageName} · Unmute
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="m3-card history-card">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <History size={17} />
-            <h2>History</h2>
-          </div>
-          {history.length > 0 && (
-            <button
-              type="button"
-              className="m3-text-button danger-text"
-              onClick={onClearHistory}
-              disabled={clearingHistory}
-            >
-              {clearingHistory ? (
-                <Loader2 size={13} className="spin" />
-              ) : (
                 <Trash2 size={13} />
-              )}
-              Clear
-            </button>
-          )}
-        </div>
-
-        <div className="history-controls">
-          <div className="filter-chips" role="group" aria-label="Filter history">
-            {FILTERS.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                className={`filter-chip ${filter === entry.id ? "is-active" : ""}`}
-                aria-pressed={filter === entry.id}
-                onClick={() => {
-                  feedback.tap();
-                  setFilter(entry.id);
-                }}
-              >
-                {entry.label}
+                Clear All
               </button>
-            ))}
+            )}
           </div>
-          <label className="history-search">
-            <Search size={14} aria-hidden />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search"
-              aria-label="Search transfer history"
-            />
-          </label>
-        </div>
 
-        {historyLoading ? (
-          <div className="history-empty">
-            <NewtonsCradle size={34} label="Loading transfer history" />
-            Loading…
-          </div>
-        ) : history.length === 0 ? (
-          <div className="history-empty">
-            <History size={20} />
-            <p>No transfers yet</p>
-          </div>
-        ) : visible.length === 0 ? (
-          <div className="history-empty">
-            <Search size={20} />
-            <p>
-              {needle
-                ? `No transfers match “${query.trim()}”.`
-                : "No transfers match this filter."}
-            </p>
-          </div>
-        ) : (
-          <ul className="history-list">
-            {visible.map(({ record, itemTitle, itemNames, extraItems }) => {
-              const Icon =
-                record.direction === "receive" ? ArrowDownLeft : ArrowUpRight;
-              const busy = openingId === record.transfer_id;
-              return (
-                <li className="history-row" key={`${record.transfer_id}-${record.direction}`}>
-                  <span className={`history-icon ${record.status}`}>
-                    <Icon size={16} />
-                  </span>
-                  <div className="history-main">
-                    <div className="history-title">
-                      <strong>{statusLabel(record)}</strong>
-                      <span className={`history-status ${record.status}`}>
-                        {record.status}
-                      </span>
-                    </div>
-                    <span className="history-meta">
-                      {record.peer_name} · {record.items.length} item
-                      {record.items.length === 1 ? "" : "s"} ·{" "}
-                      {formatBytes(record.total_size)} ·{" "}
-                      {relativeTime(record.timestamp)}
+          {visibleNotifications.length === 0 ? (
+            <div className="history-empty">
+              <Bell size={20} />
+              <strong>No mirrored notifications</strong>
+              <p>Messages and OTPs from paired Android phones appear here.</p>
+            </div>
+          ) : (
+            <ul className="phone-feed-list">
+              {visibleNotifications.map((notification) => {
+                const copiedNotification =
+                  copiedNotificationId === notification.id;
+                return (
+                  <li className="phone-feed-row" key={notification.id}>
+                    <span className="phone-app-badge" aria-hidden>
+                      {appInitials(notification.app_name)}
                     </span>
-                    {record.items.length > 0 && (
-                      <span className="history-item-names" title={itemTitle}>
-                        {itemNames}
-                        {extraItems > 0 ? ` +${extraItems}` : ""}
-                      </span>
-                    )}
-                    {record.preview && (
-                      <span className="history-preview" title={record.preview}>
-                        “{record.preview}”
-                      </span>
-                    )}
-                  </div>
-                  {record.saved_path ? (
-                    <div className="history-actions">
+                    <div className="phone-feed-main">
+                      <div className="phone-feed-title">
+                        <strong title={notification.app_name}>
+                          {notification.app_name}
+                        </strong>
+                        <span className="phone-feed-time">
+                          {relativeTime(notification.timestamp)}
+                        </span>
+                      </div>
+                      {notification.title && (
+                        <span
+                          className="phone-feed-subject"
+                          title={notification.title}
+                        >
+                          {notification.title}
+                        </span>
+                      )}
+                      {notification.text && (
+                        <span className="phone-feed-text">
+                          {notification.text}
+                        </span>
+                      )}
+                    </div>
+                    <div className="phone-feed-actions">
                       <button
                         type="button"
                         className="m3-icon-button"
-                        onClick={() => void openRecord(record, false)}
-                        disabled={busy}
-                        title="Open"
-                        aria-label={`Open ${record.peer_name} transfer`}
+                        onClick={() => void copyNotification(notification)}
+                        title="Copy message"
+                        aria-label={`Copy notification from ${notification.app_name}`}
                       >
-                        {busy ? <Loader2 size={14} className="spin" /> : <ArrowUpRight size={15} />}
-                      </button>
-                      <button
-                        type="button"
-                        className="m3-icon-button"
-                        onClick={() => void copyRecordPath(record)}
-                        title="Copy path"
-                        aria-label={`Copy path for ${record.peer_name} transfer`}
-                      >
-                        {copiedPathId === record.transfer_id ? (
+                        {copiedNotification ? (
                           <Check size={15} />
                         ) : (
                           <Copy size={15} />
@@ -488,23 +329,192 @@ export default function ReceiveView({
                       <button
                         type="button"
                         className="m3-icon-button"
-                        onClick={() => void openRecord(record, true)}
-                        disabled={busy}
-                        title="Show in Folder"
-                        aria-label={`Show ${record.peer_name} transfer in folder`}
+                        onClick={() => onMuteApp(notification.package_name)}
+                        title={`Mute ${notification.app_name}`}
+                        aria-label={`Mute notifications from ${notification.app_name}`}
                       >
-                        <FolderOpen size={15} />
+                        <BellOff size={15} />
                       </button>
                     </div>
-                  ) : (
-                    <span className="history-no-path">No local file</span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {mutedNotificationApps.length > 0 && (
+            <div className="muted-apps">
+              <span className="muted-apps-label">Muted</span>
+              {mutedNotificationApps.map((packageName) => (
+                <button
+                  key={packageName}
+                  type="button"
+                  className="filter-chip"
+                  onClick={() => onUnmuteApp(packageName)}
+                  title={`Unmute ${packageName}`}
+                >
+                  <span>{packageName} · Unmute</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="m3-card history-card">
+          <div className="section-heading">
+            <div className="heading-with-icon">
+              <History size={17} />
+              <h2>History</h2>
+            </div>
+            {history.length > 0 && (
+              <button
+                type="button"
+                className="m3-text-button danger-text"
+                onClick={onClearHistory}
+                disabled={clearingHistory}
+              >
+                {clearingHistory ? (
+                  <Loader2 size={13} className="spin" />
+                ) : (
+                  <Trash2 size={13} />
+                )}
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div className="history-controls">
+            <div className="filter-chips" role="group" aria-label="Filter history">
+              {FILTERS.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className={`filter-chip ${filter === entry.id ? "is-active" : ""}`}
+                  aria-pressed={filter === entry.id}
+                  onClick={() => {
+                    feedback.tap();
+                    setFilter(entry.id);
+                  }}
+                >
+                  {entry.label}
+                </button>
+              ))}
+            </div>
+            <label className="history-search">
+              <Search size={14} aria-hidden />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search files, devices, or snippets…"
+                aria-label="Search transfer history"
+              />
+            </label>
+          </div>
+
+          {historyLoading ? (
+            <div className="history-empty">
+              <NewtonsCradle size={34} label="Loading transfer history" />
+              <span>Loading…</span>
+            </div>
+          ) : history.length === 0 ? (
+            <div className="history-empty">
+              <History size={20} />
+              <strong>No transfers yet</strong>
+              <p>Completed and incoming transfers are logged locally here.</p>
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="history-empty">
+              <Search size={20} />
+              <strong>No matching transfers</strong>
+              <p>
+                {needle
+                  ? `Nothing matches “${query.trim()}”.`
+                  : "No transfers match this filter."}
+              </p>
+            </div>
+          ) : (
+            <ul className="history-list">
+              {visible.map(({ record, itemTitle, itemNames, extraItems }) => {
+                const Icon =
+                  record.direction === "receive" ? ArrowDownLeft : ArrowUpRight;
+                const busy = openingId === record.transfer_id;
+                return (
+                  <li className="history-row" key={`${record.transfer_id}-${record.direction}`}>
+                    <span className={`history-icon ${record.status}`}>
+                      <Icon size={16} />
+                    </span>
+                    <div className="history-main">
+                      <div className="history-title">
+                        <strong>{statusLabel(record)}</strong>
+                        <span className={`history-status ${record.status}`}>
+                          {record.status}
+                        </span>
+                      </div>
+                      <span className="history-meta">
+                        {record.peer_name} · {record.items.length} item
+                        {record.items.length === 1 ? "" : "s"} ·{" "}
+                        {formatBytes(record.total_size)} ·{" "}
+                        {relativeTime(record.timestamp)}
+                      </span>
+                      {record.items.length > 0 && (
+                        <span className="history-item-names" title={itemTitle}>
+                          {itemNames}
+                          {extraItems > 0 ? ` +${extraItems}` : ""}
+                        </span>
+                      )}
+                      {record.preview && (
+                        <span className="history-preview" title={record.preview}>
+                          “{record.preview}”
+                        </span>
+                      )}
+                    </div>
+                    {record.saved_path ? (
+                      <div className="history-actions">
+                        <button
+                          type="button"
+                          className="m3-icon-button"
+                          onClick={() => void openRecord(record, false)}
+                          disabled={busy}
+                          title="Open"
+                          aria-label={`Open ${record.peer_name} transfer`}
+                        >
+                          {busy ? <Loader2 size={14} className="spin" /> : <ArrowUpRight size={15} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="m3-icon-button"
+                          onClick={() => void copyRecordPath(record)}
+                          title="Copy path"
+                          aria-label={`Copy path for ${record.peer_name} transfer`}
+                        >
+                          {copiedPathId === record.transfer_id ? (
+                            <Check size={15} />
+                          ) : (
+                            <Copy size={15} />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="m3-icon-button"
+                          onClick={() => void openRecord(record, true)}
+                          disabled={busy}
+                          title="Show in Folder"
+                          aria-label={`Show ${record.peer_name} transfer in folder`}
+                        >
+                          <FolderOpen size={15} />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="history-no-path">No local file</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

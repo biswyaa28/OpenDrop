@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -46,6 +46,7 @@ interface SendViewProps {
   /** Text handed over by the Android Share Sheet; opens Quick Text prefilled. */
   incomingText?: { id: number; text: string } | null;
   onIncomingTextApplied?: () => void;
+  onNotice?: (title: string, detail?: string) => void;
   onError: (message: string) => void;
 }
 
@@ -54,6 +55,51 @@ function initials(name: string): string {
   if (parts.length === 0) return "?";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
+
+function extractClipboardPaths(data: DataTransfer | null): string[] {
+  if (!data) return [];
+  const paths: string[] = [];
+
+  for (const file of Array.from(data.files ?? [])) {
+    const maybePath = (file as File & { path?: unknown }).path;
+    if (typeof maybePath === "string" && maybePath.trim()) {
+      paths.push(maybePath.trim());
+    }
+  }
+
+  const uriList = data.getData("text/uri-list");
+  if (uriList) {
+    for (const line of uriList.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || !trimmed.startsWith("file://")) {
+        continue;
+      }
+      try {
+        const parsed = new URL(trimmed);
+        let pathname = decodeURIComponent(parsed.pathname);
+        if (/^\/[A-Za-z]:\//.test(pathname)) {
+          pathname = pathname.slice(1);
+        }
+        if (pathname) paths.push(pathname);
+      } catch {
+        // Ignore malformed URIs.
+      }
+    }
+  }
+
+  return [...new Set(paths)];
 }
 
 export default function SendView({
@@ -73,6 +119,7 @@ export default function SendView({
   onSendAll,
   incomingText,
   onIncomingTextApplied,
+  onNotice,
   onError,
 }: SendViewProps) {
   const [dragging, setDragging] = useState(false);
@@ -84,6 +131,8 @@ export default function SendView({
   const [isNarrowScreen, setIsNarrowScreen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 768 : false,
   );
+  const lastPasteAtRef = useRef(0);
+  const quickInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -104,6 +153,83 @@ export default function SendView({
     setQuickOpen(true);
     onIncomingTextApplied?.();
   }, [incomingText, onIncomingTextApplied]);
+
+  // Desktop Cmd/Ctrl + V while viewing Send (outside text inputs and modals)
+  // stages copied Finder/Explorer file paths or opens Quick Text with pasted text.
+  const stagePastedText = useCallback(
+    (text: string) => {
+      if (!text.trim()) return;
+      lastPasteAtRef.current = Date.now();
+      setSnippetText(text);
+      setQuickOpen(true);
+      feedback.tap();
+      onNotice?.("Pasted into Quick Text", "Select a paired device to send.");
+      window.setTimeout(() => {
+        quickInputRef.current?.focus({ preventScroll: false });
+      }, 120);
+    },
+    [feedback, onNotice],
+  );
+
+  useEffect(() => {
+    let fallbackTimer: number | null = null;
+
+    const onPaste = (event: ClipboardEvent) => {
+      if (isEditableTarget(event.target)) return;
+      if (document.querySelector(".m3-scrim")) return;
+
+      const paths = extractClipboardPaths(event.clipboardData);
+      if (paths.length > 0) {
+        event.preventDefault();
+        lastPasteAtRef.current = Date.now();
+        feedback.tap();
+        onAddPaths(paths);
+        onNotice?.(
+          "Staged from clipboard",
+          paths.length === 1
+            ? "1 item is staged and ready to send."
+            : `${paths.length} items are staged and ready to send.`,
+        );
+        return;
+      }
+
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      if (text.trim()) {
+        event.preventDefault();
+        stagePastedText(text);
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector(".m3-scrim")) return;
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "v"
+      ) {
+        if (isEditableTarget(event.target)) return;
+        if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+        fallbackTimer = window.setTimeout(() => {
+          fallbackTimer = null;
+          if (Date.now() - lastPasteAtRef.current < 220) return;
+          void readText()
+            .then((text) => {
+              if (text && text.trim()) stagePastedText(text);
+            })
+            .catch(() => undefined);
+        }, 36);
+      }
+    };
+
+    window.addEventListener("paste", onPaste);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      window.removeEventListener("paste", onPaste);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [feedback, onAddPaths, onNotice, stagePastedText]);
 
   // Snippets are only accepted from paired devices, so an unpaired LAN peer
   // must never become the implicit recipient.
@@ -295,12 +421,17 @@ export default function SendView({
     );
   }
 
-  function renderPeerGrid(list: PeerDevice[], emptyCopy: string) {
+  function renderSavedGrid(list: PeerDevice[]) {
     if (list.length === 0) {
       return (
         <div className="peer-empty">
-          <Radar size={20} aria-hidden />
-          <p>{emptyCopy}</p>
+          <span className="empty-icon-box" aria-hidden>
+            <MonitorSmartphone size={18} />
+          </span>
+          <div className="peer-empty-copy">
+            <strong>No offline paired devices</strong>
+            <p>Paired devices stay reachable across networks and Tailscale.</p>
+          </div>
         </div>
       );
     }
@@ -311,9 +442,17 @@ export default function SendView({
   function renderNearbyGrid() {
     if (nearbyCount === 0) {
       return (
-        <div className="peer-empty">
-          <Radar size={20} aria-hidden />
-          <p>Scanning…</p>
+        <div className="peer-empty is-scanning">
+          <span className="scanning-beacon" aria-hidden>
+            <Radar size={17} />
+          </span>
+          <div className="peer-empty-copy">
+            <strong>Scanning local network…</strong>
+            <p>
+              Keep OpenDrop or Quick Share open on a nearby device to discover
+              it automatically.
+            </p>
+          </div>
         </div>
       );
     }
@@ -365,21 +504,31 @@ export default function SendView({
               {staged.length === 0
                 ? isMobileTarget
                   ? "Files & Folders"
-                  : "Drop files"
+                  : "Drop files or paste to stage"
                 : `${staged.length} item${staged.length === 1 ? "" : "s"} staged`}
             </strong>
             <span>
               {staged.length === 0
-                ? ""
+                ? isMobileTarget
+                  ? "Select items, then tap a nearby or paired device"
+                  : "Drag onto this surface, pick below, or press ⌘/Ctrl + V"
                 : `${formatBytes(totalSize)}${measuring ? " · measuring…" : ""}`}
             </span>
           </div>
           <div className="staging-actions">
-            <button type="button" className="m3-button m3-button-filled" onClick={() => void addFiles()}>
+            <button
+              type="button"
+              className="m3-button m3-button-filled"
+              onClick={() => void addFiles()}
+            >
               <Plus size={16} />
               Add Files
             </button>
-            <button type="button" className="m3-button m3-button-tonal" onClick={() => void addFolder()}>
+            <button
+              type="button"
+              className="m3-button m3-button-tonal"
+              onClick={() => void addFolder()}
+            >
               <FolderPlus size={16} />
               Add Folder
             </button>
@@ -444,6 +593,7 @@ export default function SendView({
           </span>
           <span className="quick-text-label">
             <strong>Quick Text</strong>
+            <span>Send a link, note, or sensitive snippet to a paired device</span>
           </span>
           <ChevronDown
             size={16}
@@ -455,11 +605,18 @@ export default function SendView({
           <div className="quick-text-body">
             <div className="quick-text-content">
               <textarea
+                ref={quickInputRef}
                 className="quick-text-input"
                 rows={3}
                 value={snippetText}
                 onChange={(event) => setSnippetText(event.target.value)}
-                placeholder="Message..."
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    event.preventDefault();
+                    void sendSnippet(snippetText);
+                  }
+                }}
+                placeholder="Type or paste a message…"
               />
 
               {pairedPeers.length > 0 && (
@@ -475,12 +632,13 @@ export default function SendView({
                       role="option"
                       aria-selected={snippetPeer?.endpoint_id === peer.endpoint_id}
                       className="quick-text-peer"
+                      title={peer.name}
                       onClick={() => {
                         feedback.tap();
                         setSnippetPeerId(peer.endpoint_id);
                       }}
                     >
-                      {peer.name}
+                      <span>{peer.name}</span>
                     </button>
                   ))}
                 </div>
@@ -492,7 +650,7 @@ export default function SendView({
                   checked={sensitive}
                   onChange={(event) => setSensitive(event.target.checked)}
                 />
-                <span>Sensitive</span>
+                <span>Sensitive (skip clipboard history)</span>
               </label>
 
               <div className="quick-text-actions">
@@ -524,30 +682,32 @@ export default function SendView({
         </div>
       </section>
 
-      <section className="m3-card peer-section">
-        <div className="section-heading">
-          <div className="radar-title">
-            <span className="radar-pulse" aria-hidden>
-              <span />
-              <span />
-            </span>
-            <h2>Nearby</h2>
+      <div className="send-peers-grid">
+        <section className="m3-card peer-section">
+          <div className="section-heading">
+            <div className="radar-title">
+              <span className="radar-pulse" aria-hidden>
+                <span />
+                <span />
+              </span>
+              <h2>Nearby</h2>
+            </div>
+            <span className="count-pill">{nearbyCount}</span>
           </div>
-          <span className="count-pill">{nearbyCount}</span>
-        </div>
-        {renderNearbyGrid()}
-      </section>
+          {renderNearbyGrid()}
+        </section>
 
-      <section className="m3-card peer-section">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <MonitorSmartphone size={18} aria-hidden />
-            <h2>Saved Devices</h2>
+        <section className="m3-card peer-section">
+          <div className="section-heading">
+            <div className="heading-with-icon">
+              <MonitorSmartphone size={18} aria-hidden />
+              <h2>Saved Devices</h2>
+            </div>
+            <span className="count-pill">{saved.length}</span>
           </div>
-          <span className="count-pill">{saved.length}</span>
-        </div>
-        {renderPeerGrid(saved, "No saved devices")}
-      </section>
+          {renderSavedGrid(saved)}
+        </section>
+      </div>
     </div>
   );
 }

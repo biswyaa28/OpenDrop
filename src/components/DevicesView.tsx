@@ -48,7 +48,7 @@ export default function DevicesView({
 
   return (
     <div className="view-stack devices-view">
-      <section className="m3-card devices-card">
+      <section className="m3-card devices-card devices-paired-card">
         <div className="section-heading">
           <div className="heading-with-icon">
             <MonitorSmartphone size={18} aria-hidden />
@@ -71,6 +71,10 @@ export default function DevicesView({
           <div className="devices-empty">
             <MonitorSmartphone size={24} />
             <strong>No paired devices</strong>
+            <p>
+              Pair with a QR code, Endpoint ID, or direct IP / Tailscale address
+              to transfer across any network.
+            </p>
             <button
               type="button"
               className="m3-button m3-button-tonal"
@@ -92,7 +96,7 @@ export default function DevicesView({
                 </span>
                 <div className="device-copy">
                   <div className="device-name-row">
-                    <strong>{peer.name}</strong>
+                    <strong title={peer.name}>{peer.name}</strong>
                     <span className={`reach-badge ${peer.is_nearby_lan ? "is-lan" : "is-wan"}`}>
                       {peer.is_nearby_lan ? (
                         <>
@@ -104,7 +108,10 @@ export default function DevicesView({
                     </span>
                   </div>
                   <span className="device-meta">
-                    {osLabel(peer.os)} · <code>{shortEndpoint(peer.endpoint_id)}</code>
+                    {osLabel(peer.os)} ·{" "}
+                    <code title={peer.endpoint_id}>
+                      {shortEndpoint(peer.endpoint_id)}
+                    </code>
                   </span>
                 </div>
                 {confirming === peer.endpoint_id ? (
@@ -152,12 +159,12 @@ export default function DevicesView({
         )}
       </section>
 
-      <section className="m3-card devices-card">
+      <section className="m3-card devices-card devices-direct-card">
         <DirectConnect info={direct} onConnect={onConnectManual} />
       </section>
 
       {nearbyCount > 0 && (
-        <section className="m3-card devices-card">
+        <section className="m3-card devices-card devices-nearby-card">
           <div className="section-heading">
             <div className="heading-with-icon">
               <Wifi size={18} aria-hidden />
@@ -173,7 +180,7 @@ export default function DevicesView({
                 </span>
                 <div className="device-copy">
                   <div className="device-name-row">
-                    <strong>{peer.name}</strong>
+                    <strong title={peer.name}>{peer.name}</strong>
                     {peer.source === "manual" ? (
                       <span className="reach-badge is-wan">
                         <Cable size={11} /> DIRECT
@@ -185,7 +192,10 @@ export default function DevicesView({
                     )}
                   </div>
                   <span className="device-meta">
-                    {osLabel(peer.os)} · <code>{shortEndpoint(peer.endpoint_id)}</code>
+                    {osLabel(peer.os)} ·{" "}
+                    <code title={peer.endpoint_id}>
+                      {shortEndpoint(peer.endpoint_id)}
+                    </code>
                   </span>
                 </div>
                 <button
@@ -212,7 +222,7 @@ export default function DevicesView({
                 </span>
                 <div className="device-copy">
                   <div className="device-name-row">
-                    <strong>{peer.name}</strong>
+                    <strong title={peer.name}>{peer.name}</strong>
                     <span className="mini-badge is-quickshare">QUICK SHARE</span>
                   </div>
                   <span className="device-meta">
