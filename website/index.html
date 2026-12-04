@@ -754,7 +754,7 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
     <a href="#security">Security</a>
   </nav>
   <div class="nav-actions">
-    <button class="icon-btn" id="cursorBtn" type="button" aria-pressed="false" aria-label="Custom cursor: off" title="Custom cursor">
+    <button class="icon-btn" id="cursorBtn" type="button" aria-pressed="true" aria-label="Custom cursor: on" title="Custom cursor">
       <svg class="motion-ico" viewBox="0 0 18 18" fill="currentColor" stroke="currentColor" stroke-width="0" aria-hidden="true">
         <mask id="lineMask">
           <rect fill="white" height="18" width="18"/>
@@ -2686,9 +2686,9 @@ if(gateSkip) gateSkip.addEventListener('click', unlockStage);
 
   var live = null;
 
-  /* off by default; the choice is remembered */
-  var enabled = false;
-  try{ enabled = localStorage.getItem('md-cursor') === 'on'; }catch(e){}
+  /* on by default; only an explicit "off" is remembered */
+  var enabled = true;
+  try{ if(localStorage.getItem('md-cursor') === 'off') enabled = false; }catch(e){}
 
   /* last mouse position, so the cursor appears instantly where the pointer is when switched on */
   var lastMouse = {x:0, y:0, ok:false};
