@@ -1,6 +1,6 @@
 [package]
 name = "opendrop"
-version = "0.1.1"
+version = "0.1.2"
 description = "Zero-infrastructure, cross-network P2P file and folder transfer"
 authors = ["OpenDrop"]
 license = "AGPL-3.0-only"

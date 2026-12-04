@@ -59,6 +59,11 @@ devices).
   internet).
 - Transfers are BLAKE3-verified and streamed directly between peers; text
   snippets and clipboard payloads ride the same encrypted channel.
+- Interrupted transfers resume from the last acknowledged byte: the receiver
+  keeps a verified `.opendrop.part` next to the final file and the sender
+  retries with exponential backoff, so a dropped Wi-Fi link does not start over.
+- Android promotes an active transfer to a foreground service with CPU and
+  Wi-Fi wake locks, so a locked screen or a backgrounded app keeps receiving.
 
 ## Development
 
@@ -84,9 +89,6 @@ npx tauri android build --apk --target aarch64
 ## Known limits
 
 - macOS and Android only (no iOS).
-- No resume/retry — an interrupted transfer restarts.
-- Android stops a transfer if the system kills the backgrounded process.
-- Reuse the same Android signing key across releases so installs can upgrade.
 
 ## License
 

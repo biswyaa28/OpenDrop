@@ -5,10 +5,11 @@ mod file_names;
 mod manual;
 mod models;
 mod p2p;
-mod staging;
-mod storage;
 #[cfg(desktop)]
 mod quickshare;
+mod resume;
+mod staging;
+mod storage;
 pub mod transport;
 
 #[cfg(target_os = "android")]

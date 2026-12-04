@@ -51,7 +51,7 @@ import {
   normalizeSelection,
   stagedDraft,
 } from "./utils/files";
-import { basename, humanizeError } from "./utils/format";
+import { basename, formatRate, humanizeError } from "./utils/format";
 import { isAndroid } from "./utils/open";
 import { useFeedback } from "./utils/feedback";
 import {
@@ -1611,9 +1611,13 @@ export default function App() {
         ? `Sending to ${peer}`
         : `Receiving from ${peer}`;
     const count = activeTransfer.item_count ?? 0;
+    const speed =
+      activeTransfer.status === "transferring" && activeTransfer.speed_bps > 0
+        ? ` · ${formatRate(activeTransfer.speed_bps)}`
+        : "";
     const detail = `${activeTransfer.file_name}${
       count > 1 ? ` · ${count} items` : ""
-    } · ${percent}%`;
+    } · ${percent}%${speed}`;
 
     const now = Date.now();
     if (!transferServiceActive.current) {

@@ -56,7 +56,8 @@ export default function TransferBanner({
   const cancellable =
     transfer.status === "preparing" ||
     transfer.status === "offering" ||
-    transfer.status === "transferring";
+    transfer.status === "transferring" ||
+    transfer.status === "reconnecting";
   const eta =
     transfer.status === "transferring"
       ? formatEta(transfer.total_bytes - transfer.bytes_transferred, transfer.speed_bps)
@@ -99,7 +100,9 @@ export default function TransferBanner({
                 ? incoming
                   ? "Receiving"
                   : "Sending"
-                : transfer.status === "completed"
+                : transfer.status === "reconnecting"
+                  ? "Reconnecting"
+                  : transfer.status === "completed"
                   ? incoming
                     ? "Received"
                     : "Sent"

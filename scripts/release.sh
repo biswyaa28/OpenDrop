@@ -49,6 +49,18 @@ if [[ ! -f src-tauri/gen/android/keystore.properties ]]; then
   exit 1
 fi
 
+# The persistent MonoDrop key is the only key that can upgrade an existing
+# install. Fail before a multi-minute build if it (or its password) is missing,
+# and never let Gradle fall back to a debug or freshly generated key.
+KEYSTORE_FILE="$(sed -n 's/^storeFile=//p' src-tauri/gen/android/keystore.properties | head -n 1)"
+KEYSTORE_FILE="${KEYSTORE_FILE:-$HOME/monodrop-release.keystore}"
+KEYSTORE_FILE="${KEYSTORE_FILE/#\~/$HOME}"
+if [[ ! -f "$KEYSTORE_FILE" ]]; then
+  echo "error: release keystore not found at $KEYSTORE_FILE" >&2
+  echo "       restore ~/monodrop-release.keystore (CN=MonoDrop) before releasing" >&2
+  exit 1
+fi
+
 # Optional shell file holding TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
 if [[ -f "$HOME/.tauri/opendrop.env" ]]; then
   # shellcheck disable=SC1090
@@ -72,11 +84,13 @@ function update(file, mutate) {
 function replace(file, pattern, replacement) {
   if (!fs.existsSync(file)) return;
   const text = fs.readFileSync(file, "utf8");
-  const next = text.replace(pattern, replacement);
-  if (next === text) {
+  if (!pattern.test(text)) {
     throw new Error(`version was not found in ${file}`);
   }
-  fs.writeFileSync(file, next);
+  const next = text.replace(pattern, replacement);
+  if (next !== text) {
+    fs.writeFileSync(file, next);
+  }
 }
 
 update("package.json", (pkg) => {
@@ -156,6 +170,83 @@ if [[ -z "$APK" || ! -f "$APK" ]]; then
   echo "error: no signed release APK was produced under src-tauri/gen/android" >&2
   exit 1
 fi
+
+# Android only accepts an update signed by the certificate that installed the
+# previous version. Compare the new APK against the last published release
+# before anything is uploaded: publishing a differently signed APK would strand
+# every existing install behind "App not installed".
+find_apksigner() {
+  if command -v apksigner >/dev/null 2>&1; then
+    command -v apksigner
+    return 0
+  fi
+  local root candidate
+  for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" \
+    "$HOME/Library/Android/sdk" \
+    "/opt/homebrew/share/android-commandlinetools" \
+    "/usr/local/share/android-commandlinetools"; do
+    [[ -n "$root" && -d "$root/build-tools" ]] || continue
+    candidate="$(find "$root/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+    if [[ -n "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+APKSIGNER="$(find_apksigner || true)"
+if [[ -z "$APKSIGNER" ]]; then
+  echo "error: apksigner was not found; install the Android build-tools" >&2
+  exit 1
+fi
+
+cert_sha256() {
+  "$APKSIGNER" verify --print-certs "$1" 2>/dev/null \
+    | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+    | head -n 1 \
+    | tr -d '\r'
+}
+
+cert_dn() {
+  "$APKSIGNER" verify --print-certs "$1" 2>/dev/null \
+    | sed -n 's/^Signer #1 certificate DN: //p' \
+    | head -n 1 \
+    | tr -d '\r'
+}
+
+BASELINE_TAG="${SIGNING_BASELINE_TAG:-v0.1.1}"
+BASELINE_DIR="$(mktemp -d)"
+if ! gh release download "$BASELINE_TAG" --repo "$REPO" \
+  --pattern '*android-arm64.apk' --dir "$BASELINE_DIR" >/dev/null 2>&1; then
+  rm -rf "$BASELINE_DIR"
+  echo "error: could not download the ${BASELINE_TAG} APK to compare signing certificates" >&2
+  exit 1
+fi
+BASELINE_APK="$(find "$BASELINE_DIR" -type f -name '*.apk' -print -quit)"
+NEW_CERT="$(cert_sha256 "$APK")"
+BASELINE_CERT="$(cert_sha256 "$BASELINE_APK")"
+rm -rf "$BASELINE_DIR"
+
+if [[ -z "$NEW_CERT" || -z "$BASELINE_CERT" ]]; then
+  echo "error: could not read the APK signing certificate" >&2
+  echo "       new=${NEW_CERT:-<none>} baseline=${BASELINE_CERT:-<none>}" >&2
+  exit 1
+fi
+if [[ "$NEW_CERT" != "$BASELINE_CERT" ]]; then
+  echo "error: APK signing certificate changed" >&2
+  echo "       ${BASELINE_TAG}: ${BASELINE_CERT}" >&2
+  echo "       new APK : ${NEW_CERT}" >&2
+  echo "       restore the MonoDrop keystore; this APK cannot upgrade existing installs" >&2
+  exit 1
+fi
+
+NEW_DN="$(cert_dn "$APK")"
+if [[ "$NEW_DN" != *"CN=MonoDrop"* ]]; then
+  echo "error: APK certificate DN is '${NEW_DN}', expected CN=MonoDrop" >&2
+  exit 1
+fi
+echo "    certificate ${NEW_CERT} (${NEW_DN}) matches ${BASELINE_TAG}"
 
 echo "==> Collecting release assets in ${OUT_DIR}"
 rm -rf "$OUT_DIR"

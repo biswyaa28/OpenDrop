@@ -20,14 +20,16 @@
 
     <!-- A foreground service keeps an active transfer alive when Samsung One UI
          suspends the WebView and background sockets on screen lock/app switch.
-         dataSync covers the QUIC socket; connectedDevice keeps OEM power
-         managers from treating the peer link as idle background work. -->
+         dataSync covers the QUIC socket and is the narrowest type Android
+         accepts for a network file transfer. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Android 13+ hides the ongoing transfer notification without this. It is
          requested on the first transfer and never blocks the transfer itself. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Keep the CPU and Wi-Fi radio awake while bytes are still moving; a
+         screen lock must not park the QUIC socket mid-file. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Android 11+ package visibility. Without this block the shell cannot see
          the system package installer: resolveActivity()/queryIntentActivities()
@@ -101,7 +103,7 @@
             android:name=".TransferForegroundService"
             android:label="OpenDrop Transfers"
             android:exported="false"
-            android:foregroundServiceType="dataSync|connectedDevice"
+            android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
 
         <!-- Notification mirroring: reads human-readable notifications from paired phones -->

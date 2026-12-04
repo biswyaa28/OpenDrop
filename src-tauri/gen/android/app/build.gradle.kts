@@ -17,8 +17,9 @@ val tauriProperties = Properties().apply {
 
 // Release signing credentials are never committed. `keystore.properties`
 // (git-ignored) takes precedence; OPENDROP_KEYSTORE_* environment variables are
-// the fallback for CI. With neither present the release build stays unsigned
-// instead of failing.
+// the fallback for CI. The persistent MonoDrop keystore is the default and the
+// only acceptable key: a missing file fails the release instead of silently
+// producing an unsigned or debug-signed APK that cannot upgrade an install.
 val keystoreProperties = Properties().apply {
     val propFile = file("../keystore.properties")
     if (propFile.exists()) {
@@ -32,9 +33,11 @@ fun signingValue(propertyName: String, vararg envNames: String): String? =
             System.getenv(name)?.takeIf { value -> value.isNotBlank() }
         }
 
+val persistentKeystore = File(System.getProperty("user.home"), "monodrop-release.keystore")
 val releaseStoreFile = signingValue("storeFile", "OPENDROP_KEYSTORE_FILE")
     ?.replace("~", System.getProperty("user.home"))
     ?.let(::File)
+    ?: persistentKeystore
 val releaseStorePassword = signingValue(
     "storePassword",
     "OPENDROP_KEYSTORE_PASSWORD",
@@ -47,10 +50,31 @@ val releaseKeyPassword = signingValue(
     "OPENDROP_KEYSTORE_KEY_PASSWORD",
 )
 
-val hasReleaseSigning = releaseStoreFile?.isFile == true &&
+val hasReleaseSigning = releaseStoreFile.isFile &&
     releaseStorePassword != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
+
+// Only a release task needs the key. Debug builds keep working on a machine
+// without it, but `assembleRelease`/`bundleRelease` must fail early instead of
+// falling back to the debug key or an unsigned artifact.
+val releaseRequested = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+if (releaseRequested && !releaseStoreFile.isFile) {
+    throw GradleException(
+        "Release signing keystore not found at ${releaseStoreFile.absolutePath}. " +
+            "Restore ~/monodrop-release.keystore (CN=MonoDrop); refusing to fall back " +
+            "to the debug key.",
+    )
+}
+if (releaseRequested && !hasReleaseSigning) {
+    throw GradleException(
+        "Release signing is incomplete: storePassword, keyAlias and keyPassword " +
+            "must all be set in src-tauri/gen/android/keystore.properties or the " +
+            "OPENDROP_KEYSTORE_* environment variables.",
+    )
+}
 
 android {
     compileSdk = 37

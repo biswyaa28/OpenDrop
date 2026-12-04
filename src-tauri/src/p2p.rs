@@ -67,6 +67,7 @@ use crate::{
         PairPendingEvent, PairRequestEvent, PeerDevice, PhoneNotification, TextSnippetEvent,
         TransferItem, TransferOffer, TransferProgressEvent, TransferRecord, now_millis, os_name,
     },
+    resume,
     storage::Storage,
 };
 
@@ -120,6 +121,15 @@ const OFFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(305);
 const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
+/// A dropped socket is retried four times with exponential backoff before the
+/// transfer is marked failed. 1 + 2 + 4 + 8 seconds keeps the whole budget
+/// around twenty seconds while leaving short Wi-Fi hiccups room to heal.
+const TRANSFER_MAX_RETRIES: u32 = 4;
+const RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
+/// Sidecar writes during a transfer are throttled: the final acknowledgement
+/// is persisted on every completed file, and a long single file only needs a
+/// checkpoint once a second.
+const RESUME_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
 /// How many files are read and hashed at once while preparing a send.
 const IMPORT_CONCURRENCY: usize = 8;
 /// Refuse an absurd selection instead of walking the disk for minutes.
@@ -270,6 +280,9 @@ pub struct ActiveTransfer {
     staged_paths: Vec<String>,
     /// Shared write end of the control stream, so a cancel can notify the peer.
     control: ControlStream,
+    /// Deterministic resume identity for a receive, used to delete `.part` and
+    /// `.meta` state when the user cancels explicitly.
+    resume_key: String,
 }
 
 struct PendingOffer {
@@ -318,6 +331,7 @@ impl ActiveTransfer {
             total_size: 0,
             staged_paths,
             control,
+            resume_key: String::new(),
         }
     }
 
@@ -328,6 +342,7 @@ impl ActiveTransfer {
         items: Vec<TransferItem>,
         total_size: u64,
         control: ControlStream,
+        resume_key: String,
     ) -> Self {
         Self {
             abort,
@@ -337,6 +352,7 @@ impl ActiveTransfer {
             total_size,
             staged_paths: Vec::new(),
             control,
+            resume_key,
         }
     }
 }
@@ -855,6 +871,11 @@ impl AppState {
 
         if active.direction == "send" {
             cleanup_staged_sources(self, &active.staged_paths);
+        } else if active.direction == "receive" {
+            // An explicit cancel must not leave a resumable `.part` behind: the
+            // user asked for the transfer to stop, not to continue later.
+            let destination = self.download_dir().await;
+            resume::cleanup_best_effort(&destination, &active.resume_key, &active.items).await;
         }
 
         emit_progress(
@@ -1122,6 +1143,10 @@ enum ControlMessage {
     OfferResponse {
         transfer_id: String,
         accepted: bool,
+        /// Bytes the receiver already holds in durable `.part` files. A retry
+        /// resumes from here instead of restarting at zero.
+        #[serde(default)]
+        resume_offset: u64,
     },
     TransferProgress {
         transfer_id: String,
@@ -1549,7 +1574,7 @@ impl ControlHandler {
         &self,
         connection: Connection,
         mut send: SendStream,
-        offer: TransferOffer,
+        mut offer: TransferOffer,
     ) -> Result<()> {
         let remote = connection.remote_id();
         let claimed: EndpointId = offer
@@ -1565,7 +1590,20 @@ impl ControlHandler {
 
         let settings = self.state.storage.settings().await;
         let trusted = self.state.storage.is_paired(&offer.sender_id).await;
-        let auto_accept = settings.auto_accept_trusted && trusted;
+        // A retry for the exact same sender + manifest may skip the approval
+        // sheet, but only while the durable `.part` state that proves the
+        // earlier approval still exists. Anything else is a fresh offer.
+        let resume_key = if offer.resume_key.trim().is_empty() {
+            resume::resume_key(&offer.sender_id, &offer.items)
+        } else {
+            offer.resume_key.clone()
+        };
+        let destination = self.state.download_dir().await;
+        let stored_meta = resume::load_meta(&destination, &resume_key, &offer.items).await;
+        let has_resume_state = stored_meta.is_some();
+        let resuming = offer.resume && has_resume_state;
+        let auto_accept = (settings.auto_accept_trusted && trusted) || resuming;
+        offer.resume_key = resume_key.clone();
 
         // A peer chooses the transfer id, so a second offer reusing a live one
         // would overwrite the first pending decision channel: the sheet the
@@ -1649,11 +1687,30 @@ impl ControlHandler {
             }
         };
 
+        let resume_offset = if accepted {
+            let durable = resume::part_offset(&destination, &offer.items);
+            // A retry also knows the highest offset the previous attempt
+            // acknowledged, even for bytes that are still only in the blob
+            // store. Report the larger value so the sender resumes its progress
+            // display instead of flashing back to zero.
+            if resuming {
+                stored_meta
+                    .map(|meta| meta.last_acknowledged_offset)
+                    .unwrap_or(durable)
+                    .max(durable)
+                    .min(offer.total_size)
+            } else {
+                durable
+            }
+        } else {
+            0
+        };
         write_message(
             &mut send,
             &ControlMessage::OfferResponse {
                 transfer_id: offer.transfer_id.clone(),
                 accepted,
+                resume_offset,
             },
         )
         .await?;
@@ -1796,6 +1853,7 @@ impl ControlHandler {
                 offer.items.clone(),
                 offer.total_size,
                 control,
+                resume_key,
             ),
         );
 
@@ -1910,6 +1968,30 @@ impl ControlHandler {
 
         let label = offer_label(offer);
         let conn_type = connection_type(connection);
+        let resume_key = if offer.resume_key.trim().is_empty() {
+            resume::resume_key(&offer.sender_id, &offer.items)
+        } else {
+            offer.resume_key.clone()
+        };
+
+        // Bytes already durable in `.part` files. This is what the handshake
+        // reported to the sender, and what the first progress event shows.
+        let resume_offset = resume::part_offset(&destination, &offer.items);
+        let meta = resume::ResumeMeta {
+            version: 1,
+            resume_key: resume_key.clone(),
+            transfer_id: offer.transfer_id.clone(),
+            sender_id: offer.sender_id.clone(),
+            total_size: offer.total_size,
+            last_acknowledged_offset: resume_offset,
+            items: offer.items.clone(),
+            collection_hash: ticket.hash().to_hex().to_string(),
+            created_at: now_millis(),
+            updated_at: now_millis(),
+        };
+        resume::save_meta(&destination, &meta)
+            .await
+            .context("saving receive resume state")?;
 
         emit_progress(
             &self.state,
@@ -1919,7 +2001,7 @@ impl ControlHandler {
                 peer_name: offer.sender_name.clone(),
                 item_count: offer.items.len(),
                 file_name: label.clone(),
-                bytes_transferred: 0,
+                bytes_transferred: resume_offset,
                 total_bytes: offer.total_size,
                 speed_bps: 0,
                 connection_type: conn_type.clone(),
@@ -1929,89 +2011,152 @@ impl ControlHandler {
         );
 
         let downloader = self.state.downloader();
-        // Open a batch for the whole download. GC only sees references, and a
-        // partially written blob has none yet, so without this a sweep landing
-        // mid-transfer can unlink the data underneath the downloader.
-        let _batch = self
-            .state
-            .store
-            .batch()
-            .await
-            .context("opening a blob batch for the download")?;
-        // Pin the collection before the first byte arrives: the store is free
-        // to garbage-collect unpinned data at any time, and the export below
-        // must not race that collection.
-        let _pin = self
-            .state
-            .store
-            .tags()
-            .temp_tag(request)
-            .await
-            .context("pinning incoming collection")?;
-        let mut stream = downloader
-            .download(request, Shuffled::new(vec![sender]))
-            .stream()
-            .await
-            .context("starting collection download")?;
-
         let mut last_time = Instant::now();
-        let mut last_bytes = 0u64;
+        let mut last_bytes = resume_offset;
+        let mut highest = resume_offset;
         let total = offer.total_size.max(1);
+        let mut checkpoint_at = Instant::now();
+        let mut meta = meta;
 
-        while let Some(item) = stream.next().await {
-            match item {
-                iroh_blobs::api::downloader::DownloadProgressItem::Progress(offset) => {
-                    let now = Instant::now();
-                    let done = offset.min(offer.total_size);
-                    if now.duration_since(last_time) >= PROGRESS_INTERVAL || done >= total {
-                        let elapsed = now.duration_since(last_time).as_secs_f64().max(0.001);
-                        let speed = ((done.saturating_sub(last_bytes)) as f64 / elapsed) as u64;
-                        last_time = now;
-                        last_bytes = done;
+        // Retry the transport, not the verification. Each new downloader stream
+        // asks the sender only for ranges the store is still missing, so the
+        // interrupted bytes are never fetched twice.
+        let mut attempt = 0u32;
+        loop {
+            let result: Result<()> = async {
+                // Open a batch for the download. GC only sees references, and a
+                // partially written blob has none yet, so without this a sweep
+                // landing mid-transfer can unlink the data underneath it.
+                let _batch = self
+                    .state
+                    .store
+                    .batch()
+                    .await
+                    .context("opening a blob batch for the download")?;
+                let _pin = self
+                    .state
+                    .store
+                    .tags()
+                    .temp_tag(request)
+                    .await
+                    .context("pinning incoming collection")?;
+                let mut stream = downloader
+                    .download(request, Shuffled::new(vec![sender]))
+                    .stream()
+                    .await
+                    .context("starting collection download")?;
 
-                        emit_progress(
-                            &self.state,
-                            TransferProgressEvent {
-                                transfer_id: offer.transfer_id.clone(),
-                                direction: "receive".into(),
-                                peer_name: offer.sender_name.clone(),
-                                item_count: offer.items.len(),
-                                file_name: label.clone(),
-                                bytes_transferred: done,
-                                total_bytes: offer.total_size,
-                                speed_bps: speed,
-                                connection_type: conn_type.clone(),
-                                status: "transferring".into(),
-                                error: None,
-                            },
-                        );
-                        // Progress ticks are best effort. A control stream that
-                        // is busy (a cancel is writing, or the peer stopped
-                        // reading) must never hold up the byte stream, so skip
-                        // the tick instead of awaiting the lock.
-                        if let Ok(mut guard) = control.try_lock()
-                            && let Some(stream) = guard.as_mut()
-                        {
-                            let _ = write_message(
-                                stream,
-                                &ControlMessage::TransferProgress {
-                                    transfer_id: offer.transfer_id.clone(),
-                                    bytes_transferred: done,
-                                    total_bytes: offer.total_size,
-                                    speed_bps: speed,
-                                },
-                            )
-                            .await;
+                while let Some(item) = stream.next().await {
+                    match item {
+                        iroh_blobs::api::downloader::DownloadProgressItem::Progress(offset) => {
+                            let now = Instant::now();
+                            // A retried stream starts its counter over. Never
+                            // move the bar backwards when that happens.
+                            let done = offset.min(offer.total_size).max(highest);
+                            highest = done;
+                            if now.duration_since(last_time) >= PROGRESS_INTERVAL || done >= total {
+                                let elapsed =
+                                    now.duration_since(last_time).as_secs_f64().max(0.001);
+                                let speed =
+                                    ((done.saturating_sub(last_bytes)) as f64 / elapsed) as u64;
+                                last_time = now;
+                                last_bytes = done;
+
+                                emit_progress(
+                                    &self.state,
+                                    TransferProgressEvent {
+                                        transfer_id: offer.transfer_id.clone(),
+                                        direction: "receive".into(),
+                                        peer_name: offer.sender_name.clone(),
+                                        item_count: offer.items.len(),
+                                        file_name: label.clone(),
+                                        bytes_transferred: done,
+                                        total_bytes: offer.total_size,
+                                        speed_bps: speed,
+                                        connection_type: conn_type.clone(),
+                                        status: "transferring".into(),
+                                        error: None,
+                                    },
+                                );
+                                // Progress ticks are best effort. A control
+                                // stream that is busy must never hold up the
+                                // byte stream, so skip the tick instead of
+                                // awaiting the lock.
+                                if let Ok(mut guard) = control.try_lock()
+                                    && let Some(stream) = guard.as_mut()
+                                {
+                                    let _ = write_message(
+                                        stream,
+                                        &ControlMessage::TransferProgress {
+                                            transfer_id: offer.transfer_id.clone(),
+                                            bytes_transferred: done,
+                                            total_bytes: offer.total_size,
+                                            speed_bps: speed,
+                                        },
+                                    )
+                                    .await;
+                                }
+
+                                // Remember how far this attempt got. It is
+                                // advisory until the file lands in a `.part`,
+                                // but it lets a restarted app show a sensible
+                                // percentage instead of zero.
+                                if now.duration_since(checkpoint_at) >= RESUME_CHECKPOINT_INTERVAL {
+                                    checkpoint_at = now;
+                                    meta.last_acknowledged_offset = done.max(resume_offset);
+                                    let _ = resume::save_meta(&destination, &meta).await;
+                                }
+                            }
                         }
+                        iroh_blobs::api::downloader::DownloadProgressItem::Error(err) => {
+                            return Err(anyhow!("download error: {err}"));
+                        }
+                        iroh_blobs::api::downloader::DownloadProgressItem::DownloadError => {
+                            return Err(anyhow!("peer failed to provide the collection"));
+                        }
+                        _ => {}
                     }
                 }
-                iroh_blobs::api::downloader::DownloadProgressItem::Error(err) => {
-                    bail!("download error: {err}");
+                Ok(())
+            }
+            .await;
+
+            match result {
+                Ok(()) => break,
+                Err(err) if attempt < TRANSFER_MAX_RETRIES => {
+                    attempt += 1;
+                    let delay = retry_delay(attempt);
+                    let percent = percent_of(highest, offer.total_size);
+                    eprintln!(
+                        "opendrop: receive interrupted ({err:#}); retry {attempt}/{TRANSFER_MAX_RETRIES} in {delay:?}"
+                    );
+                    meta.last_acknowledged_offset = highest.max(resume_offset);
+                    let _ = resume::save_meta(&destination, &meta).await;
+                    emit_progress(
+                        &self.state,
+                        TransferProgressEvent {
+                            transfer_id: offer.transfer_id.clone(),
+                            direction: "receive".into(),
+                            peer_name: offer.sender_name.clone(),
+                            item_count: offer.items.len(),
+                            file_name: label.clone(),
+                            bytes_transferred: highest.max(resume_offset),
+                            total_bytes: offer.total_size,
+                            speed_bps: 0,
+                            connection_type: conn_type.clone(),
+                            status: "reconnecting".into(),
+                            error: Some(format!("Reconnecting & resuming from {percent}%…")),
+                        },
+                    );
+                    tokio::time::sleep(delay).await;
                 }
-                iroh_blobs::api::downloader::DownloadProgressItem::DownloadError => {
-                    bail!("peer failed to provide the collection");
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "the transfer failed after {TRANSFER_MAX_RETRIES} retries; partial data is kept for the next attempt"
+                        )
+                    });
                 }
-                _ => {}
             }
         }
 
@@ -2035,22 +2180,64 @@ impl ControlHandler {
         verify_offer_manifest(&offer.items, &actual, offer.total_size)?;
 
         let mut written: Vec<PathBuf> = Vec::new();
+        let mut acknowledged = resume_offset;
         for (relative_name, hash) in collection.iter() {
             let relative = safe_relative_path(relative_name)?;
-            let target = unique_path(destination.join(relative));
-            if let Some(parent) = target.parent() {
+            let base = destination.join(relative);
+            if let Some(parent) = base.parent() {
                 tokio::fs::create_dir_all(parent)
                     .await
                     .with_context(|| format!("creating {}", parent.display()))?;
             }
-            self.state
-                .store
-                .blobs()
-                .export(*hash, &target)
+
+            // A `.part` left by an earlier attempt is reused only when its
+            // size and BLAKE3 digest still match the authenticated manifest.
+            let part = resume::part_path(&base);
+            let expected = hash.to_hex().to_string();
+            let size = match self.state.store.blobs().status(*hash).await {
+                Ok(BlobStatus::Complete { size }) => size,
+                _ => bail!("downloaded blob for {} is incomplete", base.display()),
+            };
+
+            // A retry that failed mid-export may already have promoted this
+            // file. Writing it again would create a second "(1)" copy, so treat
+            // an existing final file with the authenticated size and digest as
+            // done.
+            if resume::part_is_complete(&base, size, &expected).await {
+                written.push(base.clone());
+                acknowledged = acknowledged.saturating_add(size).min(offer.total_size);
+                meta.last_acknowledged_offset = acknowledged;
+                let _ = resume::save_meta(&destination, &meta).await;
+                continue;
+            }
+
+            if !resume::part_is_complete(&part, size, &expected).await {
+                let _ = tokio::fs::remove_file(&part).await;
+                self.state
+                    .store
+                    .blobs()
+                    .export(*hash, &part)
+                    .await
+                    .with_context(|| format!("exporting {}", part.display()))?;
+                if !resume::part_is_complete(&part, size, &expected).await {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    bail!("hash verification failed for {}", base.display());
+                }
+            }
+
+            // Atomic promotion: the final name only exists once the whole file
+            // is present and verified in the same directory.
+            let target = unique_path(base);
+            tokio::fs::rename(&part, &target)
                 .await
-                .with_context(|| format!("exporting {}", target.display()))?;
+                .with_context(|| format!("publishing {}", target.display()))?;
             written.push(target);
+
+            acknowledged = acknowledged.saturating_add(size).min(offer.total_size);
+            meta.last_acknowledged_offset = acknowledged;
+            let _ = resume::save_meta(&destination, &meta).await;
         }
+        resume::cleanup_best_effort(&destination, &resume_key, &offer.items).await;
 
         // A single received file can be opened directly; a collection points
         // at its destination folder.
@@ -2359,6 +2546,7 @@ pub async fn send_transfer(
         prepared.collection_hash,
         BlobFormat::HashSeq,
     );
+    let resume_key = resume::resume_key(&identity.endpoint_id, &prepared.items);
     let offer = TransferOffer {
         transfer_id: transfer_id.clone(),
         sender_id: identity.endpoint_id,
@@ -2368,6 +2556,8 @@ pub async fn send_transfer(
         total_size: prepared.total_size,
         ticket: ticket.to_string(),
         pin: None,
+        resume_key,
+        resume: false,
     };
 
     let label = offer_label(&offer);
@@ -2425,6 +2615,9 @@ pub async fn send_transfer(
     Ok(())
 }
 
+/// Offer a prepared transfer, retrying a dropped transport with exponential
+/// backoff. The receiver keeps its `.part` sidecar, so a retry carries
+/// `resume: true` and is answered without a second approval sheet.
 async fn send_offer(
     state: &Arc<AppState>,
     remote: EndpointId,
@@ -2432,6 +2625,73 @@ async fn send_offer(
     label: &str,
     peer_name: &str,
     control: &ControlStream,
+) -> Result<SendOutcome> {
+    let progress = Arc::new(AtomicU64::new(0));
+    let mut attempt = 0u32;
+
+    loop {
+        let mut attempt_offer = offer.clone();
+        // Only a retry is allowed to skip the approval sheet, and only if the
+        // receiver still has matching resume state.
+        attempt_offer.resume = attempt > 0;
+        match send_offer_once(
+            state,
+            remote,
+            &attempt_offer,
+            label,
+            peer_name,
+            control,
+            &progress,
+        )
+        .await
+        {
+            Ok(outcome) => return Ok(outcome),
+            Err(err) if attempt < TRANSFER_MAX_RETRIES => {
+                attempt += 1;
+                let delay = retry_delay(attempt);
+                let done = progress.load(Ordering::Relaxed);
+                let percent = percent_of(done, offer.total_size);
+                eprintln!(
+                    "opendrop: send interrupted ({err:#}); retry {attempt}/{TRANSFER_MAX_RETRIES} in {delay:?}"
+                );
+                finish_control(control).await;
+                emit_progress(
+                    state,
+                    TransferProgressEvent {
+                        transfer_id: offer.transfer_id.clone(),
+                        direction: "send".into(),
+                        peer_name: peer_name.to_string(),
+                        item_count: offer.items.len(),
+                        file_name: label.to_string(),
+                        bytes_transferred: done,
+                        total_bytes: offer.total_size,
+                        speed_bps: 0,
+                        connection_type: "connecting".into(),
+                        status: "reconnecting".into(),
+                        error: Some(format!("Reconnecting & resuming from {percent}%…")),
+                    },
+                );
+                tokio::time::sleep(delay).await;
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "the transfer failed after {TRANSFER_MAX_RETRIES} retries; the receiver keeps its partial data"
+                    )
+                });
+            }
+        }
+    }
+}
+
+async fn send_offer_once(
+    state: &Arc<AppState>,
+    remote: EndpointId,
+    offer: &TransferOffer,
+    label: &str,
+    peer_name: &str,
+    control: &ControlStream,
+    progress: &Arc<AtomicU64>,
 ) -> Result<SendOutcome> {
     let connection = timeout(
         CONNECT_TIMEOUT,
@@ -2473,6 +2733,7 @@ async fn send_offer(
             ControlMessage::OfferResponse {
                 transfer_id,
                 accepted: decision,
+                resume_offset,
             } => {
                 if transfer_id != offer.transfer_id {
                     bail!("peer answered for a different transfer");
@@ -2515,6 +2776,7 @@ async fn send_offer(
                     return Ok(SendOutcome::Declined);
                 }
                 accepted = true;
+                progress.store(resume_offset.min(offer.total_size), Ordering::Relaxed);
                 emit_progress(
                     state,
                     TransferProgressEvent {
@@ -2523,7 +2785,7 @@ async fn send_offer(
                         peer_name: peer_name.to_string(),
                         item_count: offer.items.len(),
                         file_name: label.to_string(),
-                        bytes_transferred: 0,
+                        bytes_transferred: resume_offset.min(offer.total_size),
                         total_bytes: offer.total_size,
                         speed_bps: 0,
                         connection_type: conn_type.clone(),
@@ -2541,6 +2803,7 @@ async fn send_offer(
                 if transfer_id != offer.transfer_id {
                     continue;
                 }
+                progress.store(bytes_transferred, Ordering::Relaxed);
                 emit_progress(
                     state,
                     TransferProgressEvent {
@@ -3625,6 +3888,19 @@ pub fn emit_progress(state: &AppState, event: TransferProgressEvent) {
 
 fn is_terminal_status(status: &str) -> bool {
     matches!(status, "completed" | "declined" | "failed" | "cancelled")
+}
+
+/// Exponential backoff for transfer retries: 1 s, 2 s, 4 s, 8 s.
+fn retry_delay(attempt: u32) -> Duration {
+    RETRY_BASE_DELAY * 2u32.saturating_pow(attempt.saturating_sub(1))
+}
+
+/// Whole percent used in the "resuming from XX%" status line.
+fn percent_of(done: u64, total: u64) -> u64 {
+    done.min(total)
+        .saturating_mul(100)
+        .checked_div(total)
+        .unwrap_or(0)
 }
 
 /// Reflect active transfers in the macOS menu bar and Dock badge: the title

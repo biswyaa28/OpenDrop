@@ -116,6 +116,7 @@ export type TransferStatus =
   | "preparing"
   | "offering"
   | "transferring"
+  | "reconnecting"
   | "completed"
   | "declined"
   | "failed"

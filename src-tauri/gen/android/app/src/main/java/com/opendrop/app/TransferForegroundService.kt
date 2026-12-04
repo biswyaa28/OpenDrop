@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -25,6 +27,11 @@ import androidx.core.content.ContextCompat
  * `opendrop-transfer-cancel` DOM event to the WebView.
  */
 class TransferForegroundService : Service() {
+  /** Held while any transfer is running so the CPU is not parked mid-file. */
+  private var wakeLock: PowerManager.WakeLock? = null
+  /** Keeps the Wi-Fi radio in high-performance mode for the whole transfer. */
+  private var wifiLock: WifiManager.WifiLock? = null
+
   override fun onBind(intent: Intent?): android.os.IBinder? = null
 
   override fun onCreate() {
@@ -36,6 +43,7 @@ class TransferForegroundService : Service() {
     when (intent?.action) {
       ACTION_STOP -> {
         running = false
+        releaseKeepAlive()
         removeNotification()
         stopSelf()
         return START_NOT_STICKY
@@ -47,6 +55,7 @@ class TransferForegroundService : Service() {
           ?: "Transfer in progress"
         val progress = intent?.getIntExtra(EXTRA_PROGRESS, 0)?.coerceIn(0, 100) ?: 0
         running = true
+        acquireKeepAlive()
         startForegroundCompat(buildNotification(title, detail, progress))
         return START_NOT_STICKY
       }
@@ -62,12 +71,14 @@ class TransferForegroundService : Service() {
   override fun onTimeout(startId: Int, fgsType: Int) {
     Log.w(TAG, "Foreground service timed out (type=$fgsType)")
     running = false
+    releaseKeepAlive()
     removeNotification()
     stopSelf(startId)
   }
 
   override fun onDestroy() {
     running = false
+    releaseKeepAlive()
     removeNotification()
     super.onDestroy()
   }
@@ -139,12 +150,13 @@ class TransferForegroundService : Service() {
   private fun startForegroundCompat(notification: Notification) {
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        // Both declared types are requested: dataSync covers the QUIC socket
-        // and connectedDevice keeps peer links treated as an active device
-        // connection on OEMs that pause plain data services under One UI.
-        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-          ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-        startForeground(NOTIFICATION_ID, notification, type)
+        // dataSync is the narrowest type that covers an active network file
+        // transfer and matches the manifest declaration.
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
       } else {
         startForeground(NOTIFICATION_ID, notification)
       }
@@ -152,6 +164,60 @@ class TransferForegroundService : Service() {
       Log.w(TAG, "Could not promote the transfer service", err)
       // Without a notification the service still runs; transfers are not
       // blocked just because the OS refused the foreground promotion.
+    }
+  }
+
+  /**
+   * Keep the CPU and Wi-Fi radio awake for the lifetime of the transfer. Both
+   * locks are idempotent: updates re-enter `onStartCommand`, and acquiring an
+   * already-held lock would throw.
+   */
+  private fun acquireKeepAlive() {
+    if (wakeLock?.isHeld != true) {
+      try {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = power
+          ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG:cpu")
+          ?.apply {
+            setReferenceCounted(false)
+            acquire()
+          }
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not acquire the CPU wake lock", err)
+      }
+    }
+
+    if (wifiLock?.isHeld != true) {
+      try {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        wifiLock = wifi
+          ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "$TAG:wifi")
+          ?.apply {
+            setReferenceCounted(false)
+            acquire()
+          }
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not acquire the Wi-Fi lock", err)
+      }
+    }
+  }
+
+  /** Release both locks once no transfer is running (stop, timeout or destroy). */
+  private fun releaseKeepAlive() {
+    try {
+      wakeLock?.takeIf { it.isHeld }?.release()
+    } catch (err: Exception) {
+      Log.w(TAG, "Could not release the CPU wake lock", err)
+    } finally {
+      wakeLock = null
+    }
+    try {
+      wifiLock?.takeIf { it.isHeld }?.release()
+    } catch (err: Exception) {
+      Log.w(TAG, "Could not release the Wi-Fi lock", err)
+    } finally {
+      wifiLock = null
     }
   }
 

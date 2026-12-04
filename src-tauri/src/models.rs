@@ -179,7 +179,7 @@ pub struct DirectInfo {
 }
 
 /// One file inside a transfer offer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferItem {
     /// Path relative to the transfer root, always using `/` separators.
     pub relative_path: String,
@@ -202,6 +202,15 @@ pub struct TransferOffer {
     /// instead of an out-of-band code.
     #[serde(default)]
     pub pin: Option<String>,
+    /// Deterministic identity of this exact selection (sender + ordered
+    /// manifest). The receiver uses it to find an interrupted `.part` transfer
+    /// and answer with `resume_offset`.
+    #[serde(default)]
+    pub resume_key: String,
+    /// True on a sender retry. A receiver with matching resume state accepts
+    /// without showing a second approval sheet for the same files.
+    #[serde(default)]
+    pub resume: bool,
 }
 
 /// One completed (or declined/failed) transfer, persisted for the history
@@ -252,7 +261,8 @@ pub struct TransferProgressEvent {
     pub speed_bps: u64,
     /// `"direct"`, `"relay"`, `"connecting"` or `"unknown"`.
     pub connection_type: String,
-    /// `"offering"`, `"transferring"`, `"completed"`, `"declined"` or `"failed"`.
+    /// `"preparing"`, `"offering"`, `"transferring"`, `"reconnecting"`,
+    /// `"completed"`, `"declined"`, `"cancelled"` or `"failed"`.
     pub status: String,
     pub error: Option<String>,
 }

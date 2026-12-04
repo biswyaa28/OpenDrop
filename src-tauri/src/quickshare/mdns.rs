@@ -653,6 +653,10 @@ fn publish_offer(
         total_size: offer.total_size,
         ticket: String::new(),
         pin: Some(offer.pin),
+        // Quick Share offers carry no resume state; the receiver derives the
+        // key from the authenticated sender and manifest if it ever needs one.
+        resume_key: String::new(),
+        resume: false,
     };
     let _ = app.emit("incoming-offer", event);
     crate::reveal_window(app);
