@@ -73,3 +73,8 @@ npx tauri android build --apk --target aarch64
 - No resume/retry — an interrupted transfer restarts.
 - Android stops a transfer if the system kills the backgrounded process.
 - Reuse the same Android signing key across releases so installs can upgrade.
+
+## License
+
+OpenDrop is licensed under the **GNU Affero General Public License v3.0**
+(AGPL-3.0). See [LICENSE](LICENSE) for the full text.

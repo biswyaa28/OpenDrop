@@ -3,6 +3,7 @@ name = "opendrop"
 version = "0.3.6"
 description = "Zero-infrastructure, cross-network P2P file and folder transfer"
 authors = ["OpenDrop"]
+license = "AGPL-3.0-only"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
