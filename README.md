@@ -15,6 +15,18 @@ bytes directly over the local network or the internet.
 
 Website: [opendrop-biswyaa.vercel.app](https://opendrop-biswyaa.vercel.app/)
 
+## Quick Install (macOS)
+
+Install or update the latest Apple silicon build in one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/biswyaa28/OpenDrop/master/install.sh | bash
+```
+
+The script downloads the latest release, verifies its SHA-256, installs
+`OpenDrop.app` to `/Applications`, and clears the quarantine attribute for you.
+Installing from the terminal avoids the macOS browser quarantine warning.
+
 ## Download
 
 Get the apps from the [latest release](https://github.com/biswyaa28/OpenDrop/releases/latest).
@@ -25,9 +37,11 @@ Get the apps from the [latest release](https://github.com/biswyaa28/OpenDrop/rel
 | Android | `OpenDrop-<version>-android-arm64.apk` | Android 8.0+, arm64 |
 | Both | `SHA256SUMS.txt` | SHA-256 checksums |
 
-**macOS:** open the DMG, drag **OpenDrop** to Applications. The app isn't
-notarized, so if macOS blocks the first launch, either run
-`xattr -cr /Applications/OpenDrop.app` or use
+**macOS (manual fallback):** prefer the
+[Quick Install](#quick-install-macos) command above, which avoids the browser
+quarantine warning. To install by hand, open the DMG and drag **OpenDrop** to
+Applications. The app isn't notarized, so if macOS blocks the first launch,
+either run `xattr -cr /Applications/OpenDrop.app` or use
 **System Settings → Privacy & Security → Open Anyway**.
 
 **Android:** open the APK and allow installs from your browser/file manager.
