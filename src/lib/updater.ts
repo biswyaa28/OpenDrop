@@ -26,6 +26,15 @@ const RELEASE_DOWNLOAD_BASE =
 /** Wait for the first paint and the local engine before touching the network. */
 const AUTO_CHECK_DELAY_MS = 3000;
 
+/**
+ * The first check often races a network that is still coming up (Wi-Fi
+ * reconnecting, a release CDN that has not propagated the new asset yet, a DNS
+ * resolver that briefly returns nothing). Retrying turns those blips into a
+ * normal result instead of a scary "error sending request for url (...)".
+ */
+const CHECK_ATTEMPTS = 3;
+const CHECK_RETRY_DELAY_MS = 600;
+
 /** Android applies the per-app install grant only after Settings is left. */
 const ANDROID_INSTALL_RETURN_DELAY_MS = 350;
 /** Keep probing briefly: One UI can apply the grant after the app regains focus. */
@@ -127,6 +136,92 @@ function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   const message = String(error);
   return message || "The update check could not be completed.";
+}
+
+/**
+ * Transport failures that another attempt can plausibly clear. Reqwest hides
+ * the cause behind "error sending request for url (...)", so match the whole
+ * message rather than a parsed error kind.
+ */
+function isTransientNetworkError(error: unknown): boolean {
+  const message = errorMessage(error).toLowerCase();
+  return [
+    "error sending request",
+    "connection reset",
+    "connection refused",
+    "connection closed",
+    "broken pipe",
+    "unexpected eof",
+    "dns error",
+    "failed to lookup address",
+    "network is unreachable",
+    "no route to host",
+  ].some((fragment) => message.includes(fragment));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/** Retries only errors that look like a dropped connection, not manifest bugs. */
+async function retryTransient<T>(run: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= CHECK_ATTEMPTS; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      lastError = error;
+      if (attempt === CHECK_ATTEMPTS || !isTransientNetworkError(error)) break;
+      await sleep(CHECK_RETRY_DELAY_MS * attempt);
+    }
+  }
+  throw lastError;
+}
+
+const UPDATE_UNREACHABLE =
+  "Could not reach the update server. Check your internet connection and try again.";
+
+/**
+ * Users can act on "check your connection"; they cannot act on a reqwest
+ * internal. The raw error still goes to the console for bug reports.
+ */
+function userFacingUpdateError(error: unknown): string {
+  const message = errorMessage(error);
+  if (isTransientNetworkError(error) || /timed out|timeout/i.test(message)) {
+    console.warn("opendrop: update request failed", error);
+    return UPDATE_UNREACHABLE;
+  }
+  return message;
+}
+
+/**
+ * GitHub release assets send no `Access-Control-Allow-Origin` header, so the
+ * manifest is fetched through the Rust HTTP plugin (allow-listed in the
+ * capability) instead of the WebView. It never reads the WebView cache, and
+ * `no-store` keeps that explicit if the transport ever changes.
+ */
+async function fetchUpdateManifest(): Promise<LatestManifest> {
+  const response = await retryTransient(() =>
+    nativeFetch(UPDATE_ENDPOINT, {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    }),
+  );
+  if (!response.ok) {
+    throw new Error(`Update server returned HTTP ${response.status}.`);
+  }
+  return (await response.json()) as LatestManifest;
+}
+
+/** Desktop entries may omit `version`, leaving the top-level value in charge. */
+function manifestVersion(
+  manifest: LatestManifest,
+  target: string,
+): string | null {
+  const version =
+    readString(manifest.platforms?.[target]?.version) ??
+    readString(manifest.version);
+  return version ? version.replace(/^v/i, "") : null;
 }
 
 function readString(value: unknown): string | null {
@@ -269,24 +364,9 @@ export function useUpdater(): Updater {
         }
 
         if (updatePlatform === "android") {
-          // GitHub release assets do not send CORS headers, so the request runs
-          // through the Rust HTTP plugin (the URL is allow-listed in the
-          // capability). It never reads the WebView cache, and `no-store` keeps
-          // the intent explicit if the transport ever changes.
-          const response = await nativeFetch(UPDATE_ENDPOINT, {
-            cache: "no-store",
-            headers: { Accept: "application/json" },
-          });
-          if (!response.ok) {
-            throw new Error(`Update server returned HTTP ${response.status}.`);
-          }
-          const manifest = (await response.json()) as LatestManifest;
+          const manifest = await fetchUpdateManifest();
           const androidEntry = manifest.platforms?.["android-aarch64"];
-          const latest = (
-            readString(androidEntry?.version) ??
-            readString(manifest.version) ??
-            ""
-          ).replace(/^v/i, "");
+          const latest = manifestVersion(manifest, "android-aarch64");
           if (!latest) {
             throw new Error("The update manifest did not name a version.");
           }
@@ -331,7 +411,34 @@ export function useUpdater(): Updater {
         updateRef.current = null;
         if (previous) void previous.close().catch(() => undefined);
 
-        const update = await checkDesktop({ timeout: 20_000 });
+        let update: Update | null;
+        try {
+          update = await retryTransient(() =>
+            checkDesktop({ timeout: 20_000 }),
+          );
+        } catch (error) {
+          // The plugin's request goes through its own HTTP stack. When only
+          // that stack is unhappy (proxy, TLS, a release CDN that briefly
+          // refuses connections) the manifest is still reachable over the HTTP
+          // plugin, which is enough to answer the user's actual question.
+          if (isTransientNetworkError(error)) {
+            const installed =
+              versionRef.current ?? (await getVersion().catch(() => null));
+            const latest = await fetchUpdateManifest()
+              .then((manifest) => manifestVersion(manifest, "darwin-aarch64"))
+              .catch(() => null);
+            if (installed && latest && compareVersions(latest, installed) <= 0) {
+              versionRef.current = installed;
+              infoRef.current = null;
+              setInfo(null);
+              setBannerVisible(false);
+              setPhase(manual ? "up-to-date" : "idle");
+              return;
+            }
+          }
+          throw error;
+        }
+
         if (!update) {
           infoRef.current = null;
           setInfo(null);
@@ -375,7 +482,7 @@ export function useUpdater(): Updater {
           setPhase("idle");
           return;
         }
-        setError(errorMessage(error));
+        setError(userFacingUpdateError(error));
         setPhase("error");
         setBannerVisible(true);
       } finally {
@@ -537,7 +644,7 @@ export function useUpdater(): Updater {
           );
         }
       } catch (error) {
-        setError(errorMessage(error));
+        setError(userFacingUpdateError(error));
         setPhase("error");
         setBannerVisible(true);
       } finally {
@@ -596,7 +703,7 @@ export function useUpdater(): Updater {
       const { relaunch } = await import("@tauri-apps/plugin-process");
       await relaunch();
     } catch (error) {
-      let message = errorMessage(error);
+      let message = userFacingUpdateError(error);
       try {
         // The updater replaces the bundle in place, which cannot work while
         // OpenDrop is still running from a mounted DMG.
