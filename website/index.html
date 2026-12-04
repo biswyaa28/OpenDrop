@@ -570,6 +570,37 @@ details[open] .gate-x{transform:rotate(45deg)}
 .pc{font:500 10.5px var(--font-mono);letter-spacing:.08em;border:1px solid var(--line);background:var(--surface-2);border-radius:9px;padding:6px 10px;color:var(--dim)}
 .pc-arrow{color:var(--faint);font-size:10px}
 
+/* ---------- one-line terminal installer ---------- */
+.term-install{
+  margin-top:30px;display:grid;gap:11px;padding:15px 16px 16px;
+  background:color-mix(in srgb,var(--surface-1) 56%,transparent);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+  border:1px solid var(--line);border-radius:var(--r-md);
+  transition:border-color .35s var(--ease-em),background .35s var(--ease-em);
+}
+.term-install:hover{border-color:var(--line-2)}
+.term-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.term-k{font:500 10px var(--font-mono);letter-spacing:.16em;color:var(--dim)}
+.term-tag{
+  font:500 9.5px var(--font-mono);letter-spacing:.1em;color:var(--faint);
+  border:1px solid var(--line);border-radius:var(--pill);padding:3px 9px;
+  background:color-mix(in srgb,var(--surface-2) 52%,transparent);
+}
+.term-note{margin-left:auto;font:500 9.5px var(--font-mono);letter-spacing:.1em;color:var(--faint)}
+.term-code{
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:10px;
+  padding:11px 9px 11px 13px;
+  background:color-mix(in srgb,var(--surface-2) 50%,transparent);
+  border:1px solid var(--line);border-radius:13px;
+}
+.term-code .prompt{font:500 12px/1.7 var(--font-mono);color:var(--faint);user-select:none}
+.term-code code{
+  font:500 11.5px/1.7 var(--font-mono);color:var(--text);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.term-code .icon-btn{margin-top:-2px}
+@media (max-width:640px){.term-note{display:none}.term-install{padding:13px 13px 14px}}
+
 /* ---------- additions: gate, file drop, log detail, faq ---------- */
 .stage-gate{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px;background:color-mix(in srgb,var(--bg) 66%,transparent);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);transition:opacity .4s var(--ease-em)}
 .stage-gate[hidden]{display:none}
@@ -1031,6 +1062,21 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
       <p class="kicker"><span class="k-num">04</span>DOWNLOAD</p>
       <h2>Take it home. It's free.</h2>
       <p class="lead">Pick your platform.</p>
+    </div>
+
+    <div class="term-install" data-reveal>
+      <div class="term-top">
+        <span class="term-k">TERMINAL INSTALL</span>
+        <span class="term-tag">MACOS · APPLE SILICON</span>
+        <span class="term-note">SHA-256 VERIFIED · QUARANTINE CLEARED</span>
+      </div>
+      <div class="term-code">
+        <span class="prompt" aria-hidden="true">$</span>
+        <code>curl -fsSL https://raw.githubusercontent.com/biswyaa28/OpenDrop/master/install.sh | bash</code>
+        <button class="icon-btn icon-btn--sm" data-copy="curl -fsSL https://raw.githubusercontent.com/biswyaa28/OpenDrop/master/install.sh | bash" aria-label="Copy one-line macOS install command">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="3"/><path d="M15 5H7a2 2 0 0 0-2 2v10"/></svg>
+        </button>
+      </div>
     </div>
 
     <p class="os-note" id="osNote" hidden></p>
