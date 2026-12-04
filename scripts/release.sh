@@ -203,14 +203,14 @@ fi
 
 cert_sha256() {
   "$APKSIGNER" verify --print-certs "$1" 2>/dev/null \
-    | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+    | sed -n -E 's/^.*certificate SHA-256 digest: //p' \
     | head -n 1 \
     | tr -d '\r'
 }
 
 cert_dn() {
   "$APKSIGNER" verify --print-certs "$1" 2>/dev/null \
-    | sed -n 's/^Signer #1 certificate DN: //p' \
+    | sed -n -E 's/^.*certificate DN: //p' \
     | head -n 1 \
     | tr -d '\r'
 }
