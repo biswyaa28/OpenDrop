@@ -545,8 +545,8 @@ fn nc_frame(data: nc::PayloadTransferFrame) -> nc::V1Frame {
 fn sharing_paired_key_encryption() -> share::Frame {
     let mut signed = [0u8; 72];
     let mut secret = [0u8; 6];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut signed);
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut secret);
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut signed);
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut secret);
     sharing_frame(share::V1Frame {
         r#type: Some(share::FrameType::PairedKeyEncryption as i32),
         paired_key_encryption: Some(share::PairedKeyEncryptionFrame {

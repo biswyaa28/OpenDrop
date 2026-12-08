@@ -45,6 +45,16 @@ const BEACON_QUIET_TICKS: u32 = 24;
 /// address set is cached for this long instead of recomputed every tick.
 const ADDRESS_CACHE_TTL: Duration = Duration::from_secs(30);
 
+/// Hard ceiling on [`crate::p2p::AppState::lan_peers`]. Hellos are
+/// unauthenticated, so without a cap one host on the L2 segment can grow the map
+/// (and the UI repaint that follows each insert) until the process is killed.
+const LAN_PEER_LIMIT: usize = 256;
+/// At most one hello per source address per cooldown. A real peer beacons every
+/// 2.5–10 s, so this is invisible to it and fatal to a flood.
+const BEACON_SOURCE_COOLDOWN: Duration = Duration::from_secs(5);
+/// Drop a beacon-only peer that has gone quiet for this long.
+const BEACON_PEER_TTL: Duration = Duration::from_secs(30);
+
 /// Gateways used by Android/iPhone tethering and Windows Mobile Hotspot. A
 /// tethered MacBook often shares no broadcast domain with the phone's Wi-Fi
 /// clients, so probing these addresses directly is what makes the phone appear.
@@ -199,8 +209,12 @@ async fn run(state: Arc<AppState>) -> Result<()> {
                                     changed
                                 }
                                 None => {
-                                    peers.insert(id, peer);
-                                    true
+                                    if peers.len() >= LAN_PEER_LIMIT {
+                                        false
+                                    } else {
+                                        peers.insert(id, peer);
+                                        true
+                                    }
                                 }
                             }
                         };
@@ -300,6 +314,11 @@ async fn run_beacon(state: Arc<AppState>) -> Result<()> {
 
     let endpoint_id = state.endpoint_id().to_string();
     let mut buffer = vec![0u8; 4096];
+    // Unauthenticated input state: per-source cooldown, and the peer ids (plus
+    // the `last_seen` value) each beacon is responsible for, so eviction never
+    // touches a peer that mDNS is actively refreshing.
+    let mut sources: HashMap<IpAddr, Instant> = HashMap::new();
+    let mut tracked: HashMap<String, (Instant, u64)> = HashMap::new();
     let mut interval = BEACON_INTERVAL;
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -318,7 +337,8 @@ async fn run_beacon(state: Arc<AppState>) -> Result<()> {
                         ticker = tokio::time::interval(interval);
                         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     }
-                    handle_beacon(&state, &endpoint_id, &buffer[..len], from).await;
+                    handle_beacon(&state, &endpoint_id, &buffer[..len], from, &mut sources, &mut tracked)
+                        .await;
                 }
             }
             _ = ticker.tick() => {
@@ -327,6 +347,7 @@ async fn run_beacon(state: Arc<AppState>) -> Result<()> {
                     targets_at = Instant::now();
                 }
                 send_beacons(&state, &sender, &endpoint_id, &targets).await;
+                prune_beacon_peers(&state, &mut tracked).await;
 
                 if state.lan_peers.read().await.is_empty() {
                     quiet_ticks = quiet_ticks.saturating_add(1);
@@ -359,7 +380,28 @@ async fn next_datagram(
     }
 }
 
-async fn handle_beacon(state: &AppState, self_id: &str, payload: &[u8], from: SocketAddr) {
+async fn handle_beacon(
+    state: &AppState,
+    self_id: &str,
+    payload: &[u8],
+    from: SocketAddr,
+    sources: &mut HashMap<IpAddr, Instant>,
+    tracked: &mut HashMap<String, (Instant, u64)>,
+) {
+    // The datagram is unauthenticated, so bound the work one host can cause
+    // before parsing anything: one hello per source address per cooldown.
+    let received = Instant::now();
+    if sources
+        .get(&from.ip())
+        .is_some_and(|last| received.duration_since(*last) < BEACON_SOURCE_COOLDOWN)
+    {
+        return;
+    }
+    if sources.len() >= LAN_PEER_LIMIT {
+        sources.retain(|_, last| received.duration_since(*last) < BEACON_SOURCE_COOLDOWN);
+    }
+    sources.insert(from.ip(), received);
+
     let Ok(beacon) = serde_json::from_slice::<Beacon>(payload) else {
         return;
     };
@@ -381,6 +423,7 @@ async fn handle_beacon(state: &AppState, self_id: &str, payload: &[u8], from: So
         state.address_lookup.add_endpoint_info(addr);
     }
 
+    let seen_at = now_millis();
     let peer = PeerDevice {
         endpoint_id: id.clone(),
         name: beacon.name,
@@ -388,12 +431,12 @@ async fn handle_beacon(state: &AppState, self_id: &str, payload: &[u8], from: So
         is_paired: state.storage.is_paired(&id).await,
         is_nearby_lan: true,
         source: "lan".into(),
-        last_seen: now_millis(),
+        last_seen: seen_at,
     };
 
     // Hello packets arrive every couple of seconds; only repaint the UI when
     // the peer is new or its advertised details actually changed.
-    let changed = {
+    let (changed, present) = {
         let mut peers = state.lan_peers.write().await;
         match peers.get_mut(&id) {
             Some(existing) => {
@@ -401,18 +444,62 @@ async fn handle_beacon(state: &AppState, self_id: &str, payload: &[u8], from: So
                     || existing.os != peer.os
                     || existing.is_paired != peer.is_paired;
                 *existing = peer;
-                changed
+                (changed, true)
             }
             None => {
-                peers.insert(id, peer);
-                true
+                // Refuse new entries at the ceiling instead of growing the map.
+                if peers.len() >= LAN_PEER_LIMIT {
+                    (false, false)
+                } else {
+                    peers.insert(id.clone(), peer);
+                    (true, true)
+                }
             }
         }
     };
 
-    // Hello packets arrive every couple of seconds; only repaint the UI when
-    // the peer is new or its advertised details actually changed.
+    // Only ids actually held need a lease; a refused beacon must not grow the
+    // bookkeeping map either.
+    if present {
+        if tracked.len() >= LAN_PEER_LIMIT * 4 {
+            tracked.retain(|_, (seen, _)| received.duration_since(*seen) < BEACON_PEER_TTL);
+        }
+        tracked.insert(id, (received, seen_at));
+    }
     if changed {
+        broadcast(state).await;
+    }
+}
+
+/// Evict peers that only ever arrived as UDP hellos and have gone quiet.
+///
+/// A peer whose `last_seen` still equals the value this beacon wrote has had no
+/// other refresh, so it is genuinely stale. An mDNS-refreshed peer carries a
+/// newer `last_seen` and is left to the mDNS sweep.
+async fn prune_beacon_peers(state: &AppState, tracked: &mut HashMap<String, (Instant, u64)>) {
+    let now = Instant::now();
+    let mut stale = Vec::new();
+    tracked.retain(|id, (seen, written)| {
+        if now.duration_since(*seen) < BEACON_PEER_TTL {
+            return true;
+        }
+        stale.push((id.clone(), *written));
+        false
+    });
+    if stale.is_empty() {
+        return;
+    }
+
+    let mut peers = state.lan_peers.write().await;
+    let mut removed = false;
+    for (id, written) in stale {
+        if peers.get(&id).is_some_and(|peer| peer.last_seen == written) {
+            peers.remove(&id);
+            removed = true;
+        }
+    }
+    drop(peers);
+    if removed {
         broadcast(state).await;
     }
 }

@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use anyhow::{Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use rand::RngCore;
+use rand::Rng;
 
 /// The Nearby Share BLE service Android scans for.
 const SERVICE_UUID: &str = "0000FE2C-0000-1000-8000-00805F9B34FB";
@@ -92,7 +92,7 @@ impl Drop for BleAdvertiser {
 pub(crate) fn trigger_data() -> [u8; 24] {
     let mut data = [0u8; 24];
     data[..TRIGGER_PREFIX.len()].copy_from_slice(&TRIGGER_PREFIX);
-    rand::thread_rng().fill_bytes(&mut data[TRIGGER_PREFIX.len()..]);
+    rand::rng().fill_bytes(&mut data[TRIGGER_PREFIX.len()..]);
     data
 }
 

@@ -353,6 +353,9 @@ code {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  /* Dynamic viewport: an Android keyboard or collapsing toolbar changes the
+     visual viewport, and `vh` would keep the old (larger) height. */
+  min-height: 100dvh;
   padding-top: calc(10px + env(safe-area-inset-top, 0px));
   background: var(--canvas);
 }
@@ -3111,6 +3114,7 @@ code {
   display: grid;
   place-items: center;
   min-height: 100vh;
+  min-height: 100dvh;
   padding: 28px;
   overflow: hidden;
   background: var(--canvas);
@@ -3961,6 +3965,7 @@ code {
     justify-content: center;
     width: 92px;
     height: calc(100vh - 56px);
+    height: calc(100dvh - 56px);
     padding: 16px 8px;
     z-index: 40;
   }

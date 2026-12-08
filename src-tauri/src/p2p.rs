@@ -136,6 +136,13 @@ const IMPORT_CONCURRENCY: usize = 8;
 const MAX_SELECTED_FILES: usize = 50_000;
 /// How many unanswered pairing sheets may queue before the rest are refused.
 const MAX_PENDING_PAIRS: usize = 4;
+/// Inbound pairing attempts allowed per peer inside [`PAIR_ATTEMPT_WINDOW`].
+const PAIR_ATTEMPT_LIMIT: u32 = 3;
+/// Sliding window for the per-peer pairing budget. The global queue cap alone
+/// only forces a spammer to wait for a timeout; this bounds the rate itself.
+const PAIR_ATTEMPT_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// Cap on the attempt map so a spray of random endpoint ids cannot grow it.
+const PAIR_ATTEMPT_TRACKED: usize = 1024;
 /// Free space kept back so a transfer cannot leave the device with none.
 const FREE_SPACE_HEADROOM: u64 = 32 * 1024 * 1024;
 
@@ -213,6 +220,9 @@ pub struct AppState {
     pending_offers: Mutex<HashMap<String, PendingOffer>>,
     /// Inbound pairing requests awaiting the local user's explicit approval.
     pending_pairs: Mutex<HashMap<String, PendingPair>>,
+    /// Per-peer pairing budget, so one endpoint cannot keep the approval sheet
+    /// (and the window it can raise) in front of the user indefinitely.
+    pair_attempts: Mutex<HashMap<String, PairAttempts>>,
     /// In-flight transfer tasks keyed by transfer id, so the UI can cancel
     /// them. Entries are removed when the task ends or is cancelled.
     transfers: Mutex<HashMap<String, ActiveTransfer>>,
@@ -283,6 +293,9 @@ pub struct ActiveTransfer {
     /// Deterministic resume identity for a receive, used to delete `.part` and
     /// `.meta` state when the user cancels explicitly.
     resume_key: String,
+    /// Authenticated endpoint id of the peer. Empty for sends: only an inbound
+    /// retry needs it, to recognise "the same transfer, again" from one sender.
+    sender_id: String,
 }
 
 struct PendingOffer {
@@ -291,6 +304,13 @@ struct PendingOffer {
 
 struct PendingPair {
     decision: oneshot::Sender<bool>,
+}
+
+/// Sliding-window counter for one remote endpoint's pairing attempts.
+#[derive(Default)]
+struct PairAttempts {
+    window_start: Option<Instant>,
+    count: u32,
 }
 
 /// Write end of a transfer's control stream.
@@ -332,6 +352,7 @@ impl ActiveTransfer {
             staged_paths,
             control,
             resume_key: String::new(),
+            sender_id: String::new(),
         }
     }
 
@@ -343,6 +364,7 @@ impl ActiveTransfer {
         total_size: u64,
         control: ControlStream,
         resume_key: String,
+        sender_id: String,
     ) -> Self {
         Self {
             abort,
@@ -353,6 +375,7 @@ impl ActiveTransfer {
             staged_paths: Vec::new(),
             control,
             resume_key,
+            sender_id,
         }
     }
 }
@@ -759,6 +782,38 @@ impl AppState {
             .map_err(|_| anyhow!("offer {transfer_id} expired before it was answered"))
     }
 
+    /// Charge one inbound pairing attempt to `remote` and report whether it is
+    /// still inside its budget.
+    ///
+    /// Called before a request is queued, so a throttled peer never allocates a
+    /// decision channel and never produces a sheet. The map is pruned when it
+    /// reaches its cap, so a spray of random endpoint ids cannot grow it.
+    fn allow_pair_attempt(&self, remote: &str) -> bool {
+        let Ok(mut attempts) = self.pair_attempts.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        if attempts.len() >= PAIR_ATTEMPT_TRACKED {
+            attempts.retain(|_, entry| {
+                entry
+                    .window_start
+                    .is_some_and(|start| now.duration_since(start) < PAIR_ATTEMPT_WINDOW)
+            });
+        }
+        let entry = attempts.entry(remote.to_string()).or_default();
+        match entry.window_start {
+            Some(start) if now.duration_since(start) < PAIR_ATTEMPT_WINDOW => {
+                entry.count = entry.count.saturating_add(1);
+                entry.count <= PAIR_ATTEMPT_LIMIT
+            }
+            _ => {
+                entry.window_start = Some(now);
+                entry.count = 1;
+                true
+            }
+        }
+    }
+
     /// Answer a pending inbound pairing request. Fails when the request already
     /// timed out (60 s) or was answered twice.
     pub fn resolve_pair_request(&self, request_id: &str, approve: bool) -> Result<()> {
@@ -1039,6 +1094,7 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         router: OnceLock::new(),
         pending_offers: Mutex::new(HashMap::new()),
         pending_pairs: Mutex::new(HashMap::new()),
+        pair_attempts: Mutex::new(HashMap::new()),
         transfers: Mutex::new(HashMap::new()),
         progress: Mutex::new(HashMap::new()),
         staged_refs: Mutex::new(HashMap::new()),
@@ -1208,6 +1264,24 @@ impl ProtocolHandler for ControlHandler {
 }
 
 impl ControlHandler {
+    /// Refuse a pairing request and finish the stream, so the initiator reads a
+    /// clean "declined" instead of a dropped connection.
+    async fn refuse_pair(&self, send: &mut SendStream) -> Result<()> {
+        let identity = self.state.identity().await;
+        write_message(
+            send,
+            &ControlMessage::PairAck {
+                endpoint_id: identity.endpoint_id,
+                name: identity.device_name,
+                os: identity.os,
+                accepted: false,
+            },
+        )
+        .await?;
+        let _ = send.finish();
+        Ok(())
+    }
+
     async fn handle(&self, connection: Connection) -> Result<()> {
         let remote = connection.remote_id();
         let (mut send, mut recv) = timeout(CONTROL_OPEN_TIMEOUT, connection.accept_bi())
@@ -1231,6 +1305,13 @@ impl ControlHandler {
                     bail!("pair request endpoint id does not match the authenticated peer");
                 }
 
+                // Per-peer throttle before anything is allocated. The global
+                // queue cap alone only makes a spammer wait out the
+                // confirmation timeout before repeating.
+                if !self.state.allow_pair_attempt(&remote.to_string()) {
+                    return self.refuse_pair(&mut send).await;
+                }
+
                 // Never pair silently: both humans see the same 4-digit code
                 // and this device must approve explicitly.
                 let request_id = Uuid::new_v4().to_string();
@@ -1238,8 +1319,7 @@ impl ControlHandler {
                     compute_sas_code(&self.state.endpoint_id().to_string(), &remote.to_string());
 
                 // Refuse beyond the queue cap instead of stacking sheets the
-                // user will never reach. Queueing is also what gives focus
-                // theft its teeth, so the count is checked here.
+                // user will never reach.
                 let (queue_len, first_pending) = self
                     .state
                     .pending_pairs
@@ -1247,19 +1327,7 @@ impl ControlHandler {
                     .map(|map| (map.len(), map.is_empty()))
                     .map_err(|_| anyhow!("pairing registry is poisoned"))?;
                 if queue_len >= MAX_PENDING_PAIRS {
-                    let identity = self.state.identity().await;
-                    write_message(
-                        &mut send,
-                        &ControlMessage::PairAck {
-                            endpoint_id: identity.endpoint_id,
-                            name: identity.device_name,
-                            os: identity.os,
-                            accepted: false,
-                        },
-                    )
-                    .await?;
-                    let _ = send.finish();
-                    return Ok(());
+                    return self.refuse_pair(&mut send).await;
                 }
 
                 let (decision_tx, decision_rx) = oneshot::channel();
@@ -1286,8 +1354,10 @@ impl ControlHandler {
                     },
                 );
                 // A window hidden in the tray must surface the approval sheet,
-                // but only for the first queued request.
-                if first_pending {
+                // but only for the first queued request and only for a peer
+                // already trusted: an unpaired endpoint must never be able to
+                // pull the app in front of whatever the user is doing.
+                if first_pending && self.state.storage.is_paired(&remote.to_string()).await {
                     crate::reveal_window(&self.state.app);
                 }
 
@@ -1305,18 +1375,7 @@ impl ControlHandler {
 
                 let identity = self.state.identity().await;
                 if !approved {
-                    write_message(
-                        &mut send,
-                        &ControlMessage::PairAck {
-                            endpoint_id: identity.endpoint_id,
-                            name: identity.device_name,
-                            os: identity.os,
-                            accepted: false,
-                        },
-                    )
-                    .await?;
-                    let _ = send.finish();
-                    return Ok(());
+                    return self.refuse_pair(&mut send).await;
                 }
 
                 if let Err(err) = self
@@ -1593,11 +1652,11 @@ impl ControlHandler {
         // A retry for the exact same sender + manifest may skip the approval
         // sheet, but only while the durable `.part` state that proves the
         // earlier approval still exists. Anything else is a fresh offer.
-        let resume_key = if offer.resume_key.trim().is_empty() {
-            resume::resume_key(&offer.sender_id, &offer.items)
-        } else {
-            offer.resume_key.clone()
-        };
+        // The resume key is only ever derived locally. It becomes a sidecar
+        // *file name*, so honouring a peer-supplied value would hand the sender
+        // a path-traversal primitive (`../../…`), and a forged one that matched
+        // existing state would also skip the approval sheet below.
+        let resume_key = resume::resume_key(&offer.sender_id, &offer.items);
         let destination = self.state.download_dir().await;
         let stored_meta = resume::load_meta(&destination, &resume_key, &offer.items).await;
         let has_resume_state = stored_meta.is_some();
@@ -1626,17 +1685,40 @@ impl ControlHandler {
             }
             pending.is_empty()
         };
-        let already_running = self
+        // A retry for a transfer that is already running from the same sender is
+        // not a duplicate: answer it so the sender keeps reporting progress
+        // instead of failing with "reuses the id of a running transfer". A retry
+        // arrives while the first receiver attempt is still in its own backoff
+        // loop, which is exactly when both sides must agree the transfer lives.
+        // A different sender reusing the id is still refused.
+        let running = self
             .state
             .transfers
             .lock()
-            .map(|map| map.contains_key(&offer.transfer_id))
-            .unwrap_or(false);
-        if already_running {
-            bail!(
+            .ok()
+            .and_then(|map| {
+                map.get(&offer.transfer_id)
+                    .map(|active| active.sender_id == offer.sender_id)
+            });
+        match running {
+            Some(true) => {
+                write_message(
+                    &mut send,
+                    &ControlMessage::OfferResponse {
+                        transfer_id: offer.transfer_id.clone(),
+                        accepted: true,
+                        resume_offset: resume::part_offset(&destination, &offer.items),
+                    },
+                )
+                .await?;
+                let _ = send.finish();
+                return Ok(());
+            }
+            Some(false) => bail!(
                 "offer {} reuses the id of a running transfer",
                 offer.transfer_id
-            );
+            ),
+            None => {}
         }
 
         if let Err(err) = self
@@ -1854,6 +1936,7 @@ impl ControlHandler {
                 offer.total_size,
                 control,
                 resume_key,
+                offer.sender_id.clone(),
             ),
         );
 
@@ -1968,11 +2051,7 @@ impl ControlHandler {
 
         let label = offer_label(offer);
         let conn_type = connection_type(connection);
-        let resume_key = if offer.resume_key.trim().is_empty() {
-            resume::resume_key(&offer.sender_id, &offer.items)
-        } else {
-            offer.resume_key.clone()
-        };
+        let resume_key = resume::resume_key(&offer.sender_id, &offer.items);
 
         // Bytes already durable in `.part` files. This is what the handshake
         // reported to the sender, and what the first progress event shows.
@@ -3600,6 +3679,13 @@ fn collect_files(paths: &[String]) -> Result<Vec<SelectedFile>> {
     let mut seen = HashSet::new();
 
     for raw in paths {
+        // A flat selection (thousands of individually chosen files) bypasses the
+        // directory-walk counter, so cap the result set here as well.
+        if files.len() >= MAX_SELECTED_FILES {
+            bail!(
+                "that selection contains more than {MAX_SELECTED_FILES} files; send it in smaller batches"
+            );
+        }
         let root = PathBuf::from(raw);
         let metadata = std::fs::metadata(&root)
             .with_context(|| format!("reading selection {}", root.display()))?;
@@ -3675,7 +3761,10 @@ fn collect_files(paths: &[String]) -> Result<Vec<SelectedFile>> {
 }
 
 fn dedupe_name(name: String, seen: &mut HashSet<String>) -> String {
-    if seen.insert(name.clone()) {
+    // Two names that differ only by case or Unicode composition collide on
+    // APFS and Windows, where the filesystem folds them to one entry. Key the
+    // set on that folded form so the second file is renamed, never overwritten.
+    if seen.insert(fold_name(&name)) {
         return name;
     }
 
@@ -3688,11 +3777,19 @@ fn dedupe_name(name: String, seen: &mut HashSet<String>) -> String {
 
     for index in 2u32.. {
         let candidate = format!("{base} ({index}){extension}");
-        if seen.insert(candidate.clone()) {
+        if seen.insert(fold_name(&candidate)) {
             return candidate;
         }
     }
     unreachable!("u32 name suffixes are finite")
+}
+
+/// The comparison key for [`dedupe_name`]: NFC-normalised and case-folded, so
+/// `café.txt` written as precomposed and as decomposed characters (or `A.JPG`
+/// vs `a.jpg`) is recognised as the same on-disk entry.
+fn fold_name(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.to_lowercase().nfc().collect()
 }
 
 fn offer_label(offer: &TransferOffer) -> String {

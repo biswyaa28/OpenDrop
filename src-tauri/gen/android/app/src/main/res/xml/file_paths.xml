@@ -2,14 +2,9 @@
   <!-- App-private files directory (received transfers and exported files).
        A FileProvider URI is the only way another app can read them. -->
   <files-path name="files" path="." />
-  <!-- Cache root. `android_update.rs` stages the verified release APK in
-       cache/updates/ and hands it to the system package installer through this
-       provider, so the root has to cover the whole cache directory. -->
-  <cache-path name="cache" path="." />
-  <!-- External app cache. Nothing stages an APK there today, but the root is
-       declared so a future external-cache download can use the same provider
-       without another provider entry. -->
-  <external-cache-path name="external_cache" path="." />
+  <!-- Cache root is NOT exposed wholesale: only the release APK that
+       `android_update.rs` stages in cache/updates/ needs to be shareable. -->
+  <cache-path name="cache_updates" path="updates/" />
   <!-- Legacy (pre-MediaStore) exports land in the public Download/OpenDrop
        folder. Only that folder is shareable; the previous template entry
        exposed the whole of external storage. -->

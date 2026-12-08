@@ -85,9 +85,27 @@ pub fn part_path(final_path: &Path) -> PathBuf {
     final_path.with_file_name(name)
 }
 
+/// The shape [`resume_key`] produces: exactly 64 lowercase hex characters.
+///
+/// The key is interpolated into a sidecar *file name*, so it must never contain
+/// a path separator, a `..` component or anything else a peer could use to
+/// escape the download directory. Every entry point that turns a key into a
+/// path validates first; a malformed key is a hard error, not a debug assert.
+pub fn validate_resume_key(resume_key: &str) -> Result<()> {
+    let valid = resume_key.len() == 64
+        && resume_key
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    if valid {
+        return Ok(());
+    }
+    Err(anyhow!("invalid resume key"))
+}
+
 /// The hidden sidecar for a resume key. One sidecar covers the whole transfer.
-pub fn meta_path(destination: &Path, resume_key: &str) -> PathBuf {
-    destination.join(format!(".opendrop-{resume_key}.meta"))
+pub fn meta_path(destination: &Path, resume_key: &str) -> Result<PathBuf> {
+    validate_resume_key(resume_key)?;
+    Ok(destination.join(format!(".opendrop-{resume_key}.meta")))
 }
 
 fn now_millis() -> u64 {
@@ -104,7 +122,7 @@ pub async fn load_meta(
     resume_key: &str,
     items: &[TransferItem],
 ) -> Option<ResumeMeta> {
-    let path = meta_path(destination, resume_key);
+    let path = meta_path(destination, resume_key).ok()?;
     let bytes = tokio::fs::read(&path).await.ok()?;
     let meta: ResumeMeta = serde_json::from_slice(&bytes).ok()?;
     if meta.version != META_VERSION || meta.resume_key != resume_key || meta.items != items {
@@ -120,7 +138,7 @@ pub async fn save_meta(destination: &Path, meta: &ResumeMeta) -> Result<()> {
     tokio::fs::create_dir_all(destination)
         .await
         .with_context(|| format!("creating {}", destination.display()))?;
-    let path = meta_path(destination, &meta.resume_key);
+    let path = meta_path(destination, &meta.resume_key)?;
     let temporary = path.with_file_name(format!(
         ".{}.tmp",
         path.file_name()
@@ -212,7 +230,7 @@ pub async fn blake3_file(path: &Path) -> Result<String> {
 /// user cancels explicitly, or after a completed transfer has atomically
 /// promoted its parts to final names.
 pub async fn cleanup(destination: &Path, resume_key: &str, items: &[TransferItem]) -> Result<()> {
-    remove_if_exists(&meta_path(destination, resume_key)).await?;
+    remove_if_exists(&meta_path(destination, resume_key)?).await?;
     for item in items {
         let part = part_path(&destination.join(safe_item_path(&item.relative_path)));
         remove_if_exists(&part).await?;
@@ -281,6 +299,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn resume_keys_that_could_escape_the_download_dir_are_rejected() {
+        let bad = [
+            "../../../tmp/pwn".to_string(),
+            "..".to_string(),
+            "a/../../b".to_string(),
+            String::new(),
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz".to_string(),
+            "A".repeat(64),
+            format!("{}g", "0".repeat(63)),
+        ];
+        for key in &bad {
+            assert!(
+                validate_resume_key(key).is_err(),
+                "accepted malformed key {key:?}"
+            );
+            assert!(meta_path(Path::new("/tmp/dl"), key).is_err());
+        }
+
+        // The honest shape, produced by `resume_key`, is accepted.
+        let honest = resume_key("peer", &items());
+        assert_eq!(honest.len(), 64);
+        validate_resume_key(&honest).unwrap();
+        let path = meta_path(Path::new("/tmp/dl"), &honest).unwrap();
+        assert_eq!(path.parent(), Some(Path::new("/tmp/dl")));
+    }
+
     fn temp_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("opendrop-resume-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -337,7 +382,7 @@ mod tests {
         save_meta(&dir, &meta(&key, items.clone())).await.unwrap();
         cleanup(&dir, &key, &items).await.unwrap();
         assert!(!expected.exists());
-        assert!(!meta_path(&dir, &key).exists());
+        assert!(!meta_path(&dir, &key).unwrap().exists());
         // The oversized part is stale for this manifest, so cleanup removes it.
         assert!(!oversized.exists());
 

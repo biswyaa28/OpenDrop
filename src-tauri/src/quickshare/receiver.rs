@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use prost::Message;
-use rand::RngCore;
+use rand::Rng;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
     sync::{mpsc, oneshot},
@@ -764,7 +764,7 @@ where
 fn sharing_paired_key_encryption() -> share::Frame {
     let mut signed = [0u8; 72];
     let mut secret = [0u8; 6];
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     rng.fill_bytes(&mut signed);
     rng.fill_bytes(&mut secret);
     sharing_frame(share::V1Frame {

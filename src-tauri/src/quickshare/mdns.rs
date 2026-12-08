@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
-use rand::RngCore;
+use rand::Rng;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     net::TcpListener,
@@ -732,7 +732,7 @@ fn normalize_machine_name(hostname: &str) -> String {
 /// instance name and its logs.
 pub fn random_endpoint_id() -> String {
     let mut bytes = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     bytes
         .iter()
         .map(|byte| {

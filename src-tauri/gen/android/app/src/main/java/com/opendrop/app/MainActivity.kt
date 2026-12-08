@@ -633,7 +633,15 @@ class MainActivity : TauriActivity() {
                 Log.w(TAG, "Could not stage content URI: $raw")
               }
             }
-            uri.scheme == "file" -> resolved.put(uri.path ?: raw)
+            uri.scheme == "file" -> {
+              val path = uri.path ?: raw
+              val confined = confine(path, filesDir, cacheDir)
+              if (confined != null) {
+                resolved.put(confined.path)
+              } else {
+                Log.w(TAG, "Rejected out-of-scope file path: $raw")
+              }
+            }
             else -> resolved.put(raw)
           }
         }
@@ -657,9 +665,14 @@ class MainActivity : TauriActivity() {
       callbackId: String,
     ) {
       ioExecutor.execute {
+        val source = confine(sourcePath, filesDir, cacheDir)
+        if (source == null) {
+          Log.w(TAG, "Rejected export of out-of-scope path: $sourcePath")
+          respondToExport(callbackId, "")
+          return@execute
+        }
         val exported =
           try {
-            val source = File(sourcePath)
             val subdir = safeSubdir(relativeSubdir)
             when {
               !source.exists() -> ""
@@ -692,8 +705,7 @@ class MainActivity : TauriActivity() {
      */
     @JavascriptInterface
     fun openDownloadedFile(sourcePath: String): Boolean {
-      if (sourcePath.isBlank()) return false
-      val source = File(sourcePath)
+      val source = confine(sourcePath, filesDir, cacheDir) ?: return false
       if (!source.exists()) return false
       val uri = readableUriFor(source) ?: return false
       return launchViewer(uri, mimeTypeFor(source.name))
@@ -759,9 +771,8 @@ class MainActivity : TauriActivity() {
       mimeType: String,
       displayName: String,
     ): String {
-      if (filePath.isBlank()) return "The received file is missing."
-      val source = File(filePath)
-      if (!source.isFile) return "The received file is missing."
+      val source = confine(filePath, filesDir, cacheDir)
+      if (source == null || !source.isFile) return "The received file is missing."
 
       val mime =
         mimeType.trim().ifBlank { mimeTypeFor(displayName.ifBlank { source.name }) }
@@ -1036,12 +1047,13 @@ class MainActivity : TauriActivity() {
      */
     @JavascriptInterface
     fun installApk(apkPath: String): String {
-      if (apkPath.isBlank()) {
-        return "The downloaded update file is missing. Tap Install again."
-      }
-      val apk = File(apkPath)
-      if (!apk.isFile) {
-        Log.w(TAG, "Downloaded APK is missing: $apkPath")
+      // Only the update `android_update.rs` staged in cache/updates/ is
+      // installable, and only if it is really an APK.
+      val apk =
+        confine(apkPath, cacheDir)
+          ?.takeIf { it.isFile && it.name.endsWith(".apk", ignoreCase = true) }
+      if (apk == null) {
+        Log.w(TAG, "Rejected install request for $apkPath")
         return "The downloaded update file is missing. Tap Install to download it again."
       }
 
@@ -1610,6 +1622,34 @@ class MainActivity : TauriActivity() {
       Log.w(TAG, "Could not read display name for $uri", err)
       null
     }
+  }
+
+  /**
+   * Canonicalise a path the WebView supplied and require it to sit inside one of
+   * [roots]. Returns null when the path escapes, and the caller reports that as
+   * a missing file instead of acting on it: a renderer-supplied string is input,
+   * not a capability.
+   */
+  private fun confine(raw: String, vararg roots: File): File? {
+    if (raw.isBlank()) return null
+    val candidate =
+      try {
+        File(raw).canonicalFile
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not canonicalise $raw", err)
+        return null
+      }
+    for (root in roots) {
+      val base =
+        try {
+          root.canonicalFile
+        } catch (err: Exception) {
+          continue
+        }
+      val prefix = base.path.trimEnd(File.separatorChar) + File.separator
+      if (candidate.path == base.path || candidate.path.startsWith(prefix)) return candidate
+    }
+    return null
   }
 
   private fun sanitizeFileName(name: String): String {

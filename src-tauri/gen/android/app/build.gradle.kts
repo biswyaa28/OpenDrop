@@ -86,6 +86,11 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        // The release artifact is arm64-only. Declaring it here keeps a future
+        // CI change from silently bundling four ABIs into a ~70 MB APK.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -113,6 +118,9 @@ android {
             }
         }
         getByName("release") {
+            // Explicit rather than implicit: the release must always be shrunk.
+            isMinifyEnabled = true
+            isShrinkResources = true
             optimization {
                enable = true
             }
