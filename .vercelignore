@@ -1,0 +1,7 @@
+# The Vercel project's Root Directory is `website/`, but deploys are triggered
+# from the repo root — so without this file the CLI uploads the entire working
+# tree (26 GB of Rust build artifacts in src-tauri/target) and trips the 10 MB
+# deployment body limit. Only the landing page is part of the deployment.
+*
+!/website
+!/website/**
