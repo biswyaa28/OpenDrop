@@ -13,9 +13,10 @@ Zero-infrastructure file, folder and clipboard transfer between macOS and
 Android. No accounts, no servers, no VPN — devices find each other and send
 bytes directly over the local network or the internet.
 
-Website: [opendrop-biswyaa.vercel.app](https://opendrop-biswyaa.vercel.app/)
+Website: [opendrop-biswyaa.vercel.app](https://opendrop-biswyaa.vercel.app/)\
+Releases: [github.com/biswyaa28/OpenDrop/releases](https://github.com/biswyaa28/OpenDrop/releases)
 
-## Quick Install (macOS)
+## Quick install (macOS)
 
 Install or update the latest Apple silicon build in one line:
 
@@ -23,74 +24,152 @@ Install or update the latest Apple silicon build in one line:
 curl -fsSL https://raw.githubusercontent.com/biswyaa28/OpenDrop/master/install.sh | bash
 ```
 
-The script downloads the latest release, verifies its SHA-256, installs
-`OpenDrop.app` to `/Applications`, and clears the quarantine attribute for you.
-Installing from the terminal avoids the macOS browser quarantine warning.
+The script downloads the newest release, verifies its SHA-256 against
+`SHA256SUMS.txt` before mounting anything, installs `OpenDrop.app` to
+`/Applications`, clears the quarantine attribute and launches it. Installing
+from the terminal is what avoids the macOS browser quarantine warning — no
+notarization certificate required.
 
 ## Download
 
-Get the apps from the [latest release](https://github.com/biswyaa28/OpenDrop/releases/latest).
+Everything lives on the [latest release](https://github.com/biswyaa28/OpenDrop/releases/latest).
 
 | Platform | File | Requirements |
 | --- | --- | --- |
-| macOS | `OpenDrop-<version>-macos-arm64.dmg` | Apple silicon (M-series) |
-| Android | `OpenDrop-<version>-android-arm64.apk` | Android 8.0+, arm64 |
-| Both | `SHA256SUMS.txt` | SHA-256 checksums |
+| macOS | `OpenDrop-<version>-macos-arm64.dmg` | Apple silicon (M-series), macOS 12+ |
+| Android | `OpenDrop-<version>-android-arm64.apk` | arm64, Android 7.0+ (API 24) |
+| Both | `SHA256SUMS.txt` | SHA-256 checksums for every artifact |
 
-**macOS (manual fallback):** prefer the
-[Quick Install](#quick-install-macos) command above, which avoids the browser
-quarantine warning. To install by hand, open the DMG and drag **OpenDrop** to
-Applications. The app isn't notarized, so if macOS blocks the first launch,
-either run `xattr -cr /Applications/OpenDrop.app` or use
+**macOS (manual fallback):** prefer the [quick install](#quick-install-macos)
+command above. To install by hand, open the DMG and drag **OpenDrop** to
+Applications. The app is not notarized, so if macOS blocks the first launch run
+`xattr -cr /Applications/OpenDrop.app`, or use
 **System Settings → Privacy & Security → Open Anyway**.
 
-**Android:** open the APK and allow installs from your browser/file manager.
+**Android:** open the APK and allow installs from your browser or file manager.
 On Android 13+ you may need **App info → ⋮ → Allow restricted settings** first.
-Notification access is optional (only for syncing notifications to paired
-devices).
+Notification access is optional — it only enables notification sync to paired
+devices, and the foreground transfer service runs without it.
+
+### Verify your download
+
+Every release ships `SHA256SUMS.txt`. Verify after downloading:
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt    # macOS
+sha256sum -c SHA256SUMS.txt        # Linux
+```
+
+The updater manifest (`latest.json`) carries the same digests, so an in-app
+update is checked against the same values.
+
+## Updates
+
+OpenDrop updates itself. On launch it reads
+`releases/latest/download/latest.json`, compares versions, downloads the signed
+artifact and verifies it before installing:
+
+- **macOS** — the updater archive (`OpenDrop.app.tar.gz`) is signed with
+  minisign; the public key is compiled into the app.
+- **Android** — the APK is handed to the system package installer, which
+  enforces that the signing certificate matches the installed app.
 
 ## How it works
 
-- Each device has a permanent Ed25519 identity; its endpoint ID is its address
-  and pairing key.
-- Pairing is mutual: one device shows a 4-digit code, the other approves. QR
-  codes and `opendrop://pair?...` links work too.
-- Discovery is automatic (mDNS + UDP beacon on the LAN, relays across the
-  internet).
-- Transfers are BLAKE3-verified and streamed directly between peers; text
-  snippets and clipboard payloads ride the same encrypted channel.
-- Interrupted transfers resume from the last acknowledged byte: the receiver
-  keeps a verified `.opendrop.part` next to the final file and the sender
-  retries with exponential backoff, so a dropped Wi-Fi link does not start over.
-- Android promotes an active transfer to a foreground service with CPU and
-  Wi-Fi wake locks, so a locked screen or a backgrounded app keeps receiving.
+- Each device has a permanent Ed25519 identity; its endpoint ID is both its
+  address and its pairing key.
+- Pairing is mutual: one device shows a short code, the other approves. QR codes
+  and `opendrop://pair?...` links work too.
+- Discovery is automatic — mDNS and a UDP beacon on the LAN, relays across the
+  internet when the peers are not on the same network.
+- Transfers are streamed directly between peers over QUIC (TLS 1.3), verified
+  with BLAKE3. Text snippets and clipboard payloads ride the same encrypted
+  channel.
+- **Resumable transfers.** The receiver keeps a verified `.opendrop.part` file
+  next to the final name plus an atomic `.meta` sidecar. If the link drops, the
+  sender retries with exponential backoff (1+2+4+8 s) and resumes from the last
+  acknowledged byte instead of starting over.
+- **Android background transfers.** An active transfer is promoted to a
+  `dataSync` foreground service holding partial wake and high-performance Wi-Fi
+  locks, so a locked screen or a backgrounded app keeps receiving.
+
+## Security model
+
+- Transport is QUIC with TLS 1.3; payloads never leave the two paired devices.
+- Filenames from a peer are sanitized: `..`, absolute paths and separator
+  tricks are stripped, and resume state is validated against a fixed
+  `[0-9a-f]{64}` key shape so a peer cannot steer a write outside the download
+  directory.
+- The Android WebView bridge confines every file path it is handed to
+  `cacheDir`/`filesDir`, and the Tauri opener scope is limited to the download
+  and document directories.
+- LAN discovery metadata is visible to other devices on the same network.
+  Treat discovery as local-network information, not a secret.
 
 ## Development
 
-```sh
+Requires Node 22+, Rust stable, and — for Android builds — an Android SDK with
+NDK 27 and JDK 17.
+
+```bash
 npm install
 npm run tauri dev
 ```
 
-Build and verify:
+Run the full check suite (this is what CI runs):
 
-```sh
-npm run build         # tsc + vite production bundle
-cd src-tauri && cargo check && cargo test --lib
+```bash
+npm run check     # tsc --noEmit + cargo clippy -D warnings + cargo test --lib
+npm run build     # production frontend bundle
 ```
 
-Package (Android needs SDK, NDK 27 and JDK 17):
+Package:
 
-```sh
-npx tauri build --bundles app
-npx tauri android build --apk --target aarch64
+```bash
+npx tauri build --bundles dmg,app                            # macOS
+npx tauri android build --apk --target aarch64               # Android
 ```
 
-## Known limits
+### Releasing
 
-- macOS and Android only (no iOS).
+`scripts/release.sh` is the supported release path. It bumps every version
+field, builds and signs both platforms, refuses to run if the Android keystore
+no longer matches the previous release, and publishes the assets with a
+generated `latest.json`.
+
+```bash
+# commit and push master first — the script builds whatever is on disk
+./scripts/release.sh 0.2.0
+```
+
+GitHub Actions runs the same checks on every push, and `.github/workflows/release.yml`
+can build a release from a `v*` tag. Neither is required — the local script
+produces an identical (and independently signed) result.
+
+No `.env` file is needed to build or run OpenDrop. See
+[`.env.example`](.env.example) for the optional release-time overrides.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `src/` | React + TypeScript UI (Vite) |
+| `src-tauri/src/` | Rust core — QUIC transport, pairing, discovery, resume |
+| `src-tauri/gen/android/` | Generated Android project (Kotlin bridge) |
+| `website/` | Static landing page, deployed to Vercel |
+| `install.sh` | One-line macOS installer |
+| `scripts/release.sh` | Build, sign and publish a release |
+
+## Known limitations
+
+- macOS and Android only — no iOS, no Windows, no Linux desktop.
+- arm64 only on both platforms.
+- Same-network transfers do not traverse NAT; cross-network transfers rely on
+  the iroh relay.
+- Port `53317` is used for LAN discovery and collides with LocalSend, so both
+  cannot advertise on the same host at once.
 
 ## License
 
 OpenDrop is licensed under the **GNU Affero General Public License v3.0**
-(AGPL-3.0). See [LICENSE](LICENSE) for the full text.
+(AGPL-3.0-only). See [LICENSE](LICENSE) for the full text.

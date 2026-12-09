@@ -1,4 +1,14 @@
-# Logs
+# --- Dependencies and build output ------------------------------------------
+node_modules
+dist
+dist-ssr
+.vite/
+coverage/
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+
+# --- Logs --------------------------------------------------------------------
 logs
 *.log
 npm-debug.log*
@@ -7,41 +17,44 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
-*.local
-
-# Android release signing — credentials must never be committed
+# --- Android release signing — credentials must never be committed -----------
 src-tauri/gen/android/keystore.properties
+src-tauri/gen/android/release.keystore
 *.keystore
 *.jks
 
-# Agent worktrees and local state
-.worktrees/
-.kilo/
-.kilocode/
+# --- Release binaries — distributed via GitHub Releases, never committed -----
+*.dmg
+*.apk
+*.aab
+*.ipa
+*.msi
+*.deb
+*.rpm
+*.AppImage
+*.exe
 
-# Local tool state (not part of the project)
-.freebuff/
-
-# Audit and agent-generated reports
-AUDIT_REPORT.md
-audit-report*.md
-
-# Environment files — keep the example template
+# --- Environment files — `.env.example` is the tracked template --------------
 .env
 .env.*
 !.env.example
 
-# Build and test caches
-.vite/
-coverage/
-*.tsbuildinfo
-.eslintcache
-.stylelintcache
+# --- Vercel ------------------------------------------------------------------
+# `vercel link` writes these locally; the project deploys from `website/` via
+# the committed `.vercelignore`, so nothing here belongs in the repo.
+.vercel/
+.vercel
 
-# Editor directories and files
+# --- Agent worktrees and local tool state ------------------------------------
+# `scripts/release.sh` refuses to run from a dirty tree, and agent worktrees
+# would otherwise surface as untracked directories.
+.worktrees/
+
+# --- Audit and agent-generated reports ---------------------------------------
+AUDIT_REPORT.md
+audit-report*.md
+
+# --- Editors and OS metadata -------------------------------------------------
 .vscode/*
 !.vscode/extensions.json
 .idea
@@ -56,18 +69,6 @@ coverage/
 *.sln
 *.sw?
 
-# OS metadata
 Thumbs.db
 ehthumbs.db
 Desktop.ini
-
-# Release binaries — distributed via GitHub Releases, never committed
-*.dmg
-*.apk
-*.aab
-*.ipa
-*.msi
-*.deb
-*.rpm
-*.AppImage
-*.exe
