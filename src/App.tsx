@@ -14,6 +14,8 @@ import Header from "./components/Header";
 import { DockNavigation } from "./components/DockNavigation";
 import SendView from "./components/SendView";
 import ReceiveView from "./components/ReceiveView";
+import TransferView from "./components/TransferView";
+import ActivityView from "./components/ActivityView";
 import ClipboardView from "./components/ClipboardView";
 import DevicesView from "./components/DevicesView";
 import PairRequestModal from "./components/PairRequestModal";
@@ -43,7 +45,13 @@ import type {
   TransferProgressEvent,
   TransferRecord,
 } from "./types";
-import { isThemeId } from "./themes";
+import { resolveThemeId, TABS } from "./themes";
+import {
+  resolveBackAction,
+  resolveTabId,
+  resolveTransferMode,
+  type TransferMode,
+} from "./navigation";
 import { useUpdater } from "./lib/updater";
 import {
   isDirectoryPath,
@@ -97,9 +105,9 @@ const TERMINAL: TransferProgressEvent["status"][] = [
 ];
 
 /**
- * The pairing sheet and the Studio tab are not needed for a cold start, and
- * the pairing sheet drags in `jsqr` (the QR decoder). Loading them on demand
- * keeps the first paint on Android from parsing code most sessions never use.
+ * The pairing sheet and Settings are not needed for a cold start, and the
+ * pairing sheet drags in `jsqr` (the QR decoder). Loading them on demand keeps
+ * the first paint on Android from parsing code most sessions never use.
  */
 const PairModal = lazy(() => import("./components/PairModal"));
 const StudioView = lazy(() => import("./components/StudioView"));
@@ -107,36 +115,30 @@ const StudioView = lazy(() => import("./components/StudioView"));
 /** How many unanswerable offers may queue before the rest are declined. */
 const MAX_PENDING_OFFERS = 4;
 
-const SHAPES = ["pill", "squircle", "sharp"];
-const SURFACES = ["tonal", "outlined", "hybrid"];
 
-const TAB_IDS: TabId[] = [
-  "send",
-  "receive",
-  "clipboard",
-  "devices",
-  "studio",
-];
 const TAB_STORAGE_KEY = "opendrop:tab";
+const TRANSFER_MODE_STORAGE_KEY = "opendrop:transferMode";
 
-/** Last tab the user was on, so a relaunch does not always land on Send. */
+/** Resolve the current/legacy last tab and seed transfer mode on first migration. */
 function readStoredTab(): TabId {
   try {
-    const stored = window.localStorage.getItem(TAB_STORAGE_KEY);
-    if (stored && (TAB_IDS as string[]).includes(stored)) return stored as TabId;
+    return resolveTabId(window.localStorage.getItem(TAB_STORAGE_KEY) ?? undefined);
   } catch {
-    // Storage can be unavailable (private mode); Send is a safe default.
+    return "transfer";
   }
-  return "send";
 }
 
-function pickTheme(value: string | undefined): string {
-  return value && isThemeId(value) ? value : "eink-paper";
+function readStoredTransferMode(): TransferMode {
+  try {
+    return resolveTransferMode(
+      window.localStorage.getItem(TRANSFER_MODE_STORAGE_KEY) ?? undefined,
+      window.localStorage.getItem(TAB_STORAGE_KEY) ?? undefined,
+    );
+  } catch {
+    return "send";
+  }
 }
 
-function pickOption(value: string | undefined, allowed: string[], fallback: string) {
-  return value && allowed.includes(value) ? value : fallback;
-}
 
 /** One-line, length-capped preview for toasts. */
 function previewText(value: string, max = 120): string {
@@ -197,6 +199,9 @@ function receivedMediaFiles(
 
 export default function App() {
   const [tab, setTab] = useState<TabId>(readStoredTab);
+  const [transferMode, setTransferMode] = useState<TransferMode>(
+    readStoredTransferMode,
+  );
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [peers, setPeers] = useState<PeerDevice[]>([]);
@@ -436,24 +441,24 @@ export default function App() {
     try {
       window.localStorage.setItem(TAB_STORAGE_KEY, tab);
     } catch {
-      // Non-fatal: the next launch simply starts on Send.
+      // Non-fatal: the next launch starts on Transfer.
     }
   }, [tab]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TRANSFER_MODE_STORAGE_KEY, transferMode);
+    } catch {
+      // Non-fatal: the next launch defaults to Send.
+    }
+  }, [transferMode]);
 
   // Theme tokens are selected by data attributes on <html>. Every control in
   // Studio persists first, then this effect repaints the entire app live.
   useEffect(() => {
     const root = document.documentElement;
-    root.dataset.theme = pickTheme(settings?.theme);
-    root.dataset.shape = pickOption(settings?.shape_style, SHAPES, "pill");
-    root.dataset.surface = pickOption(settings?.surface_style, SURFACES, "tonal");
-    root.dataset.font = settings?.mono_font === false ? "sans" : "mono";
-  }, [
-    settings?.theme,
-    settings?.shape_style,
-    settings?.surface_style,
-    settings?.mono_font,
-  ]);
+    root.dataset.theme = resolveThemeId(settings?.theme);
+  }, [settings?.theme]);
 
   // The platform is a styling input: macOS floats the traffic lights over the
   // header, and Android drops the backdrop blurs its GPU cannot composite
@@ -652,7 +657,8 @@ export default function App() {
       const { files, text } = payload;
       if (files.length === 0 && !text) return;
 
-      setTab("send");
+      setTab("transfer");
+      setTransferMode("send");
       feedbackRef.current?.tap();
 
       if (files.length > 0) {
@@ -876,7 +882,7 @@ export default function App() {
   );
 
   // Pick files or folders from anywhere (shortcuts included) and stage them on
-  // the Send tab, where the staging tray lives.
+  // the Transfer view, where the staging tray lives.
   const pickPaths = useCallback(
     async (kind: StagedKind) => {
       try {
@@ -893,7 +899,8 @@ export default function App() {
         });
         const paths = normalizeSelection(selection);
         if (paths.length === 0) return;
-        setTab("send");
+        setTab("transfer");
+        setTransferMode("send");
         feedbackRef.current?.tap();
         await addPaths(paths, kind);
       } catch (err) {
@@ -944,14 +951,14 @@ export default function App() {
         return;
       }
 
-      if (event.key >= "1" && event.key <= "4") {
+      if (event.key >= "1" && event.key <= "5") {
         event.preventDefault();
-        setTab(TAB_IDS[Number(event.key) - 1]);
+        setTab(TABS[Number(event.key) - 1].id);
         return;
       }
       if (event.key === ",") {
         event.preventDefault();
-        setTab("studio");
+        setTab("settings");
         return;
       }
       if (event.key.toLowerCase() === "o" && !sheetOpen) {
@@ -965,24 +972,31 @@ export default function App() {
   }, [pickPaths, sheetOpen]);
 
   // Android hardware Back. The shell asks whether anything is left to do; when
-  // it is, it dispatches `opendrop-back` instead of leaving the app, so the
-  // first press closes the sheet or returns to Send rather than quitting.
+  // it is, it dispatches `opendrop-back` instead of leaving the app, allowing
+  // pairing, navigation, and Receive mode to unwind before the app exits.
   useEffect(() => {
-    setBackHandled(tab !== "send" || pairOpen);
-  }, [tab, pairOpen]);
+    setBackHandled(
+      resolveBackAction(tab, transferMode, pairOpen) !== "exit",
+    );
+  }, [tab, transferMode, pairOpen]);
 
   useEffect(
     () =>
       subscribeToBack(() => {
-        if (pairOpen) {
+        const action = resolveBackAction(tab, transferMode, pairOpen);
+        if (action === "close-pair") {
           setPairOpen(false);
           setPendingPairSas(null);
           setPairPrefill(null);
           return;
         }
-        setTab("send");
+        if (action === "transfer") {
+          setTab("transfer");
+          return;
+        }
+        if (action === "send") setTransferMode("send");
       }),
-    [pairOpen],
+    [pairOpen, tab, transferMode],
   );
 
   const cancelTransfer = useCallback(
@@ -1498,7 +1512,8 @@ export default function App() {
         // tab after the window is revealed.
         listen<string>("tray-navigate", (event) => {
           if (event.payload !== "send") return;
-          setTab("send");
+          setTab("transfer");
+          setTransferMode("send");
         }),
         listen<string>("peer-paired", (event) => {
           if (!event.payload) return;
@@ -1727,34 +1742,48 @@ export default function App() {
 
         <main className="app-main" id="main">
           <div className="view-host">
-            {tab === "send" && (
-              <SendView
-                peers={peers}
-                quickSharePeers={quickSharePeers}
-                staged={staged}
-                totalSize={stagedSize}
-                measuring={measuring}
-                busyPeerId={busyPeerId}
-                feedback={feedback}
-                onAddPaths={addPaths}
-                onRemoveStaged={removeStaged}
-                onClearStaged={clearStaged}
-                onPeerTap={(peer) => void tapPeer(peer)}
-                onQuickShareTap={(peer) => void tapQuickSharePeer(peer)}
-                onSendSnippet={sendSnippet}
-                onSendAll={() => void sendToAll()}
-                incomingText={sharedText}
-                onIncomingTextApplied={() => setSharedText(null)}
-                onError={(message) =>
-                  pushToast("Something went wrong", humanizeError(message), "danger")
+            {tab === "transfer" && (
+              <TransferView
+                mode={transferMode}
+                onModeChange={setTransferMode}
+                sendContent={
+                  <SendView
+                    peers={peers}
+                    quickSharePeers={quickSharePeers}
+                    staged={staged}
+                    totalSize={stagedSize}
+                    measuring={measuring}
+                    busyPeerId={busyPeerId}
+                    feedback={feedback}
+                    onAddPaths={addPaths}
+                    onRemoveStaged={removeStaged}
+                    onClearStaged={clearStaged}
+                    onPeerTap={(peer) => void tapPeer(peer)}
+                    onQuickShareTap={(peer) => void tapQuickSharePeer(peer)}
+                    onSendSnippet={sendSnippet}
+                    onSendAll={() => void sendToAll()}
+                    incomingText={sharedText}
+                    onIncomingTextApplied={() => setSharedText(null)}
+                    onError={(message) =>
+                      pushToast("Something went wrong", humanizeError(message), "danger")
+                    }
+                  />
+                }
+                receiveContent={
+                  <ReceiveView
+                    identity={identity}
+                    theme={settings.theme}
+                    feedback={feedback}
+                    onError={(message) =>
+                      pushToast("Something went wrong", humanizeError(message), "danger")
+                    }
+                  />
                 }
               />
             )}
 
-            {tab === "receive" && (
-              <ReceiveView
-                identity={identity}
-                theme={settings.theme}
+            {tab === "activity" && (
+              <ActivityView
                 history={history}
                 historyLoading={historyLoading}
                 clearingHistory={clearingHistory}
@@ -1806,12 +1835,12 @@ export default function App() {
               />
             )}
 
-            {tab === "studio" && (
+            {tab === "settings" && (
               <Suspense
                 fallback={
                   <div className="m3-card loading-card">
-                    <NewtonsCradle size={40} label="Loading studio" />
-                    Loading customization studio…
+                    <NewtonsCradle size={40} label="Loading settings" />
+                    Loading settings…
                   </div>
                 }
               >
@@ -1915,7 +1944,6 @@ function BootScreen({
 }) {
   return (
     <div className="boot-screen">
-      <div className="boot-grain" aria-hidden />
       <div className="boot-content">
         <span className="boot-mark" aria-hidden>
           <span />

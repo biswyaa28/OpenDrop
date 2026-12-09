@@ -11,21 +11,14 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  Shapes,
   Smartphone,
-  Type,
   Volume2,
   Vibrate,
   Wifi,
   Zap,
 } from "lucide-react";
 import type { AppSettings } from "../types";
-import {
-  FONT_OPTIONS,
-  SHAPE_OPTIONS,
-  SURFACE_OPTIONS,
-  THEMES,
-} from "../themes";
+import { isThemeSelected, THEMES } from "../themes";
 import type { Updater } from "../lib/updater";
 import type { Feedback } from "../utils/feedback";
 import {
@@ -178,7 +171,7 @@ export default function StudioView({
         </div>
         <div className="theme-grid" role="radiogroup" aria-label="Theme">
           {THEMES.map((theme) => {
-            const active = settings.theme === theme.id;
+            const active = isThemeSelected(settings.theme, theme.id);
             return (
               <button
                 key={theme.id}
@@ -227,65 +220,6 @@ export default function StudioView({
         </div>
       </section>
 
-      <section className="m3-card controls-panel">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <Shapes size={18} aria-hidden />
-            <h2>Appearance</h2>
-          </div>
-        </div>
-
-        <div className="control-block">
-          <div className="control-label">
-            <span className="setting-icon" aria-hidden>
-              <Shapes size={16} />
-            </span>
-            <div>
-              <strong>Shape</strong>
-            </div>
-          </div>
-          <SegmentedControl
-            options={SHAPE_OPTIONS}
-            value={settings.shape_style}
-            onChange={(value) => onSave({ shape_style: value })}
-            ariaLabel="Shape geometry"
-          />
-        </div>
-
-        <div className="control-block">
-          <div className="control-label">
-            <span className="setting-icon" aria-hidden>
-              <Download size={16} />
-            </span>
-            <div>
-              <strong>Surface</strong>
-            </div>
-          </div>
-          <SegmentedControl
-            options={SURFACE_OPTIONS}
-            value={settings.surface_style}
-            onChange={(value) => onSave({ surface_style: value })}
-            ariaLabel="Surface rendering"
-          />
-        </div>
-
-        <div className="control-block">
-          <div className="control-label">
-            <span className="setting-icon" aria-hidden>
-              <Type size={16} />
-            </span>
-            <div>
-              <strong>Typography</strong>
-            </div>
-          </div>
-          <SegmentedControl
-            options={FONT_OPTIONS}
-            value={settings.mono_font ? "mono" : "sans"}
-            onChange={(value) => onSave({ mono_font: value === "mono" })}
-            ariaLabel="Typography"
-          />
-        </div>
-      </section>
 
       <section className="m3-card preferences-panel">
         <div className="section-heading">
@@ -608,7 +542,7 @@ export default function StudioView({
           onClick={() => {
             feedback.tap();
             onSave({
-              theme: "eink-paper",
+              theme: "paper",
               shape_style: "pill",
               surface_style: "tonal",
               mono_font: true,

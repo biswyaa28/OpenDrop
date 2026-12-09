@@ -1,7 +1,7 @@
 import {
   ClipboardList,
+  History,
   MonitorSmartphone,
-  QrCode,
   Send,
   SlidersHorizontal,
   type LucideIcon,
@@ -17,11 +17,11 @@ import { TABS } from "../themes";
 import type { TabId } from "../types";
 
 const ICONS: Record<TabId, LucideIcon> = {
-  send: Send,
-  receive: QrCode,
+  transfer: Send,
+  activity: History,
   clipboard: ClipboardList,
   devices: MonitorSmartphone,
-  studio: SlidersHorizontal,
+  settings: SlidersHorizontal,
 };
 
 interface DockNavigationProps {
@@ -36,7 +36,7 @@ const MAGNIFIED_ICON_SIZE = 56;
 const MAGNIFICATION_DISTANCE = 130;
 
 function badgeFor(tab: TabId, stagedCount: number, pairedCount: number) {
-  if (tab === "send" && stagedCount > 0) return stagedCount;
+  if (tab === "transfer" && stagedCount > 0) return stagedCount;
   if (tab === "devices" && pairedCount > 0) return pairedCount;
   return null;
 }
@@ -173,7 +173,7 @@ export function DockNavigation({
             const Icon = ICONS[tab.id];
             const badge = badgeFor(tab.id, stagedCount, pairedCount);
             const isActive = activeTab === tab.id;
-            const showSeparator = tab.id === "studio";
+            const showSeparator = tab.id === "settings";
 
             return (
               <div key={tab.id} className="dock-item-group">

@@ -9,7 +9,6 @@ import {
   Folder,
   FolderPlus,
   Loader2,
-  MonitorSmartphone,
   Plus,
   Radar,
   Send,
@@ -216,11 +215,11 @@ export default function SendView({
     }
   }, [feedback, onAddPaths, onError]);
 
-  const nearby = peers.filter((peer) => peer.is_nearby_lan);
-  const saved = peers.filter((peer) => peer.is_paired && !peer.is_nearby_lan);
-  // Quick Share receivers share the Nearby grid, so the count must include
-  // both transports even though only OpenDrop peers can be paired.
-  const nearbyCount = nearby.length + quickSharePeers.length;
+  const discoveredPeers = peers.filter(
+    (peer) => !peer.is_paired && peer.is_nearby_lan,
+  );
+  const sendToCount =
+    pairedPeers.length + discoveredPeers.length + quickSharePeers.length;
 
   function renderAction(endpointId: string) {
     const busy = busyPeerId === endpointId;
@@ -295,33 +294,26 @@ export default function SendView({
     );
   }
 
-  function renderPeerGrid(list: PeerDevice[], emptyCopy: string) {
-    if (list.length === 0) {
-      return (
-        <div className="peer-empty">
-          <Radar size={20} aria-hidden />
-          <p>{emptyCopy}</p>
-        </div>
-      );
-    }
-
-    return <div className="peer-grid">{list.map(renderPeerCard)}</div>;
-  }
-
-  function renderNearbyGrid() {
-    if (nearbyCount === 0) {
-      return (
-        <div className="peer-empty">
-          <Radar size={20} aria-hidden />
-          <p>Scanning…</p>
-        </div>
-      );
-    }
-
+  function renderSendToGrid() {
     return (
       <div className="peer-grid">
-        {nearby.map(renderPeerCard)}
+        {pairedPeers.length > 0 ? (
+          pairedPeers.map(renderPeerCard)
+        ) : (
+          <div className="peer-empty">
+            <Radar size={20} aria-hidden />
+            <p>No saved devices</p>
+          </div>
+        )}
+        {discoveredPeers.map(renderPeerCard)}
         {quickSharePeers.map(renderQuickShareCard)}
+        {peers.every((peer) => !peer.is_nearby_lan) &&
+          quickSharePeers.length === 0 && (
+            <div className="peer-empty">
+              <Radar size={20} aria-hidden />
+              <p>Scanning…</p>
+            </div>
+          )}
       </div>
     );
   }
@@ -531,22 +523,11 @@ export default function SendView({
               <span />
               <span />
             </span>
-            <h2>Nearby</h2>
+            <h2>Send to</h2>
           </div>
-          <span className="count-pill">{nearbyCount}</span>
+          <span className="count-pill">{sendToCount}</span>
         </div>
-        {renderNearbyGrid()}
-      </section>
-
-      <section className="m3-card peer-section">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <MonitorSmartphone size={18} aria-hidden />
-            <h2>Saved Devices</h2>
-          </div>
-          <span className="count-pill">{saved.length}</span>
-        </div>
-        {renderPeerGrid(saved, "No saved devices")}
+        {renderSendToGrid()}
       </section>
     </div>
   );
