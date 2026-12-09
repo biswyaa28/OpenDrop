@@ -14,8 +14,8 @@ describe("website theme bootstrap", () => {
     ["oled", "oled"],
     ["dark", "oled"],
     ["light", "paper"],
-    ["unknown", "paper"],
-    [null, "paper"],
+    ["unknown", "graphite"],
+    [null, "graphite"],
   ])("resolves stored theme %s to %s and persists the canonical ID", (stored, expected) => {
     const writes: Array<[string, string]> = [];
     const classes: string[][] = [];

@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="paper">
+<html lang="en" data-theme="graphite">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OpenDrop — Your files. Your device. Zero cloud.</title>
 <meta name="description" content="OpenDrop is a free, open-source, peer-to-peer drop for macOS and Android. Files, clipboard and notifications travel device-to-device over an encrypted QUIC link — nothing in between.">
-<meta name="theme-color" content="#F5F5F5">
+<meta name="theme-color" content="#171717">
 <meta property="og:type" content="website">
 <meta property="og:title" content="OpenDrop — Your files. Your device. Zero cloud.">
 <meta property="og:description" content="A free, open-source peer-to-peer drop for macOS and Android. Files and clipboard travel device-to-device over an encrypted QUIC link.">
@@ -28,7 +28,7 @@
       meta.setAttribute('content', themeColors[theme]);
     }
   };
-  var t = 'paper';
+  var t = 'graphite';
   var stored = null;
   try { stored = localStorage.getItem('md-theme'); } catch(e){}
   if(themes.indexOf(stored) !== -1) t = stored;
@@ -806,10 +806,6 @@ html[data-theme="graphite"] .hero-logo.brand-logo-dark,html[data-theme="oled"] .
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M5 20h14"/></svg>
         Download Free
       </a>
-      <a class="btn btn--ghost" href="#pair">
-        See how it works
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v13m0 0 5-5m-5 5-5-5"/></svg>
-      </a>
     </div>
     <p class="hero-note" data-hero>ANDROID 7.0+ · NO ACCOUNT · AGPL-3.0-only</p>
   </div>
@@ -1207,7 +1203,7 @@ function pop(targets, opts){ if(hasAnime && !RM) anime(Object.assign({targets:ta
 var themeBtn = $('#themeBtn');
 var THEMES = ['paper','graphite','oled'];
 function applyTheme(t, animate){
-  if(THEMES.indexOf(t) === -1) t = 'paper';
+  if(THEMES.indexOf(t) === -1) t = 'graphite';
   if(animate){
     root.classList.add('theming');
     setTimeout(function(){ root.classList.remove('theming'); }, 760);
@@ -1221,7 +1217,7 @@ function applyTheme(t, animate){
 /* Reveal each selected monochrome preset from the theme control when supported. */
 var themeBusy = false;
 function selectTheme(){
-  var next = themeBtn && THEMES.indexOf(themeBtn.value) !== -1 ? themeBtn.value : 'paper';
+  var next = themeBtn && THEMES.indexOf(themeBtn.value) !== -1 ? themeBtn.value : 'graphite';
   if(!document.startViewTransition || RM){ applyTheme(next, true); return; }
   if(themeBusy){ themeBtn.value = root.dataset.theme; return; }
   themeBusy = true;
