@@ -54,6 +54,12 @@ src-tauri/gen/android/release.keystore
 AUDIT_REPORT.md
 audit-report*.md
 
+# --- Agent-authored specs and plans ------------------------------------------
+# Design docs produced by delegated agents during a task. They describe work in
+# progress, not the shipped project, so they stay local. Anchored to the repo
+# root so a real documentation tree can still be committed later.
+/docs/
+
 # --- Editors and OS metadata -------------------------------------------------
 .vscode/*
 !.vscode/extensions.json
