@@ -216,7 +216,7 @@ export interface StagedItem {
   isTempArchive?: boolean;
 }
 
-export type TabId = "send" | "receive" | "clipboard" | "devices" | "studio";
+export type TabId = "transfer" | "activity" | "clipboard" | "devices" | "settings";
 
 export type ClipboardDirection = "sent" | "received";
 

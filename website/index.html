@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="paper">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OpenDrop — Your files. Your device. Zero cloud.</title>
 <meta name="description" content="OpenDrop is a free, open-source, peer-to-peer drop for macOS and Android. Files, clipboard and notifications travel device-to-device over an encrypted QUIC link — nothing in between.">
-<meta name="theme-color" content="#09090B">
+<meta name="theme-color" content="#F5F5F5">
 <meta property="og:type" content="website">
 <meta property="og:title" content="OpenDrop — Your files. Your device. Zero cloud.">
 <meta property="og:description" content="A free, open-source peer-to-peer drop for macOS and Android. Files and clipboard travel device-to-device over an encrypted QUIC link.">
@@ -20,19 +20,33 @@
 <link rel="manifest" href="site.webmanifest">
 <script>
 (function(){
-  var t = 'dark';
-  try { t = localStorage.getItem('md-theme') || 'dark'; } catch(e){}
+  var themes = ['paper','graphite','oled'];
+  var themeColors = {paper:'#F5F5F5',graphite:'#171717',oled:'#000000'};
+  window.__updateThemeColor = function(theme){
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if(meta && Object.prototype.hasOwnProperty.call(themeColors, theme)){
+      meta.setAttribute('content', themeColors[theme]);
+    }
+  };
+  var t = 'paper';
+  var stored = null;
+  try { stored = localStorage.getItem('md-theme'); } catch(e){}
+  if(themes.indexOf(stored) !== -1) t = stored;
+  else if(stored === 'dark') t = 'oled';
+  else if(stored === 'light') t = 'paper';
+  try { localStorage.setItem('md-theme', t); } catch(e){}
   document.documentElement.dataset.theme = t;
+  window.__updateThemeColor(t);
   document.documentElement.classList.add('js','is-loading');
 })();
 </script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 /* ============================================================
    OPENDROP — monochrome instrument, Material You rounded
    ============================================================ */
+@font-face{font-family:'Space Grotesk';src:url("./fonts/SpaceGrotesk-latin.woff2") format("woff2");font-style:normal;font-weight:300 700;font-display:swap}
+@font-face{font-family:Inter;src:url("./fonts/Inter-latin.woff2") format("woff2");font-style:normal;font-weight:100 900;font-display:swap}
+@font-face{font-family:'JetBrains Mono';src:url("./fonts/JetBrainsMono-latin.woff2") format("woff2");font-style:normal;font-weight:400 800;font-display:swap}
 :root{
   --font-display:'Space Grotesk','Inter',system-ui,sans-serif;
   --font-body:'Inter',system-ui,-apple-system,sans-serif;
@@ -43,25 +57,29 @@
   --r-sm:14px; --r-md:20px; --r-lg:28px; --r-xl:36px; --pill:999px;
   --maxw:1120px;
 }
-html[data-theme="dark"]{
-  --bg:#09090B; --surface:#0E0E11; --surface-1:#131318; --surface-2:#17171D; --surface-3:#1D1D24;
-  --text:#FAFAFA; --dim:#A1A1AA; --faint:#71717B;
-  --line:rgba(255,255,255,.09); --line-2:rgba(255,255,255,.17);
-  --inv:#FAFAFA; --inv-text:#09090B;
-  --glow:rgba(250,250,250,.42);
-  --dot:rgba(250,250,250,.11);
-  --shadow:0 30px 80px -24px rgba(0,0,0,.65);
-  --shadow-soft:0 16px 44px -18px rgba(0,0,0,.55);
+html[data-theme="paper"]{
+  --bg:#F5F5F5; --surface:#FAFAFA; --surface-1:#FFFFFF; --surface-2:#EEEEEE; --surface-3:#E5E5E5;
+  --text:#111111; --dim:#555555; --faint:#636363;
+  --line:rgba(17,17,17,.10); --line-2:rgba(17,17,17,.18);
+  --inv:#111111; --inv-text:#FAFAFA;
+  --glow:rgba(17,17,17,.22); --dot:rgba(17,17,17,.055);
+  --shadow:0 30px 70px -26px rgba(17,17,17,.20); --shadow-soft:0 16px 40px -18px rgba(17,17,17,.14);
 }
-html[data-theme="light"]{
-  --bg:#F6F6F4; --surface:#FCFCFB; --surface-1:#FFFFFF; --surface-2:#F1F1EE; --surface-3:#E8E8E4;
-  --text:#101014; --dim:#55555E; --faint:#8B8B93;
-  --line:rgba(16,16,20,.10); --line-2:rgba(16,16,20,.19);
-  --inv:#101014; --inv-text:#FAFAFA;
-  --glow:rgba(16,16,20,.28);
-  --dot:rgba(16,16,20,.13);
-  --shadow:0 30px 70px -26px rgba(16,16,20,.22);
-  --shadow-soft:0 16px 40px -18px rgba(16,16,20,.16);
+html[data-theme="graphite"]{
+  --bg:#171717; --surface:#1C1C1C; --surface-1:#222222; --surface-2:#292929; --surface-3:#303030;
+  --text:#F4F4F4; --dim:#AAAAAA; --faint:#9C9C9C;
+  --line:rgba(255,255,255,.10); --line-2:rgba(255,255,255,.18);
+  --inv:#F4F4F4; --inv-text:#171717;
+  --glow:rgba(244,244,244,.24); --dot:rgba(244,244,244,.045);
+  --shadow:0 30px 80px -24px rgba(0,0,0,.50); --shadow-soft:0 16px 44px -18px rgba(0,0,0,.42);
+}
+html[data-theme="oled"]{
+  --bg:#000000; --surface:#030303; --surface-1:#080808; --surface-2:#0D0D0D; --surface-3:#141414;
+  --text:#FAFAFA; --dim:#A8A8A8; --faint:#999999;
+  --line:rgba(255,255,255,.10); --line-2:rgba(255,255,255,.18);
+  --inv:#FAFAFA; --inv-text:#000000;
+  --glow:rgba(250,250,250,.25); --dot:rgba(250,250,250,.04);
+  --shadow:0 30px 80px -24px rgba(0,0,0,.8); --shadow-soft:0 16px 44px -18px rgba(0,0,0,.7);
 }
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:auto;scroll-padding-top:104px;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
@@ -73,13 +91,7 @@ body{
 ::selection{background:var(--text);color:var(--bg)}
 
 /* ---------- dot pattern background ---------- */
-body::before{
-  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
-  background-image:radial-gradient(var(--dot) 1px,transparent 1.5px);
-  background-size:16px 16px;background-position:center top;
-  -webkit-mask-image:radial-gradient(ellipse 75% 70% at 50% 28%,#000 0%,rgba(0,0,0,.55) 45%,transparent 100%);
-  mask-image:radial-gradient(ellipse 75% 70% at 50% 28%,#000 0%,rgba(0,0,0,.55) 45%,transparent 100%);
-}
+body::before{display:none}
 ::-webkit-scrollbar{width:10px}
 ::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:99px;border:3px solid var(--bg)}
 ::-webkit-scrollbar-track{background:transparent}
@@ -131,15 +143,14 @@ html.is-loading{overflow:hidden}
 .lead{margin-top:18px;font-size:16.5px;line-height:1.78;color:var(--dim);max-width:62ch}
 
 /* ---------- reveal ---------- */
-.js [data-reveal]{
-  opacity:0;transform:translate3d(0,28px,0);
-  transition:opacity .7s var(--ease-em),transform .7s var(--ease-em);
-  transition-delay:var(--d,0ms);will-change:transform,opacity;
+.js .chapter-head[data-reveal]{
+  opacity:0;transform:translate3d(0,18px,0);
+  transition:opacity .6s var(--ease-em),transform .6s var(--ease-em);
 }
-.js [data-reveal].in{opacity:1;transform:none;filter:none;will-change:auto}
+.js .chapter-head[data-reveal].in{opacity:1;transform:none}
 
 /* ---------- lite mode (phones / weak devices) ---------- */
-.lite .js [data-reveal]{filter:none;transform:translateY(18px);transition:opacity .5s var(--ease-em),transform .5s var(--ease-em);will-change:auto}
+.lite .js .chapter-head[data-reveal]{filter:none;transform:translateY(12px);transition:opacity .45s var(--ease-em),transform .45s var(--ease-em);will-change:auto}
 .lite .nav,.lite .stage-gate,.lite .stage-hint,.lite .dock,.lite [style*="backdrop"]{-webkit-backdrop-filter:none !important;backdrop-filter:none !important}
 .lite .nav{background:color-mix(in srgb,var(--bg) 92%,transparent)}
 .lite .stage-gate{background:color-mix(in srgb,var(--bg) 88%,transparent)}
@@ -174,19 +185,18 @@ html.is-loading{overflow:hidden}
 }
 .js .nav{opacity:0}
 .brand{display:flex;align-items:center;gap:9px;margin-right:12px}
-/* OpenDrop logo: full lockup by default, icon-only on narrow screens.
-   White variants show on the dark theme (the site default). */
+/* OpenDrop logo: full lockup by default, icon-only on narrow screens. */
 .brand-logo{display:block;flex:none;height:34px;width:auto}
 .brand-logo-full.brand-logo-light{display:block}
 .brand-logo-full.brand-logo-dark{display:none}
 .brand-logo-icon{display:none;height:26px}
-html[data-theme="dark"] .brand-logo-full.brand-logo-light{display:none}
-html[data-theme="dark"] .brand-logo-full.brand-logo-dark{display:block}
+html[data-theme="graphite"] .brand-logo-full.brand-logo-light,html[data-theme="oled"] .brand-logo-full.brand-logo-light{display:none}
+html[data-theme="graphite"] .brand-logo-full.brand-logo-dark,html[data-theme="oled"] .brand-logo-full.brand-logo-dark{display:block}
 @media (max-width:640px){
   .brand-logo-full{display:none !important}
   .brand-logo-icon.brand-logo-light{display:block}
-  html[data-theme="dark"] .brand-logo-icon.brand-logo-light{display:none}
-  html[data-theme="dark"] .brand-logo-icon.brand-logo-dark{display:block}
+  html[data-theme="graphite"] .brand-logo-icon.brand-logo-light,html[data-theme="oled"] .brand-logo-icon.brand-logo-light{display:none}
+  html[data-theme="graphite"] .brand-logo-icon.brand-logo-dark,html[data-theme="oled"] .brand-logo-icon.brand-logo-dark{display:block}
 }
 .nav-links{display:flex;gap:2px;margin-right:8px}
 .nav-links a{
@@ -280,24 +290,18 @@ html[data-theme="dark"] .brand-logo-full.brand-logo-dark{display:block}
   100%{opacity:1;transform:translate(0,0)}
 }
 
-/* animated theme toggle: let the page-level snapshot swap without the default cross-fade */
+/* Theme changes reveal the new page snapshot without the default cross-fade. */
 ::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
 ::view-transition-old(root){z-index:1}
 ::view-transition-new(root){z-index:2}
-#themeBtn svg{transition:transform .5s var(--ease-em)}
-#themeBtn:active svg{transform:rotate(25deg) scale(.9)}
-#themeBtn .sun{display:none}
-html[data-theme="light"] #themeBtn .sun{display:block}
-html[data-theme="light"] #themeBtn .moon{display:none}
+.theme-select{
+  width:96px;height:38px;padding:0 10px;border:1px solid var(--line);border-radius:var(--pill);
+  color:var(--dim);background:color-mix(in srgb,var(--surface-1) 60%,transparent);
+  font:500 12px var(--font-body);cursor:pointer;
+}
+.theme-select:hover{color:var(--text);border-color:var(--line-2);background:var(--surface-2)}
+.theme-select option{color:var(--text);background:var(--surface-1)}
 
-/* ---------- story rail ---------- */
-.rail{position:fixed;left:22px;top:50%;transform:translateY(-50%);z-index:60;display:flex;flex-direction:column;gap:16px}
-.rail a{display:flex;align-items:center;gap:11px}
-.rail .rd{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--line-2);background:transparent;transition:all .4s var(--ease-em)}
-.rail .rl{font:500 10.5px var(--font-mono);letter-spacing:.18em;color:var(--faint);opacity:0;transform:translateX(-5px);transition:all .4s var(--ease-em)}
-.rail a:hover .rl,.rail a.on .rl{opacity:1;transform:none}
-.rail a.on .rd{background:var(--text);border-color:var(--text);box-shadow:0 0 14px var(--glow)}
-@media (max-width:1180px){.rail{display:none}}
 
 /* ---------- hero ---------- */
 .hero{
@@ -307,11 +311,11 @@ html[data-theme="light"] #themeBtn .moon{display:none}
 }
 #heroCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .hero::before{
-  content:"";position:absolute;inset:0;pointer-events:none;
-  background-image:radial-gradient(var(--dot) 1px,transparent 1.5px);
-  background-size:16px 16px;background-position:center top;
-  -webkit-mask-image:radial-gradient(ellipse 75% 70% at 50% 28%,#000 0%,rgba(0,0,0,.55) 45%,transparent 100%);
-  mask-image:radial-gradient(ellipse 75% 70% at 50% 28%,#000 0%,rgba(0,0,0,.55) 45%,transparent 100%);
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.45;
+  background-image:radial-gradient(var(--dot) .8px,transparent 1.5px);
+  background-size:26px 26px;background-position:center top;
+  -webkit-mask-image:radial-gradient(ellipse 72% 68% at 50% 28%,#000 0%,transparent 100%);
+  mask-image:radial-gradient(ellipse 72% 68% at 50% 28%,#000 0%,transparent 100%);
 }
 .hero::after{
   content:"";position:absolute;left:0;right:0;bottom:0;height:130px;z-index:1;
@@ -645,12 +649,12 @@ details[open] .gate-x{transform:rotate(45deg)}
 .foot-name:hover{color:var(--text)}
 .foot-logo{display:block;flex:none;height:22px;width:auto}
 .foot-logo.brand-logo-dark{display:none}
-html[data-theme="dark"] .foot-logo.brand-logo-light{display:none}
-html[data-theme="dark"] .foot-logo.brand-logo-dark{display:block}
+html[data-theme="graphite"] .foot-logo.brand-logo-light,html[data-theme="oled"] .foot-logo.brand-logo-light{display:none}
+html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .foot-logo.brand-logo-dark{display:block}
 .hero-logo{display:block;height:76px;width:auto;margin:0 auto 18px}
 .hero-logo.brand-logo-dark{display:none}
-html[data-theme="dark"] .hero-logo.brand-logo-light{display:none}
-html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
+html[data-theme="graphite"] .hero-logo.brand-logo-light,html[data-theme="oled"] .hero-logo.brand-logo-light{display:none}
+html[data-theme="graphite"] .hero-logo.brand-logo-dark,html[data-theme="oled"] .hero-logo.brand-logo-dark{display:block}
 @media (max-width:640px){.hero-logo{height:60px}}
 /* dock: icons magnify toward the pointer (sizes driven by JS); wrapper keeps the resting width so growth is symmetric */
 .dock-wrap{display:flex;justify-content:center;max-width:100%}
@@ -714,7 +718,7 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
 @media (prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
-  .js [data-reveal],.js [data-hero],.js [data-h1],.js .nav{opacity:1 !important;transform:none !important;filter:none !important}
+  .js .chapter-head[data-reveal],.js [data-hero],.js [data-h1],.js .nav{opacity:1 !important;transform:none !important;filter:none !important}
 }
 </style>
 </head>
@@ -754,7 +758,7 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
     <a href="#security">Security</a>
   </nav>
   <div class="nav-actions">
-    <button class="icon-btn" id="cursorBtn" type="button" aria-pressed="true" aria-label="Custom cursor: on" title="Custom cursor">
+    <button class="icon-btn" id="cursorBtn" type="button" aria-pressed="false" aria-label="Custom cursor: off" title="Custom cursor (off by default)">
       <svg class="motion-ico" viewBox="0 0 18 18" fill="currentColor" stroke="currentColor" stroke-width="0" aria-hidden="true">
         <mask id="lineMask">
           <rect fill="white" height="18" width="18"/>
@@ -770,10 +774,11 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
         </g>
       </svg>
     </button>
-    <button class="icon-btn" id="themeBtn" aria-label="Toggle color theme">
-      <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 13.5A8 8 0 1 1 10.5 4a6.5 6.5 0 0 0 9.5 9.5Z"/></svg>
-      <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5 5l1.7 1.7M17.3 17.3 19 19M19 5l-1.7 1.7M6.7 17.3 5 19"/></svg>
-    </button>
+    <select class="theme-select" id="themeBtn" aria-label="Color theme">
+      <option value="paper">Paper</option>
+      <option value="graphite">Graphite</option>
+      <option value="oled">OLED</option>
+    </select>
     <a class="icon-btn" href="https://github.com/biswyaa28/OpenDrop" target="_blank" rel="noopener" aria-label="OpenDrop on GitHub">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.27-.01-1.13-.02-2.05-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.66.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.52 11.52 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
     </a>
@@ -781,13 +786,6 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
   </div>
 </header>
 
-<!-- ============ STORY RAIL ============ -->
-<nav class="rail" aria-label="Story chapters">
-  <a href="#pair"><span class="rd"></span><span class="rl">01 PAIR</span></a>
-  <a href="#physics"><span class="rd"></span><span class="rl">02 DROP</span></a>
-  <a href="#security"><span class="rd"></span><span class="rl">03 TRUST</span></a>
-  <a href="#download"><span class="rd"></span><span class="rl">04 GET</span></a>
-</nav>
 
 <main>
 <!-- ============ HERO ============ -->
@@ -813,7 +811,7 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v13m0 0 5-5m-5 5-5-5"/></svg>
       </a>
     </div>
-    <p class="hero-note" data-hero>MACOS 12+ · ANDROID 10+ · NO ACCOUNT · MIT LICENSE</p>
+    <p class="hero-note" data-hero>ANDROID · NO ACCOUNT · AGPL-3.0-only</p>
   </div>
   <div class="hero-telemetry" data-hero>
     <span class="live-dot"></span>QUIC / TLS 1.3<span class="sep"></span>BLAKE3 CHUNK VERIFY<span class="sep"></span>64.2 MB/s PEAK<span class="sep"></span>SAS 4829
@@ -1087,7 +1085,7 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
           <span class="os-ic">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.2 12.9c0-2 1.6-3 1.7-3.1-.9-1.4-2.4-1.6-2.9-1.7-1.2-.1-2.4.7-3 .7-.6 0-1.6-.7-2.6-.7-1.3 0-2.6.8-3.3 2-1.4 2.4-.4 6 1 8 .7 1 1.5 2.1 2.6 2 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.1 0 1.9-1 2.6-2 .8-1.2 1.1-2.3 1.1-2.4 0 0-2.4-.9-2.4-3.2M12.4 6.3c.5-.7.9-1.6.8-2.6-.8 0-1.7.5-2.3 1.2-.5.6-1 1.6-.8 2.5.9.1 1.8-.4 2.3-1.1z"/></svg>
           </span>
-          <div><h3>OpenDrop for macOS</h3><p class="os-sub">APPLE SILICON&nbsp;· MACOS 12+&nbsp;· <span data-dl-version>V0.1.2</span>&nbsp;· <span data-dl-size="macos">8.0 MB</span></p></div>
+          <div><h3>OpenDrop for macOS</h3><p class="os-sub">APPLE SILICON&nbsp;· <span data-dl-version>V0.1.2</span>&nbsp;· <span data-dl-size="macos">8.0 MB</span></p></div>
         </div>
         <a class="btn btn--primary btn--dl" data-dl-asset="macos" href="https://github.com/biswyaa28/OpenDrop/releases/download/v0.1.2/OpenDrop-v0.1.2-macos-arm64.dmg">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M5 20h14"/></svg>
@@ -1119,7 +1117,7 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
           <span class="os-ic">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6.5 11.5a5.5 5.5 0 0 1 11 0"/><path d="M8.6 6.9 7.6 5.2M15.4 6.9l1-1.7"/><rect x="6" y="12" width="12" height="7" rx="2.4"/><path d="M6 15.5H3.8M18 15.5h2.2"/><circle cx="9.6" cy="9.9" r=".55" fill="currentColor" stroke="none"/><circle cx="14.4" cy="9.9" r=".55" fill="currentColor" stroke="none"/></svg>
           </span>
-          <div><h3>OpenDrop for Android</h3><p class="os-sub">AARCH64&nbsp;· ANDROID 10+&nbsp;· <span data-dl-version>V0.1.2</span>&nbsp;· <span data-dl-size="android">21.7 MB</span></p></div>
+          <div><h3>OpenDrop for Android</h3><p class="os-sub">AARCH64&nbsp;· ANDROID&nbsp;· <span data-dl-version>V0.1.2</span>&nbsp;· <span data-dl-size="android">21.7 MB</span></p></div>
         </div>
         <a class="btn btn--primary btn--dl" data-dl-asset="android" href="https://github.com/biswyaa28/OpenDrop/releases/download/v0.1.2/OpenDrop-v0.1.2-android-arm64.apk">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M5 20h14"/></svg>
@@ -1151,7 +1149,7 @@ html[data-theme="dark"] .hero-logo.brand-logo-dark{display:block}
 
     <div class="faq" data-reveal>
       <h3>Quick answers</h3>
-      <details class="faq-i"><summary>Is OpenDrop really free?<span class="gate-x">+</span></summary><p>Yes. It's open source under the MIT license, with no accounts and no telemetry.</p></details>
+      <details class="faq-i"><summary>Is OpenDrop really free?<span class="gate-x">+</span></summary><p>Yes. It's open source under AGPL-3.0-only, with no accounts and no telemetry.</p></details>
       <details class="faq-i"><summary>Does it work over mobile data?<span class="gate-x">+</span></summary><p>Yes. Your devices connect directly across Wi-Fi and 5G. If both networks block a direct path, an encrypted relay can step in. You can turn that off in the settings above.</p></details>
       <details class="faq-i"><summary>Is there a file size limit?<span class="gate-x">+</span></summary><p>OpenDrop doesn't set one. Files stream between your devices in verified chunks, so the limit is the free space on the receiving device.</p></details>
     </div>
@@ -1207,21 +1205,25 @@ function pop(targets, opts){ if(hasAnime && !RM) anime(Object.assign({targets:ta
 
 /* ================= THEME ================= */
 var themeBtn = $('#themeBtn');
+var THEMES = ['paper','graphite','oled'];
 function applyTheme(t, animate){
+  if(THEMES.indexOf(t) === -1) t = 'paper';
   if(animate){
     root.classList.add('theming');
     setTimeout(function(){ root.classList.remove('theming'); }, 760);
   }
   root.dataset.theme = t;
+  if(window.__updateThemeColor) window.__updateThemeColor(t);
+  if(themeBtn) themeBtn.value = t;
   try{ localStorage.setItem('md-theme', t); }catch(e){}
   if(window.__mdPhys && window.__mdPhys.refresh) window.__mdPhys.refresh();
 }
-/* animated toggle: the new theme is revealed as a circle growing out of the button (View Transitions API) */
+/* Reveal each selected monochrome preset from the theme control when supported. */
 var themeBusy = false;
-function toggleTheme(){
-  var next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+function selectTheme(){
+  var next = themeBtn && THEMES.indexOf(themeBtn.value) !== -1 ? themeBtn.value : 'paper';
   if(!document.startViewTransition || RM){ applyTheme(next, true); return; }
-  if(themeBusy) return;
+  if(themeBusy){ themeBtn.value = root.dataset.theme; return; }
   themeBusy = true;
   var transition;
   try{
@@ -1238,7 +1240,7 @@ function toggleTheme(){
   }).catch(function(){});
   transition.finished.then(function(){ themeBusy = false; }, function(){ themeBusy = false; });
 }
-if(themeBtn) themeBtn.addEventListener('click', toggleTheme);
+if(themeBtn){ themeBtn.value = root.dataset.theme; themeBtn.addEventListener('change', selectTheme); }
 
 /* ================= TOAST + COPY ================= */
 var toastEl = $('#toast'), toastT = null;
@@ -1271,7 +1273,7 @@ $$('[data-copy]').forEach(function(el){
 });
 
 /* ================= SCROLL REVEALS ================= */
-var revEls = $$('[data-reveal]');
+var revEls = $$('.chapter-head[data-reveal]');
 if('IntersectionObserver' in window){
   var rio = new IntersectionObserver(function(es){
     es.forEach(function(e){
@@ -1287,19 +1289,7 @@ function heroShowAll(){
     el.style.opacity = '1'; el.style.transform = 'none'; el.style.filter = 'none';
   });
 }
-function heroIn(){
-  if(!hasAnime || RM){ heroShowAll(); return; }
-  anime.timeline({easing:'easeOutQuint'})
-    .add({targets:'.nav', translateY:[-16,0], opacity:[0,1], duration:850})
-    .add({targets:'.hero-logo.brand-logo-dark', translateY:[16,0], opacity:[0,1], duration:820}, 60)
-    .add({targets:'.hero-badge', translateY:[14,0], opacity:[0,1], duration:720}, 140)
-    .add({targets:'[data-h1]', translateY:[56,0], opacity:[0,1], filter:['blur(14px)','blur(0px)'],
-          duration:1120, delay:anime.stagger(100)}, 260)
-    .add({targets:'.hero-lead', translateY:[22,0], opacity:[0,1], filter:['blur(8px)','blur(0px)'], duration:950}, 660)
-    .add({targets:'.hero-ctas', translateY:[18,0], opacity:[0,1], duration:860}, 810)
-    .add({targets:'.hero-note', opacity:[0,1], duration:760}, 960)
-    .add({targets:'.hero-telemetry', opacity:[0,1], translateY:[10,0], duration:860}, 1060);
-}
+function heroIn(){ heroShowAll(); }
 
 /* ================= QR MOCK GENERATOR ================= */
 function buildQR(el, seed){
@@ -1660,14 +1650,14 @@ $$('svg[data-qr]').forEach(function(el){ buildQR(el, parseInt(el.getAttribute('d
   })(performance.now());
 })();
 
-/* ================= SCROLL SPY (rail + nav) ================= */
+/* ================= SCROLL SPY ================= */
 (function(){
   if(!('IntersectionObserver' in window)) return;
   var spy = new IntersectionObserver(function(es){
     es.forEach(function(e){
       if(!e.isIntersecting) return;
       var id = e.target.id;
-      $$('.rail a, .nav-links a').forEach(function(a){
+      $$('.nav-links a').forEach(function(a){
         a.classList.toggle('on', a.getAttribute('href') === '#' + id);
       });
     });
@@ -1717,7 +1707,7 @@ function initHero(){
   renderer.setClearColor(0x000000, 0);
 
   var scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x09090b, 9, 17);
+  scene.fog = new THREE.Fog(0xf5f5f5, 9, 17);
   var camera = new THREE.PerspectiveCamera(40, 1, .1, 60);
   camera.position.set(0, .55, 9.8);
 
@@ -1725,13 +1715,15 @@ function initHero(){
   scene.add(world);
 
   var PALS = {
-    dark:  {fog:'#09090b', node:'#1a1a22', pebble:'#21212b', screen:'#fafafa', outline:'#fafafa',
-            tube:'#fafafa', packet:'#fafafa', grid:'#909099', amb:.9, key:1.15},
-    light: {fog:'#f6f6f4', node:'#eaeae5', pebble:'#d9d9d2', screen:'#101014', outline:'#101014',
-            tube:'#101014', packet:'#101014', grid:'#8a8a92', amb:1.0, key:.7}
+    paper: {fog:'#f5f5f5', node:'#e4e4e4', pebble:'#d5d5d5', screen:'#111111', outline:'#111111',
+            tube:'#111111', packet:'#111111', grid:'#858585', amb:1.0, key:.7},
+    graphite: {fog:'#171717', node:'#292929', pebble:'#353535', screen:'#f4f4f4', outline:'#f4f4f4',
+            tube:'#f4f4f4', packet:'#f4f4f4', grid:'#969696', amb:.9, key:1.05},
+    oled: {fog:'#000000', node:'#101010', pebble:'#181818', screen:'#fafafa', outline:'#fafafa',
+            tube:'#fafafa', packet:'#fafafa', grid:'#858585', amb:.85, key:1.0}
   };
-  ['dark','light'].forEach(function(k){ var p = PALS[k]; for(var key in p){ if(p[key][0]==='#') p[key] = new THREE.Color(p[key]); } });
-  function palNow(){ return root.dataset.theme === 'light' ? PALS.light : PALS.dark; }
+  ['paper','graphite','oled'].forEach(function(k){ var p = PALS[k]; for(var key in p){ if(p[key][0]==='#') p[key] = new THREE.Color(p[key]); } });
+  function palNow(){ return PALS[root.dataset.theme] || PALS.paper; }
 
   var colorItems = [];
   function track(mat, k){ colorItems.push({mat:mat, k:k}); return mat; }
@@ -2282,11 +2274,16 @@ if(gateSkip) gateSkip.addEventListener('click', unlockStage);
   var acc = 0, last = performance.now(), hitFlash = 0;
 
   function pal(){
-    return root.dataset.theme === 'light'
-      ? {fill:'#ffffff', stroke:'rgba(16,16,20,.17)', text:'#101014', faint:'rgba(16,16,20,.42)',
-         rgb:'16,16,20', shadow:'rgba(16,16,20,.14)'}
-      : {fill:'#17171d', stroke:'rgba(250,250,250,.19)', text:'#fafafa', faint:'rgba(250,250,250,.4)',
-         rgb:'250,250,250', shadow:'rgba(0,0,0,.42)'};
+    if(root.dataset.theme === 'paper'){
+      return {fill:'#ffffff', stroke:'rgba(17,17,17,.14)', text:'#111111', faint:'rgba(17,17,17,.42)',
+        rgb:'17,17,17', shadow:'rgba(17,17,17,.14)'};
+    }
+    if(root.dataset.theme === 'oled'){
+      return {fill:'#050505', stroke:'rgba(250,250,250,.19)', text:'#fafafa', faint:'rgba(250,250,250,.4)',
+        rgb:'250,250,250', shadow:'rgba(0,0,0,.55)'};
+    }
+    return {fill:'#222222', stroke:'rgba(244,244,244,.19)', text:'#f4f4f4', faint:'rgba(244,244,244,.4)',
+      rgb:'244,244,244', shadow:'rgba(0,0,0,.42)'};
   }
   function rr(c, x, y, w, h, r){
     c.beginPath();
@@ -2670,7 +2667,7 @@ if(gateSkip) gateSkip.addEventListener('click', unlockStage);
    ['.hero-ctas .btn--ghost','Explore'], ['#pairBtn','Pair'], ['#gatePair','Pair'], ['#gateSkip','Skip'], ['#btnZeroG','Gravity'],
    ['#btnSpawn','Add'], ['#btnUpload','Upload'], ['#btnDropAll','Throw'], ['#xferClear','Clear'], ['.sw','Toggle'], ['.set-row','Toggle'],
    ['.btn--dl','Download'], ['[data-copy]','Copy'], ['.faq-i summary','Open'], ['.gate summary','Open'], ['.xrow','Details'],
-   ['.tr-tab','View'], ['.tr-replay','Replay'], ['#trCta','Turn on'], ['.brand','Top'], ['.rail a','Jump']
+   ['.tr-tab','View'], ['.tr-replay','Replay'], ['#trCta','Turn on'], ['.brand','Top']
   ].forEach(function(p){
     $$(p[0]).forEach(function(el){ if(!el.hasAttribute('data-cursor-label')) el.setAttribute('data-cursor-label', p[1]); });
   });
@@ -2686,9 +2683,9 @@ if(gateSkip) gateSkip.addEventListener('click', unlockStage);
 
   var live = null;
 
-  /* on by default; only an explicit "off" is remembered */
-  var enabled = true;
-  try{ if(localStorage.getItem('md-cursor') === 'off') enabled = false; }catch(e){}
+  /* The custom cursor is opt-in; only an explicit "on" is remembered. */
+  var enabled = false;
+  try{ if(localStorage.getItem('md-cursor') === 'on') enabled = true; }catch(e){}
 
   /* last mouse position, so the cursor appears instantly where the pointer is when switched on */
   var lastMouse = {x:0, y:0, ok:false};

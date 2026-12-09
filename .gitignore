@@ -17,7 +17,8 @@ src-tauri/gen/android/keystore.properties
 *.keystore
 *.jks
 
-# Agent worktrees and local state (Kilo Code)
+# Agent worktrees and local state
+.worktrees/
 .kilo/
 .kilocode/
 

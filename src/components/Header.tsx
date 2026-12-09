@@ -28,7 +28,7 @@ export default function Header({
       <div className="brand">
         {/* Full lockup (icon + wordmark) on wide screens, icon only on
             narrow ones. Light/dark variants swap with the active theme:
-            oled-noir and graphite-studio are the dark themes. */}
+            graphite and oled are the dark themes. */}
         <img
           className="brand-logo brand-logo-full brand-logo-light"
           src="./logo-full.svg"
