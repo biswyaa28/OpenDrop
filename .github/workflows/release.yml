@@ -205,11 +205,6 @@ jobs:
             printf 'storeFile=release.keystore\n'
           } > src-tauri/gen/android/keystore.properties
 
-      - name: Cleanup keystore files
-        if: always()
-        shell: bash
-        run: rm -f src-tauri/gen/android/release.keystore src-tauri/gen/android/keystore.properties
-
       - run: npm ci
 
       - run: npx tauri android build --apk --target aarch64
@@ -302,6 +297,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           path: OpenDrop-*-android-arm64.apk
+
+      # Scrub the decoded keystore once nothing else needs it. This must stay at
+      # the end of the job: `if: always()` still executes in step order, so an
+      # earlier position deletes the material Gradle signs with and the build
+      # fails with "No signed release APK produced".
+      - name: Cleanup keystore files
+        if: always()
+        shell: bash
+        run: rm -f src-tauri/gen/android/release.keystore src-tauri/gen/android/keystore.properties
 
   # ---------------------------------------------------------------------------
   # Publish: assemble the manifest the updaters actually read. `size` is not

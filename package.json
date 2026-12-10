@@ -9,7 +9,7 @@
     "build": "tsc && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "npm run typecheck && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --lib",
+    "check": "npm run typecheck && npm test && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --lib",
     "clean": "rm -rf dist src-tauri/target src-tauri/gen/android/app/build src-tauri/gen/android/build src-tauri/gen/android/buildSrc/build src-tauri/gen/android/.gradle",
     "preview": "vite preview",
     "tauri": "tauri"
