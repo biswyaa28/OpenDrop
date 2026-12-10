@@ -200,9 +200,7 @@ where
         let Some(header) = transfer.payload_header else {
             continue;
         };
-        if header.r#type.unwrap_or(nc::PayloadType::Bytes as i32)
-            != nc::PayloadType::Bytes as i32
-        {
+        if header.r#type.unwrap_or(nc::PayloadType::Bytes as i32) != nc::PayloadType::Bytes as i32 {
             continue;
         }
         let Some(chunk) = transfer.payload_chunk else {
@@ -388,8 +386,7 @@ where
     let mut received = 0u64;
     let outcome: Result<()> = async {
         loop {
-            let frame =
-                read_secure_offline(&mut reader, &keys, &mut recv_seq, None).await?;
+            let frame = read_secure_offline(&mut reader, &keys, &mut recv_seq, None).await?;
             let v1 = frame.v1.unwrap_or_default();
 
             if v1.keep_alive.is_some() {
@@ -422,7 +419,9 @@ where
             let Some(header) = transfer.payload_header else {
                 continue;
             };
-            let id = header.id.ok_or_else(|| anyhow!("payload chunk without an id"))?;
+            let id = header
+                .id
+                .ok_or_else(|| anyhow!("payload chunk without an id"))?;
             let payload_type = header.r#type.unwrap_or(nc::PayloadType::Bytes as i32);
 
             if payload_type == nc::PayloadType::Bytes as i32 {
@@ -446,7 +445,9 @@ where
             let Some(chunk) = transfer.payload_chunk else {
                 continue;
             };
-            let offset = chunk.offset.ok_or_else(|| anyhow!("file chunk without an offset"))?;
+            let offset = chunk
+                .offset
+                .ok_or_else(|| anyhow!("file chunk without an offset"))?;
             let body = chunk.body.as_deref().unwrap_or(&[]);
             let sink = sinks
                 .get_mut(&id)
@@ -750,11 +751,7 @@ fn disconnection() -> nc::OfflineFrame {
     })
 }
 
-async fn send_disconnection<W>(
-    writer: &mut W,
-    keys: &SessionKeys,
-    sequence: &mut i32,
-) -> Result<()>
+async fn send_disconnection<W>(writer: &mut W, keys: &SessionKeys, sequence: &mut i32) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
@@ -841,11 +838,7 @@ fn parse_files(introduction: &share::IntroductionFrame) -> Result<Vec<IncomingFi
     let mut files = Vec::with_capacity(introduction.file_metadata.len());
     let mut seen = std::collections::HashSet::new();
     for metadata in &introduction.file_metadata {
-        let Some(name) = metadata
-            .name
-            .as_deref()
-            .and_then(sanitize_file_name)
-        else {
+        let Some(name) = metadata.name.as_deref().and_then(sanitize_file_name) else {
             continue;
         };
         let payload_id = metadata
@@ -953,10 +946,7 @@ fn progress_event(
     }
 }
 
-fn emit_progress(
-    events: &mpsc::UnboundedSender<ReceiverEvent>,
-    event: TransferProgressEvent,
-) {
+fn emit_progress(events: &mpsc::UnboundedSender<ReceiverEvent>, event: TransferProgressEvent) {
     let _ = events.send(ReceiverEvent::Progress(event));
 }
 
@@ -1107,7 +1097,10 @@ mod tests {
         assert_eq!(sanitize_file_name(".."), None);
         assert_eq!(sanitize_file_name("a\0b"), None);
         assert_eq!(sanitize_file_name("CON.txt").as_deref(), Some("_CON.txt"));
-        assert_eq!(sanitize_file_name("report?.pdf").as_deref(), Some("report_.pdf"));
+        assert_eq!(
+            sanitize_file_name("report?.pdf").as_deref(),
+            Some("report_.pdf")
+        );
     }
 
     #[test]

@@ -331,10 +331,11 @@ pub fn parse_manual_address(raw: &str) -> Result<(String, u16)> {
     }
     // A bracketed IPv6 literal without a port is not a `SocketAddr` but is
     // unambiguous; accept it and apply the default probe port.
-    if let Some(inner) = value.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-        let ip: IpAddr = inner
-            .parse()
-            .map_err(|_| anyhow!("invalid IPv6 address"))?;
+    if let Some(inner) = value
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        let ip: IpAddr = inner.parse().map_err(|_| anyhow!("invalid IPv6 address"))?;
         return Ok((ip.to_string(), DEFAULT_PORT));
     }
     if let Ok(ip) = value.parse::<IpAddr>() {

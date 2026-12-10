@@ -212,14 +212,11 @@ pub fn run() {
                     let engine = handle.state::<Arc<Engine>>().inner().clone();
                     match engine.state().await {
                         Ok(state) => {
-                            let quick_share =
-                                state.storage.settings().await.quick_share_enabled;
+                            let quick_share = state.storage.settings().await.quick_share_enabled;
                             // Boot paints the tray before settings are readable,
                             // so correct the menu's status line once here.
                             crate::set_tray_status(&handle, quick_share);
-                            if quick_share
-                                && let Err(err) = manager.start().await
-                            {
+                            if quick_share && let Err(err) = manager.start().await {
                                 eprintln!(
                                     "opendrop: Quick Share receiver failed to start: {err:#}"
                                 );
@@ -250,7 +247,8 @@ pub fn run() {
         .run(|app_handle, event| match event {
             tauri::RunEvent::Exit => {
                 #[cfg(desktop)]
-                if let Some(manager) = app_handle.try_state::<Arc<quickshare::QuickShareManager>>() {
+                if let Some(manager) = app_handle.try_state::<Arc<quickshare::QuickShareManager>>()
+                {
                     tauri::async_runtime::block_on(manager.stop());
                 }
                 if let Some(engine) = app_handle.try_state::<Arc<Engine>>()

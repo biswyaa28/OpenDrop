@@ -1691,15 +1691,10 @@ impl ControlHandler {
         // arrives while the first receiver attempt is still in its own backoff
         // loop, which is exactly when both sides must agree the transfer lives.
         // A different sender reusing the id is still refused.
-        let running = self
-            .state
-            .transfers
-            .lock()
-            .ok()
-            .and_then(|map| {
-                map.get(&offer.transfer_id)
-                    .map(|active| active.sender_id == offer.sender_id)
-            });
+        let running = self.state.transfers.lock().ok().and_then(|map| {
+            map.get(&offer.transfer_id)
+                .map(|active| active.sender_id == offer.sender_id)
+        });
         match running {
             Some(true) => {
                 write_message(

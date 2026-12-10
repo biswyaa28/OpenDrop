@@ -167,7 +167,9 @@ impl QuickShareManager {
         if let Ok(mut targets) = self.targets.lock() {
             targets.clear();
         }
-        let _ = self.app.emit("quickshare-peers-updated", Vec::<QuickSharePeer>::new());
+        let _ = self
+            .app
+            .emit("quickshare-peers-updated", Vec::<QuickSharePeer>::new());
         if let Ok(mut pending) = self.pending.lock() {
             pending.clear();
         }
@@ -504,8 +506,11 @@ async fn connect_any(target: &Target) -> Result<tokio::net::TcpStream> {
     let mut last = None;
     for address in &target.addresses {
         let socket = SocketAddr::new(*address, target.peer.port);
-        match tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(socket))
-            .await
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::net::TcpStream::connect(socket),
+        )
+        .await
         {
             Ok(Ok(stream)) => {
                 let _ = stream.set_nodelay(true);
@@ -736,7 +741,8 @@ pub fn random_endpoint_id() -> String {
     bytes
         .iter()
         .map(|byte| {
-            const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+            const ALPHABET: &[u8] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
             ALPHABET[*byte as usize % ALPHABET.len()] as char
         })
         .collect()

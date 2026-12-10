@@ -62,10 +62,7 @@ pub fn sanitize_component(raw: &str) -> Option<String> {
 
     // Windows ignores a trailing dot or space, so `evil.txt.` and `evil.txt`
     // would collide; trimming keeps the on-disk name predictable.
-    let mut cleaned = cleaned
-        .trim()
-        .trim_end_matches(['.', ' '])
-        .to_string();
+    let mut cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         return None;
     }
@@ -102,9 +99,9 @@ pub fn is_safe_component(component: &str) -> bool {
     #[cfg(windows)]
     {
         if component.contains(':')
-            || component.chars().any(|character| {
-                matches!(character, '<' | '>' | '"' | '|' | '?' | '*')
-            })
+            || component
+                .chars()
+                .any(|character| matches!(character, '<' | '>' | '"' | '|' | '?' | '*'))
             || component.ends_with('.')
             || component.ends_with(' ')
         {
@@ -125,8 +122,14 @@ mod tests {
 
     #[test]
     fn strips_directories_and_parent_escapes() {
-        assert_eq!(sanitize_component("../../etc/passwd").as_deref(), Some("passwd"));
-        assert_eq!(sanitize_component(r"folder\file.txt").as_deref(), Some("file.txt"));
+        assert_eq!(
+            sanitize_component("../../etc/passwd").as_deref(),
+            Some("passwd")
+        );
+        assert_eq!(
+            sanitize_component(r"folder\file.txt").as_deref(),
+            Some("file.txt")
+        );
         assert_eq!(sanitize_component(".."), None);
         assert_eq!(sanitize_component("."), None);
         assert_eq!(sanitize_component(""), None);
@@ -144,13 +147,22 @@ mod tests {
         assert_eq!(sanitize_component("CON").as_deref(), Some("_CON"));
         assert_eq!(sanitize_component("con.txt").as_deref(), Some("_con.txt"));
         assert_eq!(sanitize_component("COM7").as_deref(), Some("_COM7"));
-        assert_eq!(sanitize_component("console.txt").as_deref(), Some("console.txt"));
+        assert_eq!(
+            sanitize_component("console.txt").as_deref(),
+            Some("console.txt")
+        );
     }
 
     #[test]
     fn trims_trailing_dots_and_spaces() {
-        assert_eq!(sanitize_component("report.pdf.  ").as_deref(), Some("report.pdf"));
-        assert_eq!(sanitize_component("   spaced.txt   ").as_deref(), Some("spaced.txt"));
+        assert_eq!(
+            sanitize_component("report.pdf.  ").as_deref(),
+            Some("report.pdf")
+        );
+        assert_eq!(
+            sanitize_component("   spaced.txt   ").as_deref(),
+            Some("spaced.txt")
+        );
     }
 
     #[test]

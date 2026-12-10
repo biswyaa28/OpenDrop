@@ -17,24 +17,136 @@ use prost::Message;
 // UKEY2 / SecureMessage (securegcm + securemessage)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, PartialEq, Message)] pub struct Ukey2Message { #[prost(enumeration="UkeyType", optional, tag="1")] pub message_type: Option<i32>, #[prost(bytes, optional, tag="2")] pub message_data: Option<Vec<u8>> }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum UkeyType { Unknown=0, Alert=1, ClientInit=2, ServerInit=3, ClientFinish=4 }
-#[derive(Clone, PartialEq, Message)] pub struct ClientInit { #[prost(int32, optional, tag="1")] pub version: Option<i32>, #[prost(bytes, optional, tag="2")] pub random: Option<Vec<u8>>, #[prost(message, repeated, tag="3")] pub commitments: Vec<CipherCommitment>, #[prost(string, optional, tag="4")] pub next_protocol: Option<String> }
-#[derive(Clone, PartialEq, Message)] pub struct CipherCommitment { #[prost(enumeration="HandshakeCipher", optional, tag="1")] pub cipher: Option<i32>, #[prost(bytes, optional, tag="2")] pub commitment: Option<Vec<u8>> }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum HandshakeCipher { Reserved=0, P256Sha512=100 }
-#[derive(Clone, PartialEq, Message)] pub struct ServerInit { #[prost(int32, optional, tag="1")] pub version: Option<i32>, #[prost(bytes, optional, tag="2")] pub random: Option<Vec<u8>>, #[prost(enumeration="HandshakeCipher", optional, tag="3")] pub cipher: Option<i32>, #[prost(bytes, optional, tag="4")] pub public_key: Option<Vec<u8>> }
-#[derive(Clone, PartialEq, Message)] pub struct ClientFinish { #[prost(bytes, optional, tag="1")] pub public_key: Option<Vec<u8>> }
-#[derive(Clone, PartialEq, Message)] pub struct GenericPublicKey { #[prost(enumeration="PublicKeyType", optional, tag="1")] pub key_type: Option<i32>, #[prost(message, optional, tag="2")] pub ec: Option<EcP256PublicKey> }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum PublicKeyType { EcP256=1 }
-#[derive(Clone, PartialEq, Message)] pub struct EcP256PublicKey { #[prost(bytes, optional, tag="1")] pub x: Option<Vec<u8>>, #[prost(bytes, optional, tag="2")] pub y: Option<Vec<u8>> }
-#[derive(Clone, PartialEq, Message)] pub struct SecureMessage { #[prost(bytes, required, tag="1")] pub header_and_body: Vec<u8>, #[prost(bytes, required, tag="2")] pub signature: Vec<u8> }
-#[derive(Clone, PartialEq, Message)] pub struct HeaderAndBody { #[prost(message, required, tag="1")] pub header: Header, #[prost(bytes, required, tag="2")] pub body: Vec<u8> }
-#[derive(Clone, PartialEq, Message)] pub struct Header { #[prost(enumeration="SigScheme", required, tag="1")] pub signature_scheme: i32, #[prost(enumeration="EncScheme", required, tag="2")] pub encryption_scheme: i32, #[prost(bytes, optional, tag="5")] pub iv: Option<Vec<u8>>, #[prost(bytes, optional, tag="6")] pub public_metadata: Option<Vec<u8>> }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum SigScheme { HmacSha256=1 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum EncScheme { Aes256Cbc=2 }
-#[derive(Clone, PartialEq, Message)] pub struct DeviceToDeviceMessage { #[prost(bytes, optional, tag="1")] pub message: Option<Vec<u8>>, #[prost(int32, optional, tag="2")] pub sequence_number: Option<i32> }
-#[derive(Clone, PartialEq, Message)] pub struct GcmMetadata { #[prost(enumeration="GcmType", optional, tag="1")] pub r#type: Option<i32>, #[prost(int32, optional, tag="2")] pub version: Option<i32> }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)] #[repr(i32)] pub enum GcmType { Unknown=0, DeviceToDeviceMessage=13 }
+#[derive(Clone, PartialEq, Message)]
+pub struct Ukey2Message {
+    #[prost(enumeration = "UkeyType", optional, tag = "1")]
+    pub message_type: Option<i32>,
+    #[prost(bytes, optional, tag = "2")]
+    pub message_data: Option<Vec<u8>>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum UkeyType {
+    Unknown = 0,
+    Alert = 1,
+    ClientInit = 2,
+    ServerInit = 3,
+    ClientFinish = 4,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct ClientInit {
+    #[prost(int32, optional, tag = "1")]
+    pub version: Option<i32>,
+    #[prost(bytes, optional, tag = "2")]
+    pub random: Option<Vec<u8>>,
+    #[prost(message, repeated, tag = "3")]
+    pub commitments: Vec<CipherCommitment>,
+    #[prost(string, optional, tag = "4")]
+    pub next_protocol: Option<String>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct CipherCommitment {
+    #[prost(enumeration = "HandshakeCipher", optional, tag = "1")]
+    pub cipher: Option<i32>,
+    #[prost(bytes, optional, tag = "2")]
+    pub commitment: Option<Vec<u8>>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum HandshakeCipher {
+    Reserved = 0,
+    P256Sha512 = 100,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct ServerInit {
+    #[prost(int32, optional, tag = "1")]
+    pub version: Option<i32>,
+    #[prost(bytes, optional, tag = "2")]
+    pub random: Option<Vec<u8>>,
+    #[prost(enumeration = "HandshakeCipher", optional, tag = "3")]
+    pub cipher: Option<i32>,
+    #[prost(bytes, optional, tag = "4")]
+    pub public_key: Option<Vec<u8>>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct ClientFinish {
+    #[prost(bytes, optional, tag = "1")]
+    pub public_key: Option<Vec<u8>>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct GenericPublicKey {
+    #[prost(enumeration = "PublicKeyType", optional, tag = "1")]
+    pub key_type: Option<i32>,
+    #[prost(message, optional, tag = "2")]
+    pub ec: Option<EcP256PublicKey>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum PublicKeyType {
+    EcP256 = 1,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct EcP256PublicKey {
+    #[prost(bytes, optional, tag = "1")]
+    pub x: Option<Vec<u8>>,
+    #[prost(bytes, optional, tag = "2")]
+    pub y: Option<Vec<u8>>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct SecureMessage {
+    #[prost(bytes, required, tag = "1")]
+    pub header_and_body: Vec<u8>,
+    #[prost(bytes, required, tag = "2")]
+    pub signature: Vec<u8>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct HeaderAndBody {
+    #[prost(message, required, tag = "1")]
+    pub header: Header,
+    #[prost(bytes, required, tag = "2")]
+    pub body: Vec<u8>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct Header {
+    #[prost(enumeration = "SigScheme", required, tag = "1")]
+    pub signature_scheme: i32,
+    #[prost(enumeration = "EncScheme", required, tag = "2")]
+    pub encryption_scheme: i32,
+    #[prost(bytes, optional, tag = "5")]
+    pub iv: Option<Vec<u8>>,
+    #[prost(bytes, optional, tag = "6")]
+    pub public_metadata: Option<Vec<u8>>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum SigScheme {
+    HmacSha256 = 1,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum EncScheme {
+    Aes256Cbc = 2,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct DeviceToDeviceMessage {
+    #[prost(bytes, optional, tag = "1")]
+    pub message: Option<Vec<u8>>,
+    #[prost(int32, optional, tag = "2")]
+    pub sequence_number: Option<i32>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct GcmMetadata {
+    #[prost(enumeration = "GcmType", optional, tag = "1")]
+    pub r#type: Option<i32>,
+    #[prost(int32, optional, tag = "2")]
+    pub version: Option<i32>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum GcmType {
+    Unknown = 0,
+    DeviceToDeviceMessage = 13,
+}
 
 // ---------------------------------------------------------------------------
 // location.nearby.connections (the transport layer)

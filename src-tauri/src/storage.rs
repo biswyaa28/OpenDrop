@@ -292,8 +292,7 @@ impl Storage {
 
         let mut guard = self.manual_endpoints.write().await;
         guard.retain(|existing| {
-            existing.address != endpoint.address
-                && existing.endpoint_id != endpoint.endpoint_id
+            existing.address != endpoint.address && existing.endpoint_id != endpoint.endpoint_id
         });
         guard.push(endpoint);
         guard.sort_by_key(|entry| std::cmp::Reverse(entry.last_connected));

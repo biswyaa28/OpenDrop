@@ -91,10 +91,7 @@ pub async fn download_android_update(
         .map_err(|e| format!("Update request failed: {e}"))?;
 
     if !response.status().is_success() {
-        return Err(format!(
-            "Update server returned HTTP {}",
-            response.status()
-        ));
+        return Err(format!("Update server returned HTTP {}", response.status()));
     }
 
     let total = response.content_length();
@@ -110,7 +107,10 @@ pub async fn download_android_update(
 
     let _ = app.emit(
         "android-update-progress",
-        AndroidUpdateProgress { downloaded: 0, total },
+        AndroidUpdateProgress {
+            downloaded: 0,
+            total,
+        },
     );
 
     while let Some(chunk_res) = stream.next().await {
