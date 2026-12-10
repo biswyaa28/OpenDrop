@@ -87,9 +87,17 @@ hmac = "0.12"
 rand = "0.10"
 base64 = "0.22"
 thiserror = "2"
+
 # Quick Share's BLE wake-up has to advertise in the peripheral role, which no
 # safe cross-platform crate supports, so it talks to CoreBluetooth directly.
 # These versions match the bindings Tauri already pulls in transitively.
+#
+# Scoped to macOS rather than to every non-mobile target: `objc2` asserts
+# `compile_error!` off Apple platforms, so declaring them under
+# `cfg(not(any(android, ios)))` made the Linux Checks job fail while it
+# compiled a dependency no non-macOS target can use. `quickshare/ble.rs`
+# already gates the only consumer behind `cfg(target_os = "macos")`.
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
