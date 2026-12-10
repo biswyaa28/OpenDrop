@@ -329,8 +329,18 @@ html[data-theme="graphite"] .brand-logo-full.brand-logo-dark,html[data-theme="ol
   font:700 clamp(3.5rem,7vw,5.75rem)/1.01 var(--font-display);
   letter-spacing:-.04em;min-width:0;overflow-wrap:break-word;
   text-shadow:var(--hero-shadow);
-  background:linear-gradient(180deg,var(--text) 45%,color-mix(in srgb,var(--text) 72%,var(--dim)) 100%);
-  -webkit-background-clip:text;background-clip:text;color:transparent;
+  color:var(--text);
+}
+/* The gradient fill is an enhancement: it only goes on where the browser can
+   both clip a background to the glyphs and resolve the `color-mix()` stop.
+   Without this guard a browser that supports `background-clip: text` but not
+   `color-mix()` drops the gradient yet still applies `color: transparent`,
+   which renders the headline invisible rather than merely untextured. */
+@supports ((background-clip:text) or (-webkit-background-clip:text)) and (color:color-mix(in srgb,red 50%,blue)){
+  .hero-title{
+    background:linear-gradient(180deg,var(--text) 45%,color-mix(in srgb,var(--text) 72%,var(--dim)) 100%);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+  }
 }
 .h-line{display:block}
 .h-inner{display:inline-block;will-change:transform,opacity,filter}
