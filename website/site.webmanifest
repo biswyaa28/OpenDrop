@@ -4,8 +4,8 @@
   "description": "Direct, private, monochrome peer-to-peer file transfer between macOS and Android.",
   "start_url": ".",
   "display": "standalone",
-  "background_color": "#FAFAFA",
-  "theme_color": "#09090B",
+  "background_color": "#171717",
+  "theme_color": "#171717",
   "icons": [
     {
       "src": "android-chrome-192x192.png",
