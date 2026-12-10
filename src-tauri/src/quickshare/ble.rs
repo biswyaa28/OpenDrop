@@ -19,18 +19,25 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 use anyhow::{Result, anyhow};
+// Only the macOS advertiser and the tests below read these, so they are gated
+// to keep a non-Apple build free of unused-import errors under `-D warnings`.
+#[cfg(any(target_os = "macos", test))]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(any(target_os = "macos", test))]
 use rand::Rng;
 
 /// The Nearby Share BLE service Android scans for.
+#[cfg(target_os = "macos")]
 const SERVICE_UUID: &str = "0000FE2C-0000-1000-8000-00805F9B34FB";
 
 /// `CBAdvertisementDataLocalNameKey` is capped at 22 base64 characters by the
 /// CoreBluetooth fallback, which is also the slice Google's implementation uses.
+#[cfg(any(target_os = "macos", test))]
 const MAX_ENCODED_SERVICE_DATA: usize = 22;
 
 /// Nearby Share's fixed trigger prefix. The ten trailing bytes are random so
 /// two Macs advertising at once do not look like the same endpoint.
+#[cfg(any(target_os = "macos", test))]
 const TRIGGER_PREFIX: [u8; 14] = [
     0xFC, 0x12, 0x8E, 0x01, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
@@ -89,6 +96,7 @@ impl Drop for BleAdvertiser {
 }
 
 /// Build the 24-byte service data Android watches for.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn trigger_data() -> [u8; 24] {
     let mut data = [0u8; 24];
     data[..TRIGGER_PREFIX.len()].copy_from_slice(&TRIGGER_PREFIX);
@@ -101,6 +109,7 @@ pub(crate) fn trigger_data() -> [u8; 24] {
 ///
 /// This is standard base64 rather than the URL-safe alphabet the mDNS record
 /// uses, because it is the encoding Play Services decodes on the other end.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn service_data_name(data: &[u8]) -> String {
     let encoded = STANDARD.encode(data);
     encoded[..encoded.len().min(MAX_ENCODED_SERVICE_DATA)].to_string()
@@ -272,7 +281,7 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use anyhow::{Result, anyhow};
+    use anyhow::anyhow;
 
     use super::Ready;
 
