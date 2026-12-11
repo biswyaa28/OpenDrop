@@ -34,10 +34,18 @@ fun signingValue(propertyName: String, vararg envNames: String): String? =
         }
 
 val persistentKeystore = File(System.getProperty("user.home"), "opendrop-release.keystore")
-val releaseStoreFile = signingValue("storeFile", "OPENDROP_KEYSTORE_FILE")
+// A relative `storeFile` resolves against this project's `gen/android` directory,
+// never the Gradle daemon's working directory. CI writes the decoded keystore
+// there as `release.keystore`; resolving against the daemon CWD made the release
+// build fail with "keystore not found" on the runner while working locally,
+// where the path is absolute.
+val configuredStore = signingValue("storeFile", "OPENDROP_KEYSTORE_FILE")
     ?.replace("~", System.getProperty("user.home"))
-    ?.let(::File)
-    ?: persistentKeystore
+val releaseStoreFile = when {
+    configuredStore == null -> persistentKeystore
+    File(configuredStore).isAbsolute -> File(configuredStore)
+    else -> file("../$configuredStore")
+}
 val releaseStorePassword = signingValue(
     "storePassword",
     "OPENDROP_KEYSTORE_PASSWORD",
