@@ -2,12 +2,12 @@ use super::proto::*;
 use aes::Aes256;
 use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use p256::elliptic_curve::Generate;
 use p256::{PublicKey, ecdh::EphemeralSecret, elliptic_curve::sec1::ToSec1Point};
 use prost::Message;
 use rand::Rng;
-use sha2::{Digest, Sha256, Sha512};
+use sha2_quickshare::{Digest, Sha256, Sha512};
 
 type HmacSha256 = Hmac<Sha256>;
 type AesEnc = cbc::Encryptor<Aes256>;
