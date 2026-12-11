@@ -215,13 +215,28 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK + NDK
+      # The runner image already ships cmdline-tools. `android-actions/setup-android@v3`
+      # runs `sdkmanager tools`, a package removed from cmdline-tools 16, so it exits 1
+      # before installing anything. Configure the preinstalled SDK instead, and discover
+      # the newest cmdline-tools directory rather than pinning a version.
+      - name: Configure Android SDK + NDK
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.0.12077973'
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          tools_bin="$(find "$sdk/cmdline-tools" -maxdepth 2 -type d -name bin 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$tools_bin" ]; then
+            echo "error: no cmdline-tools bin directory under $sdk" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$tools_bin" >> "$GITHUB_PATH"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          yes | "$tools_bin/sdkmanager" --licenses >/dev/null || true
+          "$tools_bin/sdkmanager" --install \
+            'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.0.12077973'
+          "$tools_bin/sdkmanager" --list_installed | tail -20
 
       - uses: dtolnay/rust-toolchain@stable
         with:
