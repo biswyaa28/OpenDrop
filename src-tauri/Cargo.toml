@@ -34,7 +34,7 @@ iroh-blobs = { version = "0.104", features = ["fs-store"] }
 iroh-tickets = "1"
 mdns-sd = "0.22"
 walkdir = "2"
-dirs = "6"
+dirs = "7"
 # Folders are packed into a temp archive before they reach a transport that
 # only speaks files (Android Quick Share). Deflate-through-flate2 keeps the
 # dependency tree small; zip is already in the lock file via Tauri. flate2 must
