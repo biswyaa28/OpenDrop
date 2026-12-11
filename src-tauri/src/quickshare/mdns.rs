@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{Receiver, ResolvedService, ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
 use rand::Rng;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
@@ -440,7 +440,7 @@ async fn browse_loop(
 ///
 /// Layout: one version/device-type byte, four endpoint-id bytes, twelve
 /// reserved bytes, then a length-prefixed UTF-8 name at offset 17/18.
-fn target_from_service(info: &ServiceInfo) -> Option<Target> {
+fn target_from_service(info: &ResolvedService) -> Option<Target> {
     let encoded = info.get_property_val_str("n")?;
     let raw = URL_SAFE_NO_PAD.decode(encoded).ok()?;
     if raw.len() < 18 {
@@ -455,10 +455,14 @@ fn target_from_service(info: &ServiceInfo) -> Option<Target> {
         return None;
     }
 
-    let mut addresses: Vec<IpAddr> = info.get_addresses().iter().copied().collect();
+    let mut addresses: Vec<IpAddr> = info
+        .get_addresses()
+        .iter()
+        .map(ScopedIp::to_ip_addr)
+        .collect();
     // IPv4 first: a dual-stack Android record often carries a link-local IPv6
     // address that is unreachable from a Mac on a different interface.
-    addresses.sort_by_key(|address| address.is_ipv6());
+    addresses.sort_unstable_by_key(|address| (address.is_ipv6(), *address));
     addresses.dedup();
     let address = addresses.first()?.to_string();
 

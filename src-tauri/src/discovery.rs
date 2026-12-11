@@ -19,7 +19,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
@@ -166,10 +166,9 @@ async fn run(state: Arc<AppState>) -> Result<()> {
                             let addrs = info
                                 .get_addresses()
                                 .iter()
+                                .map(ScopedIp::to_ip_addr)
                                 .filter(|ip| !ip.is_unspecified() && !ip.is_loopback())
-                                .map(|ip| {
-                                    TransportAddr::Ip(SocketAddr::new(*ip, service_port))
-                                });
+                                .map(|ip| TransportAddr::Ip(SocketAddr::new(ip, service_port)));
                             let addr = EndpointAddr::from_parts(remote, addrs);
                             if !addr.addrs.is_empty() {
                                 state.address_lookup.add_endpoint_info(addr);
