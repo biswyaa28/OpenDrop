@@ -9,6 +9,10 @@
 
 # OpenDrop
 
+[![Checks](https://github.com/biswyaa28/OpenDrop/actions/workflows/checks.yml/badge.svg)](https://github.com/biswyaa28/OpenDrop/actions/workflows/checks.yml)
+[![Latest release](https://img.shields.io/github/v/release/biswyaa28/OpenDrop)](https://github.com/biswyaa28/OpenDrop/releases/latest)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
+
 Zero-infrastructure file, folder and clipboard transfer between macOS and
 Android. No accounts, no servers, no VPN — devices find each other and send
 bytes directly over the local network or the internet.
@@ -168,6 +172,14 @@ No `.env` file is needed to build or run OpenDrop. See
   the iroh relay.
 - Port `53317` is used for LAN discovery and collides with LocalSend, so both
   cannot advertise on the same host at once.
+
+## Contributing
+
+Development setup, the check suite and pull-request rules live in
+[CONTRIBUTING.md](CONTRIBUTING.md). Security issues go through
+[SECURITY.md](SECURITY.md) — never a public issue. The licences of the bundled
+libraries are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and
+user-visible changes are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

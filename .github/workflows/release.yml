@@ -1,14 +1,13 @@
 name: Release
 
 on:
-  # Tag-triggered releases stay off until this workflow has been proven
-  # end-to-end. `scripts/release.sh` is the tested release path and it creates
-  # the tag itself, so an automatic run would start a second build minutes
-  # after the local one and clobber its assets mid-flight. Run it by hand with
-  # workflow_dispatch (tag_name v0.2.0) to validate it, then re-enable:
-  #   push:
-  #     tags:
-  #       - 'v*'
+  # A tag is the release trigger. `scripts/release.sh` also publishes locally,
+  # but it creates the tag only after its assets are uploaded; the guard job
+  # below then sees a complete release and skips this workflow, so the two
+  # paths can never race over the same assets.
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:
@@ -20,6 +19,11 @@ on:
         required: false
         default: 'v0.1.3'
         type: string
+      dry_run:
+        description: 'Build and verify both platforms, but do not publish'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -49,8 +53,12 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      skip: ${{ steps.published.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Build the tag, not whatever the default branch happens to be.
+          ref: ${{ inputs.tag_name || github.ref_name }}
 
       - name: Resolve and cross-check version
         id: version
@@ -76,6 +84,34 @@ jobs:
           echo "version=$tag_version" >> "$GITHUB_OUTPUT"
           echo "Releasing ${ref} (version ${tag_version})"
 
+      # `scripts/release.sh` publishes locally and creates the tag last. By the
+      # time GitHub sees the tag, a complete release exists and a second build
+      # would only overwrite good artifacts mid-flight. A tag pushed by hand
+      # has no release yet, so the build proceeds.
+      - name: Skip when the release is already published
+        id: published
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "Dry run: building without publishing."
+            exit 0
+          fi
+          count="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '[.assets[].name] | length' 2>/dev/null || echo 0)"
+          if [ "${count:-0}" -ge 5 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${TAG} already ships ${count} assets; skipping the build."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "Release ${TAG} has ${count:-0} assets; building."
+          fi
+
   # ---------------------------------------------------------------------------
   # macOS: DMG for humans plus .app.tar.gz and its minisign signature for the
   # in-app updater. Without the signature the updater has nothing to verify.
@@ -83,6 +119,7 @@ jobs:
   build-macos:
     name: Build macOS (arm64)
     needs: guard
+    if: needs.guard.outputs.skip != 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -91,6 +128,8 @@ jobs:
       VERSION: ${{ needs.guard.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref_name }}
 
       - uses: actions/setup-node@v4
         with:
@@ -156,12 +195,15 @@ jobs:
   build-android:
     name: Build Android (arm64)
     needs: guard
+    if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.guard.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref_name }}
 
       - uses: actions/setup-node@v4
         with:
@@ -285,14 +327,17 @@ jobs:
             echo "error: APK signing certificate changed" >&2
             echo "       ${baseline}: ${base_cert}" >&2
             echo "       new APK  : ${new_cert}" >&2
-            echo "       Restore the MonoDrop keystore; this APK cannot upgrade existing installs." >&2
+            echo "       Restore the OpenDrop signing key; this APK cannot upgrade existing installs." >&2
             exit 1
           fi
 
+          # The DN is the immutable identity of the 2026 signing key, not the
+          # product name; renaming it would strand every installed app.
+          legacy_dn="CN=MonoDrop"
           new_dn="$(dn_of "$APK_PATH")"
           case "$new_dn" in
-            *CN=MonoDrop*) ;;
-            *) echo "error: APK certificate DN is '${new_dn}', expected CN=MonoDrop" >&2; exit 1 ;;
+            *"$legacy_dn"*) ;;
+            *) echo "error: APK certificate DN is '${new_dn}', expected ${legacy_dn}" >&2; exit 1 ;;
           esac
           echo "    certificate ${new_cert} (${new_dn}) matches ${baseline}"
 
@@ -321,6 +366,7 @@ jobs:
   publish-release:
     name: Publish release
     needs: [guard, build-macos, build-android]
+    if: needs.guard.outputs.skip != 'true' && !inputs.dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -428,6 +474,7 @@ jobs:
           name: OpenDrop ${{ needs.guard.outputs.tag }}
           generate_release_notes: false
           fail_on_unmatched_files: true
+          overwrite_files: true
           files: |
             dist/OpenDrop-*-macos-arm64.dmg
             dist/OpenDrop-*-android-arm64.apk

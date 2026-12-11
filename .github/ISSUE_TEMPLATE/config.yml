@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/biswyaa28/OpenDrop/security/advisories/new
+    about: Report privately. Do not open a public issue for a security problem.
+  - name: Question or idea
+    url: https://github.com/biswyaa28/OpenDrop/discussions
+    about: Ask about setup, pairing, or how something works.

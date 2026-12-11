@@ -17,8 +17,8 @@ val tauriProperties = Properties().apply {
 
 // Release signing credentials are never committed. `keystore.properties`
 // (git-ignored) takes precedence; OPENDROP_KEYSTORE_* environment variables are
-// the fallback for CI. The persistent MonoDrop keystore is the default and the
-// only acceptable key: a missing file fails the release instead of silently
+// the fallback for CI. The persistent OpenDrop signing key is the default and
+// the only acceptable key: a missing file fails the release instead of silently
 // producing an unsigned or debug-signed APK that cannot upgrade an install.
 val keystoreProperties = Properties().apply {
     val propFile = file("../keystore.properties")
@@ -33,7 +33,7 @@ fun signingValue(propertyName: String, vararg envNames: String): String? =
             System.getenv(name)?.takeIf { value -> value.isNotBlank() }
         }
 
-val persistentKeystore = File(System.getProperty("user.home"), "monodrop-release.keystore")
+val persistentKeystore = File(System.getProperty("user.home"), "opendrop-release.keystore")
 val releaseStoreFile = signingValue("storeFile", "OPENDROP_KEYSTORE_FILE")
     ?.replace("~", System.getProperty("user.home"))
     ?.let(::File)
@@ -64,7 +64,7 @@ val releaseRequested = gradle.startParameter.taskNames.any {
 if (releaseRequested && !releaseStoreFile.isFile) {
     throw GradleException(
         "Release signing keystore not found at ${releaseStoreFile.absolutePath}. " +
-            "Restore ~/monodrop-release.keystore (CN=MonoDrop); refusing to fall back " +
+            "Restore ~/opendrop-release.keystore; refusing to fall back " +
             "to the debug key.",
     )
 }

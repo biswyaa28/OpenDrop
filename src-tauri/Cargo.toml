@@ -2,8 +2,12 @@
 name = "opendrop"
 version = "0.2.0"
 description = "Zero-infrastructure, cross-network P2P file and folder transfer"
-authors = ["OpenDrop"]
+authors = ["Biswajeet Rout <207063796+biswyaa28@users.noreply.github.com>"]
 license = "AGPL-3.0-only"
+repository = "https://github.com/biswyaa28/OpenDrop"
+homepage = "https://opendrop-biswyaa.vercel.app/"
+# Application, not a library: crates.io distributions are not supported.
+publish = false
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

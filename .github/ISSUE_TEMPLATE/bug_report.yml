@@ -1,0 +1,89 @@
+name: Bug report
+description: Something in the app is broken or behaves unexpectedly.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security issues must not be filed here.** Use
+        [private vulnerability reporting](https://github.com/biswyaa28/OpenDrop/security/advisories/new)
+        instead.
+  - type: input
+    id: version
+    attributes:
+      label: OpenDrop version
+      description: Shown in the app footer, or the release tag you downloaded.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple silicon)
+        - Android
+        - Both (transfer between them)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS version
+      description: e.g. macOS 14.5, Android 14 (One UI 6.1)
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Include the exact error text or the point where it stopped.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Pair the two devices
+        2. Send a folder with 200 files
+        3. Lock the phone
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: How were the devices connected?
+      options:
+        - Same Wi-Fi network
+        - Different networks (relay)
+        - Hotspot
+        - Not sure
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: |
+        macOS: Console.app → search "OpenDrop". Android: `adb logcat | grep -i opendrop`.
+        Remove anything personal before pasting.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before submitting
+      options:
+        - label: This is not a security vulnerability.
+          required: true
+        - label: I searched existing issues and this is not a duplicate.
+          required: true

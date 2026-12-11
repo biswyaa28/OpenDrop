@@ -24,6 +24,25 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# A release must be cut from an up-to-date master: `gh release create` tags the
+# tip of the default branch, so building from a stale or dirty tree publishes a
+# tag that does not describe the artifacts.
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+if [[ "$BRANCH" != "master" ]]; then
+  echo "error: releases are cut from master (currently on '$BRANCH')" >&2
+  exit 1
+fi
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "error: the working tree is dirty; commit or stash first" >&2
+  git status --short >&2
+  exit 1
+fi
+git fetch --quiet origin "$BRANCH"
+if [[ "$(git rev-list --count "HEAD..origin/$BRANCH")" -ne 0 ]]; then
+  echo "error: $BRANCH is behind origin/$BRANCH; pull before releasing" >&2
+  exit 1
+fi
+
 REPO="biswyaa28/OpenDrop"
 TAG="v${VERSION}"
 OUT_DIR="/tmp/opendrop-release"
@@ -49,15 +68,15 @@ if [[ ! -f src-tauri/gen/android/keystore.properties ]]; then
   exit 1
 fi
 
-# The persistent MonoDrop key is the only key that can upgrade an existing
+# The persistent OpenDrop key is the only key that can upgrade an existing
 # install. Fail before a multi-minute build if it (or its password) is missing,
 # and never let Gradle fall back to a debug or freshly generated key.
 KEYSTORE_FILE="$(sed -n 's/^storeFile=//p' src-tauri/gen/android/keystore.properties | head -n 1)"
-KEYSTORE_FILE="${KEYSTORE_FILE:-$HOME/monodrop-release.keystore}"
+KEYSTORE_FILE="${KEYSTORE_FILE:-$HOME/opendrop-release.keystore}"
 KEYSTORE_FILE="${KEYSTORE_FILE/#\~/$HOME}"
 if [[ ! -f "$KEYSTORE_FILE" ]]; then
   echo "error: release keystore not found at $KEYSTORE_FILE" >&2
-  echo "       restore ~/monodrop-release.keystore (CN=MonoDrop) before releasing" >&2
+  echo "       restore ~/opendrop-release.keystore before releasing" >&2
   exit 1
 fi
 
@@ -135,6 +154,19 @@ if (fs.existsSync(properties)) {
   fs.writeFileSync(properties, text);
 }
 ' "$VERSION"
+
+# Publish the bump before tagging. The version files are the only thing this
+# script touches, so the commit is scoped to them and never sweeps in unrelated
+# work. Re-running a release that was already bumped is a no-op.
+echo "==> Recording the version bump"
+if [[ -n "$(git status --porcelain -- package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock)" ]]; then
+  git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+  git commit -m "chore(release): v${VERSION}"
+  git push origin "$BRANCH"
+  echo "    pushed the bump to origin/${BRANCH}"
+else
+  echo "    version files already say ${VERSION}; nothing to commit"
+fi
 
 echo "==> Building macOS app + DMG (updater artifacts enabled)"
 npx tauri build --bundles dmg,app
@@ -237,13 +269,20 @@ if [[ "$NEW_CERT" != "$BASELINE_CERT" ]]; then
   echo "error: APK signing certificate changed" >&2
   echo "       ${BASELINE_TAG}: ${BASELINE_CERT}" >&2
   echo "       new APK : ${NEW_CERT}" >&2
-  echo "       restore the MonoDrop keystore; this APK cannot upgrade existing installs" >&2
+  echo "       restore the OpenDrop signing key; this APK cannot upgrade existing installs" >&2
   exit 1
 fi
 
+# Android only accepts an update signed by the certificate that installed the
+# previous version. The signing key was generated in 2026 under the working name
+# "MonoDrop"; that DN is a fixed internal artefact and cannot be renamed without
+# stranding every installed app. It is not the product name and never appears in
+# the UI, so this is the one place the legacy string is expected.
+LEGACY_CERT_DN="CN=MonoDrop"
+
 NEW_DN="$(cert_dn "$APK")"
-if [[ "$NEW_DN" != *"CN=MonoDrop"* ]]; then
-  echo "error: APK certificate DN is '${NEW_DN}', expected CN=MonoDrop" >&2
+if [[ "$NEW_DN" != *"$LEGACY_CERT_DN"* ]]; then
+  echo "error: APK certificate DN is '${NEW_DN}', expected ${LEGACY_CERT_DN}" >&2
   exit 1
 fi
 echo "    certificate ${NEW_CERT} (${NEW_DN}) matches ${BASELINE_TAG}"
