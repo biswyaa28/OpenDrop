@@ -49,6 +49,8 @@ src-tauri/gen/android/release.keystore
 # `scripts/release.sh` refuses to run from a dirty tree, and agent worktrees
 # would otherwise surface as untracked directories.
 .worktrees/
+# Local agent instructions (Vercel CLI writes these). Never part of the project.
+/AGENTS.md
 # graphify knowledge graph output: generated per machine, rebuilt by `graphify .`
 graphify-out/
 # hallmark design-skill state (before/after screenshots and lint records)

@@ -1,9 +1,14 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  # Tag-triggered releases stay off until this workflow has been proven
+  # end-to-end. `scripts/release.sh` is the tested release path and it creates
+  # the tag itself, so an automatic run would start a second build minutes
+  # after the local one and clobber its assets mid-flight. Run it by hand with
+  # workflow_dispatch (tag_name v0.2.0) to validate it, then re-enable:
+  #   push:
+  #     tags:
+  #       - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:
@@ -13,7 +18,7 @@ on:
       baseline_tag:
         description: 'Release whose APK signing cert the new APK must match'
         required: false
-        default: 'v0.1.1'
+        default: 'v0.1.3'
         type: string
 
 permissions:
@@ -240,7 +245,7 @@ jobs:
           TARGET_TAG: ${{ needs.guard.outputs.tag }}
         run: |
           set -euo pipefail
-          baseline="${BASELINE_INPUT:-v0.1.1}"
+          baseline="${BASELINE_INPUT:-v0.1.3}"
           if [ "$baseline" = "$TARGET_TAG" ]; then
             echo "Building the baseline itself (${baseline}); skipping parity check."
             exit 0

@@ -215,7 +215,7 @@ cert_dn() {
     | tr -d '\r'
 }
 
-BASELINE_TAG="${SIGNING_BASELINE_TAG:-v0.1.1}"
+BASELINE_TAG="${SIGNING_BASELINE_TAG:-v0.1.3}"
 BASELINE_DIR="$(mktemp -d)"
 if ! gh release download "$BASELINE_TAG" --repo "$REPO" \
   --pattern '*android-arm64.apk' --dir "$BASELINE_DIR" >/dev/null 2>&1; then
