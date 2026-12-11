@@ -2,7 +2,7 @@ use super::proto::*;
 use aes::Aes256;
 use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use p256::elliptic_curve::Generate;
 use p256::{PublicKey, ecdh::EphemeralSecret, elliptic_curve::sec1::ToSec1Point};
 use prost::Message;

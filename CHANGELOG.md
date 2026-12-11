@@ -6,6 +6,16 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `mdns-sd` 0.13 → 0.22 for both the iroh address lookup and Quick Share
+  discovery, using the `ResolvedService` / `ScopedIp` API. This picks up the
+  RFC 6762 fixes, including an out-of-bounds panic in HINFO parsing found by
+  fuzzing (a malformed LAN packet could crash the discovery thread).
+- First-party crypto is unified on the digest 0.11 generation (`sha2` 0.11,
+  `hmac` 0.13, `hkdf` 0.13), removing the duplicate 0.10 stack that OpenDrop
+  itself was pulling in. The remaining `sha2` 0.10 comes from Tauri's `wry`.
+
 ## [0.2.1] — 2026-12-11
 
 ### Fixed

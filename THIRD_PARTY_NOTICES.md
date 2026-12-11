@@ -9,7 +9,7 @@ dependency update. `--check` fails when this file is stale.
 
 This file is generated; do not edit it by hand.
 
-Totals: 788 Rust crates and 77 production JavaScript packages.
+Totals: 785 Rust crates and 77 production JavaScript packages.
 
 ## Rust dependencies (`src-tauri/Cargo.lock`)
 
@@ -106,7 +106,7 @@ Totals: 788 Rust crates and 77 production JavaScript packages.
 - `libappindicator` 0.9.0
 - `libappindicator-sys` 0.9.0
 - `link-section` 0.19.4
-- `mdns-sd` 0.13.11
+- `mdns-sd` 0.22.1
 - `muda` 0.20.0
 - `multiversion_no_op` 1.0.0
 - `p256` 0.14.0
@@ -171,7 +171,7 @@ Totals: 788 Rust crates and 77 production JavaScript packages.
 
 - `cesu8` 1.1.0
 - `dbus` 0.9.12
-- `flume` 0.11.1
+- `flume` 0.12.0
 - `irpc` 0.17.0
 - `irpc-derive` 0.17.0
 - `libdbus-sys` 0.2.7
@@ -360,6 +360,7 @@ Totals: 788 Rust crates and 77 production JavaScript packages.
 - `simd-adler32` 0.3.10
 - `simple-dns` 0.12.0
 - `slab` 0.4.12
+- `socket-pktinfo` 0.4.3
 - `soup3` 0.5.0
 - `soup3-sys` 0.5.0
 - `spin` 0.10.1
@@ -527,9 +528,7 @@ Totals: 788 Rust crates and 77 production JavaScript packages.
 - `heck` 0.5.0
 - `hermit-abi` 0.5.3
 - `hex` 0.4.3
-- `hkdf` 0.12.4
 - `hkdf` 0.13.0
-- `hmac` 0.12.1
 - `hmac` 0.13.0
 - `html5ever` 0.39.0
 - `html5ever` 0.40.1
@@ -664,7 +663,6 @@ Totals: 788 Rust crates and 77 production JavaScript packages.
 - `simdutf8` 0.1.5
 - `siphasher` 1.0.4
 - `smallvec` 1.16.5
-- `socket2` 0.5.10
 - `socket2` 0.6.5
 - `softbuffer` 0.4.8
 - `sorted-index-buffer` 0.2.1
@@ -744,7 +742,6 @@ Totals: 788 Rust crates and 77 production JavaScript packages.
 - `windows-strings` 0.5.1
 - `windows-sys` 0.45.0
 - `windows-sys` 0.52.0
-- `windows-sys` 0.59.0
 - `windows-sys` 0.61.2
 - `windows-targets` 0.42.2
 - `windows-targets` 0.52.6
@@ -792,7 +789,7 @@ Totals: 788 Rust crates and 77 production JavaScript packages.
 
 ### MIT OR BSD-3-Clause
 
-- `if-addrs` 0.13.4
+- `if-addrs` 0.15.0
 
 ### MIT OR Zlib OR Apache-2.0
 

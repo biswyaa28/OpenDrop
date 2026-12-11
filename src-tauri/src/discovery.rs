@@ -166,9 +166,10 @@ async fn run(state: Arc<AppState>) -> Result<()> {
                             let addrs = info
                                 .get_addresses()
                                 .iter()
+                                .map(|ip| ip.to_ip_addr())
                                 .filter(|ip| !ip.is_unspecified() && !ip.is_loopback())
                                 .map(|ip| {
-                                    TransportAddr::Ip(SocketAddr::new(*ip, service_port))
+                                    TransportAddr::Ip(SocketAddr::new(ip, service_port))
                                 });
                             let addr = EndpointAddr::from_parts(remote, addrs);
                             if !addr.addrs.is_empty() {
