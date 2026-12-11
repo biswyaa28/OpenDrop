@@ -55,7 +55,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       skip: ${{ steps.published.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Build the tag, not whatever the default branch happens to be.
           ref: ${{ inputs.tag_name || github.ref_name }}
@@ -127,7 +127,7 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       VERSION: ${{ needs.guard.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag_name || github.ref_name }}
 
@@ -201,7 +201,7 @@ jobs:
     env:
       VERSION: ${{ needs.guard.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag_name || github.ref_name }}
 
