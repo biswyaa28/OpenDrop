@@ -4395,7 +4395,7 @@ version = "0.2.1"
 dependencies = [
  "aes",
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blake3",
  "cbc",
  "dirs 6.0.0",
