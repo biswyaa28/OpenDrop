@@ -87,7 +87,7 @@ p256 = { version = "0.14", features = ["ecdh"] }
 hkdf = "0.12"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc", "block-padding"] }
-hmac = "0.12"
+hmac = "0.13"
 rand = "0.10"
 base64 = "0.22"
 thiserror = "2"

@@ -4422,7 +4422,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "hkdf 0.12.4",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "iroh",
  "iroh-blobs",
  "iroh-tickets",
