@@ -23,7 +23,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+# `image-png` decodes the menu-bar template icon (`icons/tray-template.png`)
+# at startup. The `image` crate is already in the graph through arboard, so
+# this turns on the PNG codec rather than adding a dependency.
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 iroh = "1.4"

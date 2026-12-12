@@ -19,6 +19,17 @@ use engine::Engine;
 use std::sync::Arc;
 use tauri::Manager;
 
+/// How long macOS needs to finish its animated fullscreen transition before the
+/// window can be hidden or the process can exit. Hiding or quitting mid-flight
+/// is what strands a fullscreen Space on screen with nothing painting into it.
+#[cfg(target_os = "macos")]
+const FULLSCREEN_SETTLE: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// Exit handshake state for the fullscreen quit path:
+/// `0` idle, `1` leaving fullscreen (exit held), `2` released to quit.
+#[cfg(target_os = "macos")]
+static EXIT_HANDSHAKE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// Tray id, shared with the progress publisher that writes the menu-bar title.
 /// Desktop-only because mobile targets have no tray to address.
 #[cfg(desktop)]
@@ -110,13 +121,21 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         });
 
+    // macOS draws a template image by its alpha alone and tints it for the
+    // light or dark menu bar, so the artwork has to be the mark on a
+    // transparent background. The app icon is a full-colour square plate, and
+    // handing it to the tray is exactly why the menu bar showed a solid block.
+    #[cfg(target_os = "macos")]
+    {
+        let tray_icon =
+            tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
+        builder = builder.icon(tray_icon).icon_as_template(true);
+    }
+    // Other desktop targets keep the app icon: the template convention is
+    // macOS-only, and a transparent monochrome mark would vanish there.
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
-        // A template image lets macOS tint the icon for light/dark menu bars.
-        #[cfg(target_os = "macos")]
-        {
-            builder = builder.icon_as_template(true);
-        }
     }
 
     builder.build(app)?;
@@ -237,6 +256,21 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Closing the window must not stop the P2P listener.
                 api.prevent_close();
+                // Hiding an NSWindow that is still in native fullscreen strands
+                // its Space: macOS keeps the Space on screen but the window no
+                // longer paints into it, so the user is left staring at a black
+                // "OpenDrop" fullscreen window that renders nothing. Leave
+                // fullscreen first, let the animation settle, then hide.
+                #[cfg(target_os = "macos")]
+                if window.is_fullscreen().unwrap_or(false) {
+                    let window = window.clone();
+                    let _ = window.set_fullscreen(false);
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(FULLSCREEN_SETTLE).await;
+                        let _ = window.hide();
+                    });
+                    return;
+                }
                 let _ = window.hide();
             }
             #[cfg(not(desktop))]
@@ -245,6 +279,38 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building OpenDrop")
         .run(|app_handle, event| match event {
+            // Quitting from a native fullscreen Space is the other half of the
+            // black-screen report: the process exits while its NSWindow is
+            // still fullscreen, macOS keeps the Space alive, and the user is
+            // left with an empty black "OpenDrop" window. Hold the exit, leave
+            // fullscreen, let the animation finish, then quit for real.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                use std::sync::atomic::Ordering;
+                match EXIT_HANDSHAKE.load(Ordering::SeqCst) {
+                    // Released: let the queued exit through.
+                    2 => return,
+                    // Still animating out of fullscreen: keep holding.
+                    1 => {
+                        api.prevent_exit();
+                        return;
+                    }
+                    _ => {}
+                }
+                if let Some(window) = app_handle.get_webview_window("main")
+                    && window.is_fullscreen().unwrap_or(false)
+                {
+                    EXIT_HANDSHAKE.store(1, Ordering::SeqCst);
+                    api.prevent_exit();
+                    let _ = window.set_fullscreen(false);
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(FULLSCREEN_SETTLE).await;
+                        EXIT_HANDSHAKE.store(2, Ordering::SeqCst);
+                        handle.exit(0);
+                    });
+                }
+            }
             tauri::RunEvent::Exit => {
                 #[cfg(desktop)]
                 if let Some(manager) = app_handle.try_state::<Arc<quickshare::QuickShareManager>>()
@@ -263,4 +329,36 @@ pub fn run() {
             tauri::RunEvent::Reopen { .. } => reveal_window(app_handle),
             _ => {}
         });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tray_icon_tests {
+    /// The menu bar renders a *template* image: macOS uses the alpha channel
+    /// only and tints it, so the asset must be the mark alone on transparency.
+    /// A decode failure here aborts `setup_tray`, which aborts launch, so the
+    /// asset is checked rather than trusted.
+    #[test]
+    fn template_decodes_square_and_retina_sized() {
+        let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+            .expect("tray-template.png must decode");
+        assert_eq!(icon.width(), icon.height(), "tray icons must be square");
+        // 44px = 22pt at 2x, the tray-icon cap; smaller is soft on Retina.
+        assert!(icon.width() >= 44, "tray icon is too small for Retina");
+    }
+
+    /// A template image with an opaque backdrop draws as a solid block in the
+    /// menu bar, which is the bug this asset replaces. The corners must be
+    /// fully transparent.
+    #[test]
+    fn template_has_a_transparent_background() {
+        let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+            .expect("tray-template.png must decode");
+        let rgba = icon.rgba();
+        let w = icon.width() as usize;
+        let corners = [0usize, w - 1, (w - 1) * w, w * w - 1];
+        for corner in corners {
+            let alpha = rgba[corner * 4 + 3];
+            assert_eq!(alpha, 0, "corner {corner} is not transparent");
+        }
+    }
 }

@@ -131,8 +131,9 @@ mod platform {
         runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
     };
     use objc2_core_bluetooth::{
-        CBAdvertisementDataLocalNameKey, CBAdvertisementDataServiceUUIDsKey, CBManagerState,
-        CBPeripheralManager, CBPeripheralManagerDelegate, CBUUID,
+        CBAdvertisementDataLocalNameKey, CBAdvertisementDataServiceUUIDsKey, CBManager,
+        CBManagerAuthorization, CBManagerState, CBPeripheralManager, CBPeripheralManagerDelegate,
+        CBUUID,
     };
     use objc2_foundation::{NSArray, NSDictionary, NSString};
 
@@ -205,6 +206,19 @@ mod platform {
     }
 
     fn advertise() -> Result<Platform> {
+        // Allocating a `CBPeripheralManager` is what raises the TCC prompt.
+        // Read the standing decision first, so a user who already denied (or
+        // is restricted) is never asked again on every launch — the beacon is
+        // a wake-up hint, and mDNS still carries Quick Share without it.
+        let authorization = unsafe { CBManager::authorization_class() };
+        if authorization == CBManagerAuthorization::Denied
+            || authorization == CBManagerAuthorization::Restricted
+        {
+            return Err(anyhow!(
+                "Bluetooth access is denied for OpenDrop; leaving the BLE beacon off"
+            ));
+        }
+
         let delegate = Delegate::new();
         let queue = DispatchQueue::new("com.opendrop.quickshare.ble", None);
         let manager = unsafe {
