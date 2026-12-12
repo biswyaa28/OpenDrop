@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   Bell,
   Check,
+  ChevronDown,
   Clipboard,
   Download,
   FolderOpen,
@@ -11,10 +12,10 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  SlidersHorizontal,
   Smartphone,
   Volume2,
   Vibrate,
-  Wifi,
   Zap,
 } from "lucide-react";
 import type { AppSettings } from "../types";
@@ -55,6 +56,8 @@ interface SwitchRowProps {
   icon: React.ReactNode;
   checked: boolean;
   badge?: string;
+  /** Optional second line: what the switch actually does. */
+  hint?: string;
   onChange: (checked: boolean) => void;
 }
 
@@ -63,6 +66,7 @@ function SwitchRow({
   icon,
   checked,
   badge,
+  hint,
   onChange,
 }: SwitchRowProps) {
   return (
@@ -75,9 +79,63 @@ function SwitchRow({
           {title}
           {badge && <span className="soft-badge">{badge}</span>}
         </span>
+        {hint && <span className="setting-hint">{hint}</span>}
       </div>
       <M3Switch checked={checked} onChange={onChange} label={title} />
     </div>
+  );
+}
+
+interface SettingsSectionProps {
+  icon: React.ReactNode;
+  title: string;
+  /** One-line state shown in the collapsed header. */
+  summary: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}
+
+/**
+ * One collapsible Preferences section.
+ *
+ * The flat list had eleven rows and no grouping, which made the page hard to
+ * scan. Each section now collapses to a single line that still reports its own
+ * state in `summary`, so nothing is hidden behind a click except the controls.
+ */
+function SettingsSection({
+  icon,
+  title,
+  summary,
+  defaultOpen = false,
+  children,
+}: SettingsSectionProps) {
+  const [open, setOpen] = useState(defaultOpen);
+  const bodyId = useId();
+
+  return (
+    <section className={`m3-card settings-section ${open ? "is-open" : ""}`}>
+      <button
+        type="button"
+        className="settings-section-toggle"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="setting-icon" aria-hidden>
+          {icon}
+        </span>
+        <span className="settings-section-copy">
+          <span className="settings-section-title">{title}</span>
+          <span className="setting-hint">{summary}</span>
+        </span>
+        <ChevronDown size={16} className="settings-section-chevron" aria-hidden />
+      </button>
+      {open && (
+        <div className="settings-section-body" id={bodyId}>
+          {children}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -89,11 +147,10 @@ export default function StudioView({
   onError,
 }: StudioViewProps) {
   const [deviceName, setDeviceName] = useState(settings?.device_name ?? "");
-  const [relayTouched, setRelayTouched] = useState(false);
   const [notificationAccess, setNotificationAccess] = useState(false);
   const [galleryAutoSave, setGalleryAutoSave] = useState(isGalleryAutoSaveEnabled);
-  // Opt-in live capture. Persisted in localStorage by the shared store and
-  // mirrored into Rust/Android by App.tsx.
+  // Live capture mirrors `settings.clipboard_sync` through the shared store;
+  // App.tsx reconciles it, so this is a read-only view of the same switch.
   const liveClipboard = useLiveClipboardSync();
   // Android hands the picker back content:// URIs, which are not usable as a
   // filesystem download directory. Received files go to Download/OpenDrop.
@@ -131,6 +188,21 @@ export default function StudioView({
 
   const dirtyName =
     deviceName.trim().length > 0 && deviceName.trim() !== settings.device_name;
+
+  // Collapsed-section summaries: each header still reports its own state so a
+  // closed dropdown never hides whether a feature is on.
+  const clipboardSummary = settings.clipboard_sync
+    ? `On · ${liveClipboard.scope === "all" ? "all discovered peers" : "paired devices"}`
+    : "Off";
+  const sharingSummary = [
+    ...(androidDownloads
+      ? []
+      : [settings.quick_share_enabled ? "Quick Share on" : "Quick Share off"]),
+    settings.auto_accept_trusted ? "Auto-accept on" : "Auto-accept off",
+  ].join(" · ");
+  const soundSummary = `Sounds ${settings.sound_effects ? "on" : "off"} · Haptics ${
+    settings.haptics ? "on" : "off"
+  }`;
 
   function saveName() {
     if (!dirtyName) return;
@@ -221,101 +293,93 @@ export default function StudioView({
       </section>
 
 
-      <section className="m3-card preferences-panel">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <Smartphone size={18} aria-hidden />
-            <h2>Preferences</h2>
+      <div className="settings-group">
+        <div className="settings-group-heading">
+          <SlidersHorizontal size={16} aria-hidden />
+          <h2>Preferences</h2>
+        </div>
+
+        <SettingsSection
+          icon={<Smartphone size={16} />}
+          title="General"
+          summary={deviceName.trim() || "Unnamed device"}
+          defaultOpen
+        >
+          <div className="field-row">
+            <label className="m3-field">
+              <span className="m3-field-label">Device Name</span>
+              <input
+                className="m3-input"
+                value={deviceName}
+                maxLength={64}
+                onChange={(event) => setDeviceName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") saveName();
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="m3-button m3-button-filled"
+              onClick={saveName}
+              disabled={!dirtyName}
+            >
+              <Save size={15} />
+              Save
+            </button>
           </div>
-        </div>
 
-        <div className="field-row">
-          <label className="m3-field">
-            <span className="m3-field-label">Device Name</span>
-            <input
-              className="m3-input"
-              value={deviceName}
-              maxLength={64}
-              onChange={(event) => setDeviceName(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") saveName();
-              }}
-            />
-          </label>
-          <button
-            type="button"
-            className="m3-button m3-button-filled"
-            onClick={saveName}
-            disabled={!dirtyName}
-          >
-            <Save size={15} />
-            Save
-          </button>
-        </div>
-
-        <div className="download-row">
-          <FolderOpen size={18} />
-          <div className="download-copy">
-            <span className="m3-field-label">Download Folder</span>
-            <code title={settings.download_dir ?? undefined}>
-              {androidDownloads
-                ? "Download/OpenDrop (managed by Android)"
-                : (settings.download_dir ?? "System Downloads")}
-            </code>
+          <div className="download-row">
+            <FolderOpen size={18} />
+            <div className="download-copy">
+              <span className="m3-field-label">Download Folder</span>
+              <code title={settings.download_dir ?? undefined}>
+                {androidDownloads
+                  ? "Download/OpenDrop (managed by Android)"
+                  : (settings.download_dir ?? "System Downloads")}
+              </code>
+            </div>
+            <button
+              type="button"
+              className="m3-button m3-button-outlined"
+              onClick={() => void changeDownloadFolder()}
+              disabled={androidDownloads}
+              title={
+                androidDownloads
+                  ? "Android manages the public download folder"
+                  : "Choose the folder received files are saved to"
+              }
+            >
+              {androidDownloads ? "Managed" : "Change"}
+            </button>
           </div>
-          <button
-            type="button"
-            className="m3-button m3-button-outlined"
-            onClick={() => void changeDownloadFolder()}
-            disabled={androidDownloads}
-            title={
-              androidDownloads
-                ? "Android manages the public download folder"
-                : "Choose the folder received files are saved to"
-            }
-          >
-            {androidDownloads ? "Managed" : "Change"}
-          </button>
-        </div>
 
-        <div className="setting-list">
-          <SwitchRow
-            icon={<ShieldIcon />}
-            title="Auto-Accept"
-            checked={settings.auto_accept_trusted}
-            onChange={(value) => onSave({ auto_accept_trusted: value })}
-          />
-          {!androidDownloads && (
+        </SettingsSection>
+
+        <SettingsSection
+          icon={<Clipboard size={16} />}
+          title="Clipboard"
+          summary={clipboardSummary}
+        >
+          <div className="setting-list">
             <SwitchRow
-              icon={<Smartphone size={16} />}
-              title="Quick Share"
-              checked={settings.quick_share_enabled}
-              onChange={(value) => onSave({ quick_share_enabled: value })}
+              icon={<Clipboard size={16} />}
+              title="Clipboard Sync"
+              checked={settings.clipboard_sync}
+              hint="Copy on one device, paste on another automatically."
+              onChange={(value) => onSave({ clipboard_sync: value })}
             />
-          )}
-          <SwitchRow
-            icon={<Clipboard size={16} />}
-            title="Clipboard Sync"
-            checked={settings.clipboard_sync}
-            onChange={(value) => onSave({ clipboard_sync: value })}
-          />
-          <SwitchRow
-            icon={<Clipboard size={16} />}
-            title="Live Clipboard Sync"
-            checked={liveClipboard.enabled}
-            badge={liveClipboard.enabled ? "Live" : undefined}
-            onChange={liveClipboard.setEnabled}
-          />
-          {liveClipboard.enabled && (
+          </div>
+          {settings.clipboard_sync && (
             <div className="control-block live-clipboard-scope">
               <div className="control-label">
                 <span className="setting-icon" aria-hidden>
                   <Clipboard size={16} />
                 </span>
                 <div>
-                  <strong>Live Sync Scope</strong>
+                  <strong>Sync Scope</strong>
                   <span className="setting-hint">
-                    Automatic clipboard capture only while this app is active.
+                    Who receives an automatic clipboard capture.
                   </span>
                 </div>
               </div>
@@ -325,46 +389,92 @@ export default function StudioView({
                 onChange={(value) =>
                   liveClipboard.setScope(value as ClipboardSyncScope)
                 }
-                ariaLabel="Live clipboard sync scope"
+                ariaLabel="Clipboard sync scope"
               />
             </div>
           )}
-          <SwitchRow
-            icon={<Bell size={16} />}
-            title="Notification Mirroring"
-            checked={settings.notification_sync}
-            onChange={(value) => onSave({ notification_sync: value })}
-          />
-          <SwitchRow
-            icon={<Wifi size={16} />}
-            title="Relay Fallback"
-            checked={settings.allow_relay_fallback}
-            badge={relayTouched ? "Restart" : undefined}
-            onChange={(value) => {
-              setRelayTouched(true);
-              onSave({ allow_relay_fallback: value });
-            }}
-          />
-          <SwitchRow
-            icon={<Zap size={16} />}
-            title="Telemetry Pill"
-            checked={settings.show_telemetry}
-            onChange={(value) => onSave({ show_telemetry: value })}
-          />
-          <SwitchRow
-            icon={<Volume2 size={16} />}
-            title="UI Sounds"
-            checked={settings.sound_effects}
-            onChange={(value) => onSave({ sound_effects: value })}
-          />
-          <SwitchRow
-            icon={<Vibrate size={16} />}
-            title="Haptic Feedback"
-            checked={settings.haptics}
-            onChange={(value) => onSave({ haptics: value })}
-          />
-        </div>
-      </section>
+        </SettingsSection>
+
+        <SettingsSection
+          icon={<ShieldIcon />}
+          title="Sharing"
+          summary={sharingSummary}
+        >
+          <div className="setting-list">
+            <SwitchRow
+              icon={<ShieldIcon />}
+              title="Auto-Accept Trusted Devices"
+              checked={settings.auto_accept_trusted}
+              hint="Skip the accept prompt for a device already paired here."
+              onChange={(value) => onSave({ auto_accept_trusted: value })}
+            />
+            {!androidDownloads && (
+              <SwitchRow
+                icon={<Smartphone size={16} />}
+                title="Quick Share"
+                checked={settings.quick_share_enabled}
+                hint="Show up in Android's nearby share sheet."
+                onChange={(value) => onSave({ quick_share_enabled: value })}
+              />
+            )}
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          icon={<Bell size={16} />}
+          title="Notifications"
+          summary={settings.notification_sync ? "Mirroring on" : "Mirroring off"}
+        >
+          <div className="setting-list">
+            <SwitchRow
+              icon={<Bell size={16} />}
+              title="Notification Mirroring"
+              hint="Show phone notifications on paired desktops."
+              checked={settings.notification_sync}
+              onChange={(value) => onSave({ notification_sync: value })}
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          icon={<Volume2 size={16} />}
+          title="Sound & Haptics"
+          summary={soundSummary}
+        >
+          <div className="setting-list">
+            <SwitchRow
+              icon={<Volume2 size={16} />}
+              title="UI Sounds"
+              checked={settings.sound_effects}
+              hint="Short tone when a transfer starts or finishes."
+              onChange={(value) => onSave({ sound_effects: value })}
+            />
+            <SwitchRow
+              icon={<Vibrate size={16} />}
+              title="Haptic Feedback"
+              checked={settings.haptics}
+              hint="Vibrate on taps and transfer events."
+              onChange={(value) => onSave({ haptics: value })}
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          icon={<Zap size={16} />}
+          title="Interface"
+          summary={settings.show_telemetry ? "Status pill visible" : "Status pill hidden"}
+        >
+          <div className="setting-list">
+            <SwitchRow
+              icon={<Zap size={16} />}
+              title="Telemetry Pill"
+              checked={settings.show_telemetry}
+              hint="Show the live connection-state chip in the header."
+              onChange={(value) => onSave({ show_telemetry: value })}
+            />
+          </div>
+        </SettingsSection>
+      </div>
 
       {androidDownloads && (
         <section className="m3-card android-sync-card">

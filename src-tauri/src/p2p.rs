@@ -27,7 +27,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{StreamExt, stream};
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr,
+    Endpoint, EndpointAddr, EndpointId, TransportAddr,
     address_lookup::memory::MemoryLookup,
     endpoint::{Connection, RecvStream, SendStream, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
@@ -1042,15 +1042,14 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
     // path alive for longer than that window.
     let transport = crate::transport::build(CONGESTION_CONTROLLER)
         .context("building the QUIC transport configuration")?;
-    let mut builder = Endpoint::builder(presets::N0)
+    // Relay fallback is always on: two devices behind symmetric NATs or on
+    // different networks still connect through the public iroh relays. It used
+    // to be a user toggle, but a stalled "connecting forever" transfer is a
+    // worse outcome than the extra hop, so it is not configurable any more.
+    let builder = Endpoint::builder(presets::N0)
         .secret_key(secret_key)
         .address_lookup(address_lookup.clone())
         .transport_config(transport);
-    if !settings.allow_relay_fallback {
-        // Direct QUIC + LAN only. N0 DNS/Pkarr address lookup remains enabled,
-        // but no encrypted traffic falls back to the public relays.
-        builder = builder.relay_mode(RelayMode::Disabled);
-    }
     let endpoint = builder.bind().await.context("binding iroh endpoint")?;
 
     // `FsStore::load` leaves garbage collection disabled. Enable a periodic

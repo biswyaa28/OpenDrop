@@ -22,13 +22,14 @@ export interface AppSettings {
   surface_style: string;
   mono_font: boolean;
   auto_accept_trusted: boolean;
-  allow_relay_fallback: boolean;
   show_telemetry: boolean;
   sound_effects: boolean;
   haptics: boolean;
   download_dir: string | null;
   quick_share_enabled: boolean;
-  /** Mirror the OS clipboard across paired devices. */
+  /** Mirror the OS clipboard across paired devices, including automatic
+   * capture while the app is in the foreground. Single switch: it gates both
+   * the inbound write path and the outbound watcher. */
   clipboard_sync: boolean;
   /** Keep recent synced clips on disk so the Clipboard view survives restarts. */
   clipboard_history_persist: boolean;

@@ -1,11 +1,14 @@
 /**
- * Opt-in live clipboard sync preference.
+ * Live clipboard capture preference.
  *
- * The switch is intentionally *not* part of `settings.json`: Phase 4 stores it
- * in `localStorage` so both views and `App.tsx` share one persisted source of
- * truth without a settings round-trip. The backend is told about changes (and
- * told again on every launch) so the desktop watcher and the Android shell can
- * act on the same values.
+ * This store is a *mirror* of `AppSettings::clipboard_sync`, not a separate
+ * option. Clipboard sync is one user-facing switch that does both jobs: it
+ * accepts clips sent by a peer and it captures local copies automatically
+ * while the app is in the foreground. `App.tsx` reconciles this store from
+ * `settings.clipboard_sync`, so localStorage is only a cache that lets the
+ * watcher and the Android shell start before `get_settings` resolves.
+ *
+ * Nothing is captured while the switch is off.
  */
 
 import { useSyncExternalStore } from "react";
@@ -17,7 +20,7 @@ const SCOPE_KEY = "opendrop:live-clipboard-scope";
 const CHANGE_EVENT = "opendrop-live-clipboard-changed";
 
 export interface LiveClipboardConfig {
-  /** Default `false`: nothing is captured until the user opts in. */
+  /** Mirrors `settings.clipboard_sync`; `false` until settings load. */
   enabled: boolean;
   /** Default `"paired"`; `"all"` adds discovered OpenDrop peers. */
   scope: ClipboardSyncScope;

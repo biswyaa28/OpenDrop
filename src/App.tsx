@@ -292,6 +292,17 @@ export default function App() {
     transfersRef.current = transfers;
   }, [transfers]);
 
+  // Clipboard sync is a single user-facing switch: `settings.clipboard_sync`
+  // is the source of truth and this store is its mirror. Reconciling here (and
+  // not in the view) means a toggle from Settings, the Clipboard tab or a
+  // settings file edited by hand all end up in the same runtime state.
+  useEffect(() => {
+    if (!settings) return;
+    if (liveClipboard.enabled !== settings.clipboard_sync) {
+      liveClipboard.setEnabled(settings.clipboard_sync);
+    }
+  }, [settings?.clipboard_sync]);
+
   // Restore/refresh the live-sync preference in both native runtimes. Running
   // it on every change keeps the Rust watcher, the Android listener and the UI
   // in lockstep; running it on mount restores what localStorage saved.

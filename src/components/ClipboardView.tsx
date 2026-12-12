@@ -8,7 +8,6 @@ import {
   Check,
   ClipboardList,
   Copy,
-  RefreshCw,
   Save,
   Timer,
   Trash2,
@@ -156,9 +155,6 @@ export default function ClipboardView({
             <span className={`soft-badge ${settings.clipboard_sync ? "is-on" : ""}`}>
               {settings.clipboard_sync ? "Sync on" : "Sync off"}
             </span>
-            <span className={`soft-badge ${liveClipboard.enabled ? "is-on" : ""}`}>
-              {liveClipboard.enabled ? "Live" : "Live off"}
-            </span>
           </div>
         </div>
 
@@ -169,6 +165,9 @@ export default function ClipboardView({
             </span>
             <div className="setting-copy">
               <span className="setting-title">Clipboard Sync</span>
+              <span className="setting-hint">
+                Copy on one device, paste on another automatically.
+              </span>
             </div>
             <M3Switch
               checked={settings.clipboard_sync}
@@ -176,23 +175,7 @@ export default function ClipboardView({
               label="Clipboard Sync"
             />
           </div>
-          <div className="setting-row">
-            <span className="setting-icon" aria-hidden>
-              <RefreshCw size={16} />
-            </span>
-            <div className="setting-copy">
-              <span className="setting-title">Live Clipboard Sync</span>
-              <span className="setting-hint">
-                Capture local copies automatically while the app is active.
-              </span>
-            </div>
-            <M3Switch
-              checked={liveClipboard.enabled}
-              onChange={liveClipboard.setEnabled}
-              label="Live Clipboard Sync"
-            />
-          </div>
-          {liveClipboard.enabled && (
+          {settings.clipboard_sync && (
             <div className="control-block live-clipboard-scope">
               <SegmentedControl
                 options={LIVE_SCOPE_OPTIONS}
@@ -200,7 +183,7 @@ export default function ClipboardView({
                 onChange={(value) =>
                   liveClipboard.setScope(value as ClipboardSyncScope)
                 }
-                ariaLabel="Live clipboard sync scope"
+                ariaLabel="Clipboard sync scope"
               />
             </div>
           )}
