@@ -1,3 +1,8 @@
+/* Hallmark · redesign: restyle · scope: app · built: the project
+   critique: the default theme set `--shadow-card: none`, so 53 hairline
+   borders were doing the work of elevation; surfaces now float on a ring plus
+   a two-layer shadow and the hairlines drop to 8% ink. Layout is untouched. */
+
 @import "tailwindcss";
 
 /* ==========================================================================
@@ -43,7 +48,12 @@
   --ink-primary: #141414;
   --ink-secondary: #454545;
   --ink-muted: #585858;
-  --border-hairline: #858585;
+  /* No drawn outlines. Every edge is a 1px ring at a low alpha of the ink,
+     which reads as a border without the wireframe look. Rising contrast
+     preferences turn it back up (see the media queries below the themes).
+     color-mix follows the sheet's existing floor (see the header backdrop). */
+  --edge-ring-color: color-mix(in srgb, var(--ink-primary) 9%, transparent);
+  --border-hairline: var(--edge-ring-color);
   --accent-fill: #141414;
   --accent-ink: #f4f4f4;
   /* Short aliases kept so every surface rule keeps working unchanged. */
@@ -57,8 +67,13 @@
   --accent-softer: rgba(20, 20, 20, 0.035);
   --shadow-color: rgba(20, 20, 20, 0.1);
   --shadow-strong: rgba(20, 20, 20, 0.22);
-  --shadow-card: 0 1px 1px var(--shadow-color),
-    0 24px 48px -38px var(--shadow-strong);
+  /* Elevation: a 1px contact shadow for the edge plus a wide ambient one for
+     the lift. The ring rides first so a shadowed surface still has an edge to
+     sit against, which is what the old 1.5px border was doing. */
+  --elev-1: 0 1px 2px var(--shadow-color), 0 12px 28px -22px var(--shadow-strong);
+  --elev-2: 0 2px 5px var(--shadow-color),
+    0 26px 56px -30px var(--shadow-strong);
+  --shadow-card: 0 0 0 1px var(--edge-ring-color), var(--elev-1);
   --scrim: rgba(20, 20, 20, 0.45);
 
   --tonal-border: var(--outline);
@@ -74,7 +89,8 @@
 
   --card-bg: var(--surface-1);
   --card-border-color: var(--tonal-border);
-  --card-border-width: var(--theme-border-width);
+  /* Cards carry no drawn outline; `--card-shadow` opens with the ring. */
+  --card-border-width: 0;
   --card-shadow: var(--shadow-card);
 
   color-scheme: light;
@@ -85,9 +101,10 @@
   color-scheme: light;
   --theme-border-width: 1.5px;
   --tonal-border: var(--outline);
-  /* Paper is matte: geometry and hairlines carry the elevation. */
-  --shadow-card: none;
-  --shadow-strong: transparent;
+  /* Paper is matte: the cast shadow stays shallow and the ring does the
+     separating. This used to read `--shadow-card: none`, which is exactly the
+     setting that left every surface outlined and no surface lifted. */
+  --edge-ring-color: color-mix(in srgb, var(--ink-primary) 8%, transparent);
 }
 
 [data-theme="oled"] {
@@ -99,7 +116,9 @@
   --ink-primary: #f5f5f5;
   --ink-secondary: #bdbdbd;
   --ink-muted: #8a8a8a;
-  --border-hairline: #696969;
+  /* True black absorbs a cast shadow, so the ring carries the whole edge and
+     it has to sit a little stronger here than on the other themes. */
+  --edge-ring-color: color-mix(in srgb, var(--ink-primary) 14%, transparent);
   --accent-fill: #f5f5f5;
   --accent-ink: #000000;
   --outline-soft: #1d1d1d;
@@ -112,6 +131,8 @@
 
   --tonal-border: var(--outline);
   --theme-border-width: 1px;
+  /* Nothing to cast onto pure black: the ring is the entire edge. */
+  --shadow-card: 0 0 0 1px var(--edge-ring-color);
 }
 
 [data-theme="graphite"] {
@@ -123,7 +144,7 @@
   --ink-primary: #e4e4e4;
   --ink-secondary: #c0c0c0;
   --ink-muted: #9a9a9a;
-  --border-hairline: #6d6d6d;
+  --edge-ring-color: color-mix(in srgb, var(--ink-primary) 12%, transparent);
   --accent-fill: #e4e4e4;
   --accent-ink: #181818;
   --outline-soft: #2e2e2e;
@@ -136,6 +157,38 @@
 
   --tonal-border: var(--outline);
   --theme-border-width: 1px;
+}
+
+/* Platform and preference overrides for the elevation system.
+   -----------------------------------------------------------------
+   Touch: a wide box-shadow on every card is a per-frame blur in the Android
+   WebView while a list scrolls, and a Material surface marks height with a
+   tone step rather than a cast shadow. The ring and the surface tone carry it
+   there. Desktop keeps the full two-layer shadow, which is how macOS draws
+   surfaces.
+
+   Increased contrast: an 8% ring is decoration to a normal eye and invisible
+   to a low-vision one, so the system setting turns it back up. This block sits
+   after the theme blocks on purpose: equal specificity, later in the file wins. */
+
+@media (pointer: coarse) {
+  :root,
+  [data-theme="paper"],
+  [data-theme="graphite"],
+  [data-theme="oled"] {
+    --shadow-card: 0 0 0 1px var(--edge-ring-color);
+    --elev-1: 0 0 0 1px var(--edge-ring-color);
+    --elev-2: 0 2px 8px -4px var(--shadow-strong);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  [data-theme="paper"],
+  [data-theme="graphite"],
+  [data-theme="oled"] {
+    --edge-ring-color: color-mix(in srgb, var(--ink-primary) 32%, transparent);
+  }
 }
 
 /* ==========================================================================
@@ -1117,7 +1170,10 @@ code {
   gap: 13px;
   margin-top: 14px;
   padding: clamp(16px, 3vw, 24px);
-  border: var(--theme-border-width) dashed var(--outline);
+  /* The dashed edge IS the affordance here, so it keeps more ink than the
+     decorative hairlines around it. */
+  border: var(--theme-border-width) dashed
+    color-mix(in srgb, var(--ink-primary) 26%, transparent);
   border-radius: var(--radius-md);
   background: var(--accent-softer);
   transition: border-color 0.2s ease, background-color 0.2s ease,
@@ -2191,6 +2247,114 @@ code {
   line-height: 1.35;
 }
 
+/* --- Preferences accordion ------------------------------------------------
+   Eleven flat rows in one card read as an unscannable wall. Each group is now
+   its own dropdown card, and the closed header still reports the group's
+   state, so collapsing never hides whether something is on. */
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-group-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 2px;
+  padding: 0 2px;
+}
+
+.settings-group-heading > svg {
+  flex: none;
+  color: var(--ink-secondary);
+}
+
+.settings-group-heading h2 {
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.settings-section {
+  padding: 0;
+  overflow: hidden;
+}
+
+.settings-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.18s ease;
+}
+
+.settings-section-toggle:hover {
+  background: var(--surface-2);
+}
+
+.settings-section-toggle:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: -2px;
+}
+
+.settings-section-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.settings-section-title {
+  color: var(--ink-primary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.settings-section-chevron {
+  flex: none;
+  color: var(--ink-muted);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-section.is-open .settings-section-chevron {
+  transform: rotate(180deg);
+}
+
+.settings-section-body {
+  padding: 0 16px 16px;
+  animation: settings-section-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Rows already own their spacing; drop the trailing margin of the last one so
+   the card bottom padding stays even. */
+.settings-section-body > :last-child {
+  margin-bottom: 0;
+}
+
+@keyframes settings-section-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .live-clipboard-scope {
   gap: 10px;
 }
@@ -2491,7 +2655,7 @@ code {
   align-items: flex-start;
   gap: 8px;
   padding: 14px 16px;
-  border: var(--theme-border-width) solid var(--ink-primary);
+  border: 1px solid var(--edge-ring-color);
   border-radius: var(--radius-md);
   background: var(--canvas);
   color: var(--ink-primary);
@@ -2691,7 +2855,7 @@ code {
   bottom: calc(92px + env(safe-area-inset-bottom, 0px));
   z-index: 55;
   padding: 10px 12px;
-  border: var(--theme-border-width) solid var(--ink-primary);
+  border: 1px solid var(--edge-ring-color);
   border-radius: var(--radius-md);
   background: var(--surface-1);
   box-shadow: 0 22px 50px -26px var(--shadow-strong);
@@ -2867,7 +3031,7 @@ code {
   align-items: flex-start;
   gap: 8px;
   padding: 9px 10px;
-  border: var(--theme-border-width) solid var(--ink-primary);
+  border: 1px solid var(--edge-ring-color);
   border-radius: var(--radius-md);
   background: var(--canvas);
   box-shadow: 0 18px 40px -26px var(--shadow-strong);
@@ -4022,7 +4186,7 @@ code {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: var(--theme-border-width) solid var(--ink-primary);
+  border: 1px solid var(--edge-ring-color);
   border-radius: var(--radius-md);
   background: var(--surface-1);
   box-shadow: 0 22px 50px -26px var(--shadow-strong);
@@ -4117,7 +4281,7 @@ code {
   align-items: center;
   gap: 9px;
   padding: 14px 12px;
-  border: var(--theme-border-width) solid var(--ink-primary);
+  border: 1px solid var(--edge-ring-color);
   border-radius: var(--radius-md);
   background: var(--surface-1);
   text-align: center;
