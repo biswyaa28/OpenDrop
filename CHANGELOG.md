@@ -8,6 +8,29 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- Surfaces no longer carry drawn outlines. Every edge is now a 1px ring at
+  8–14% of the ink plus a two-layer shadow (contact + ambient), so cards read
+  as floating panels instead of wireframe boxes. The old hairlines were a
+  single mid-grey `#858585` on 53 rules; they inherit `--edge-ring-color` now.
+- The default Paper theme used to set `--shadow-card: none` and let geometry
+  and hairlines carry elevation, which is what made the app look cluttered.
+  It now casts a shallow shadow like the other themes.
+- Elevation degrades per platform: touch targets drop the cast shadow and keep
+  the ring (Material marks height with tone, and a per-card blur is a per-frame
+  cost in the Android WebView), while desktop keeps the full shadow. macOS's
+  "Increase contrast" turns the ring up to 32%.
+- Clipboard sync is one switch again. "Live Clipboard Sync" was a second
+  toggle for the same feature, so it is merged into **Clipboard Sync**:
+  enabling it both accepts clips sent by a peer and captures local copies
+  automatically while the app is in the foreground. The scope selector
+  (paired only / all discovered) still sits underneath it.
+  `settings.clipboard_sync` is the source of truth; the localStorage live-
+  capture store is now a mirror that `App.tsx` reconciles.
+- The Preferences tab is grouped into collapsible sections — General,
+  Clipboard, Sharing, Notifications, Sound & Haptics and Interface — instead
+  of one eleven-row list. Each collapsed header still shows its own state.
+- The relay fallback toggle is gone. Relays are always allowed, so a transfer
+  between two networks never sits at "connecting" with no way out.
 - `mdns-sd` 0.13 → 0.22 for both the iroh address lookup and Quick Share
   discovery, using the `ResolvedService` / `ScopedIp` API. This picks up the
   RFC 6762 fixes, including an out-of-bounds panic in HINFO parsing found by
@@ -15,6 +38,30 @@ All notable changes are recorded here. The format follows
 - First-party crypto is unified on the digest 0.11 generation (`sha2` 0.11,
   `hmac` 0.13, `hkdf` 0.13), removing the duplicate 0.10 stack that OpenDrop
   itself was pulling in. The remaining `sha2` 0.10 comes from Tauri's `wry`.
+
+### Fixed
+
+- macOS asked for Bluetooth permission again on every launch. The Quick Share
+  beacon allocated a `CBPeripheralManager` before reading the standing TCC
+  decision, and allocating one is what raises the prompt, so a denial was
+  never respected. The advertiser now reads `+[CBManager authorization]`
+  first and stays off when access is denied or restricted — mDNS still
+  carries Quick Share, so nothing is lost. Note that a *grant* is keyed to the
+  app's code signature: these builds are ad-hoc signed, so every rebuilt
+  binary is a new identity to TCC and asks once more. Run one copy of the app
+  and the grant sticks.
+- macOS menu bar showed a solid square instead of the OpenDrop mark. The tray
+  reused the app icon — a full-colour square plate — as a *template* image,
+  and macOS template images are drawn from their alpha channel alone, so the
+  plate flattened into a block. The menu bar now ships its own
+  `icons/tray-template.png`: the drop on a transparent background, 44px
+  (22pt at 2x), stroked at 2pt so it carries the same weight as the system's
+  own status items. Two tests guard the asset (decodes, square, transparent
+  corners), because a decode failure there aborts tray setup.
+- macOS: closing the window or quitting while it is in native fullscreen left
+  a black "OpenDrop" fullscreen Space on screen with nothing rendering into
+  it. Both paths now leave fullscreen first and let the animation finish
+  before the window is hidden or the process exits.
 
 ## [0.2.1] — 2026-12-11
 
