@@ -123,7 +123,7 @@ npm run tauri dev
 Run the full check suite (this is what CI runs):
 
 ```bash
-npm run check     # tsc --noEmit + cargo clippy -D warnings + cargo test --lib
+npm run check     # typecheck, vitest, cargo fmt --check, clippy -D warnings, cargo test
 npm run build     # production frontend bundle
 ```
 
@@ -142,8 +142,9 @@ no longer matches the previous release, and publishes the assets with a
 generated `latest.json`.
 
 ```bash
-# commit and push master first — the script builds whatever is on disk
-./scripts/release.sh 0.2.0
+# the script refuses a dirty tree or a branch behind origin, bumps every
+# version field, then commits and pushes the bump itself
+./scripts/release.sh 0.3.0
 ```
 
 GitHub Actions runs the same checks on every push, and `.github/workflows/release.yml`
