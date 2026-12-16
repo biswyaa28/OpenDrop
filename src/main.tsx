@@ -30,16 +30,13 @@ function UnsupportedWebView() {
         margin: 0,
         background: "#F4F3EF",
         color: "#141413",
-        fontFamily:
-          'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+        fontFamily: '"Geist", system-ui, sans-serif',
       }}
     >
       <div style={{ maxWidth: "34rem" }}>
         <p
           style={{
-            fontSize: "11px",
-            letterSpacing: "0.16em",
-            textTransform: "uppercase",
+            fontSize: "13px",
             margin: "0 0 12px",
           }}
         >

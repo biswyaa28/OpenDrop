@@ -27,7 +27,7 @@ export default function UpdateBanner({
   // macOS keeps the retry button after a failed download, so the phase stays
   // "available" while the error still has to be shown.
   const failed = phase === "error" || Boolean(error);
-  const installLabel = platform === "android" ? "Install Update" : "Install & Relaunch";
+  const installLabel = platform === "android" ? "Install update" : "Install and relaunch";
 
   const heading = failed
     ? "Update failed"

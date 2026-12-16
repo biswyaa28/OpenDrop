@@ -50,3 +50,17 @@ describe("resolveBackAction", () => {
     },
   );
 });
+
+describe("resolveBackAction with an open settings category", () => {
+  it("returns to the settings overview first", () => {
+    expect(resolveBackAction("settings", "send", false, true)).toBe("settings-home");
+  });
+
+  it("closes pairing before anything else", () => {
+    expect(resolveBackAction("settings", "send", true, true)).toBe("close-pair");
+  });
+
+  it("ignores the flag on other tabs", () => {
+    expect(resolveBackAction("activity", "send", false, true)).toBe("transfer");
+  });
+});

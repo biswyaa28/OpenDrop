@@ -25,7 +25,7 @@ export default function OfferModal({
 
   return (
     <Modal
-      title="Incoming Transfer"
+      title="Incoming transfer"
       variant="sheet"
       onClose={() => {
         if (!responding) onDecline();
@@ -60,7 +60,7 @@ export default function OfferModal({
         <div>
           <strong>{offer.sender_name}</strong>
           <span>
-            {osLabel(offer.sender_os)} · {formatBytes(offer.total_size)}
+            {osLabel(offer.sender_os)} · <span className="mono">{formatBytes(offer.total_size)}</span>
           </span>
         </div>
         <span className="offer-trust">
@@ -88,7 +88,7 @@ export default function OfferModal({
           </span>
         )}
         <span>
-          <strong>{formatBytes(offer.total_size)}</strong>
+          <strong className="mono">{formatBytes(offer.total_size)}</strong>
           <small>total size</small>
         </span>
       </div>
@@ -104,7 +104,7 @@ export default function OfferModal({
               <span className="offer-item-name" title={item.relative_path}>
                 {item.relative_path}
               </span>
-              <span className="offer-item-size">{formatBytes(item.size)}</span>
+              <span className="offer-item-size mono">{formatBytes(item.size)}</span>
             </div>
           );
         })}

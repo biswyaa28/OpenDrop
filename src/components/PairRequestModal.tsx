@@ -40,7 +40,7 @@ export default function PairRequestModal({
 
   return (
     <Modal
-      title="Pairing Request"
+      title="Pairing request"
       variant="sheet"
       onClose={() => {
         if (!responding) onDecline();
