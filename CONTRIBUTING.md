@@ -80,10 +80,14 @@ Maintainers only.
 
 The script requires a clean, up-to-date `master`, bumps all six version fields,
 commits and pushes the bump, builds and signs both platforms, compares the APK
-certificate against the previous release, and publishes the assets with a
-generated `latest.json`. A `v*` tag also triggers the Release workflow; the
-workflow skips when the release already ships assets, so the two paths do not
-race.
+certificate against the previous release, mirrors the artifacts on Cloudflare
+Pages (`opendrop-downloads`), and publishes the assets with a generated
+`latest.json`. Local releases need `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` in the environment or `~/.tauri/opendrop.env`. A `v*`
+tag also triggers the Release workflow; the workflow skips when the release
+already ships assets, so the two paths do not race. The website deploys to the
+`opendrop-app` Pages project through `.github/workflows/pages.yml`; both
+workflows read the same two repository secrets.
 
 ## Licence
 

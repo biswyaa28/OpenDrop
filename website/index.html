@@ -9,15 +9,15 @@
 <meta property="og:type" content="website">
 <meta property="og:title" content="OpenDrop — Your files. Your device. Zero cloud.">
 <meta property="og:description" content="A free, open-source peer-to-peer drop for macOS and Android. Files and clipboard travel device-to-device over an encrypted QUIC link.">
-<meta property="og:url" content="https://opendrop-biswyaa.vercel.app/">
+<meta property="og:url" content="https://opendrop-app.pages.dev/">
 <meta property="og:site_name" content="OpenDrop">
-<meta property="og:image" content="https://opendrop-biswyaa.vercel.app/og-image.png">
+<meta property="og:image" content="https://opendrop-app.pages.dev/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="OpenDrop wordmark on a graphite background">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://opendrop-biswyaa.vercel.app/og-image.png">
-<link rel="canonical" href="https://opendrop-biswyaa.vercel.app/">
+<meta name="twitter:image" content="https://opendrop-app.pages.dev/og-image.png">
+<link rel="canonical" href="https://opendrop-app.pages.dev/">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
@@ -2572,9 +2572,24 @@ else heroIn();
 
   var API = 'https://api.github.com/repos/biswyaa28/OpenDrop/releases/latest';
   var CDN = 'https://github.com/biswyaa28/OpenDrop/releases/download/';
+  var PAGES = 'https://opendrop-downloads.pages.dev/v';
+  var MIRROR_SINCE = 'v0.3.0';
   var ASSETS = { macos: '-macos-arm64.dmg', android: '-android-arm64.apk' };
 
   function mb(bytes) { return (bytes / 1000000).toFixed(1) + ' MB'; }
+
+  /* v0.3.0 shipped before the Cloudflare Pages mirror existed; releases
+     newer than it are deployed to both GitHub and Pages, and Pages is the
+     fast path for browser downloads. */
+  function hasMirror(tag) {
+    var a = String(tag).replace(/^v/i, '').split('.').map(Number);
+    var b = MIRROR_SINCE.replace(/^v/i, '').split('.').map(Number);
+    for (var i = 0; i < 3; i++) {
+      var x = a[i] || 0, y = b[i] || 0;
+      if (x !== y) return x > y;
+    }
+    return false;
+  }
 
   function pick(assets, suffix) {
     for (var i = 0; i < assets.length; i++) {
@@ -2594,7 +2609,12 @@ else heroIn();
 
       var link = document.querySelector('[data-dl-asset="' + key + '"]');
       if (link) {
-        link.setAttribute('href', asset.browser_download_url || CDN + tag + '/' + asset.name);
+        link.setAttribute(
+          'href',
+          hasMirror(tag)
+            ? PAGES + tag + '/' + asset.name
+            : (asset.browser_download_url || CDN + tag + '/' + asset.name)
+        );
       }
 
       var size = document.querySelector('[data-dl-size="' + key + '"]');

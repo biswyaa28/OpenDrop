@@ -4,8 +4,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 #
 #   ./scripts/release.sh 0.3.0
 #
-# Requires: node, npx (Tauri CLI), gh (authenticated), the updater private key
-# at ~/.tauri/opendrop.key, and src-tauri/gen/android/keystore.properties.
+# Requires: node, npx (Tauri CLI), gh (authenticated), curl, the updater private
+# key at ~/.tauri/opendrop.key, src-tauri/gen/android/keystore.properties, and
+# Cloudflare Pages credentials (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID).
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -49,7 +50,13 @@ OUT_DIR="/tmp/opendrop-release"
 KEY_PATH="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/opendrop.key}"
 NOTES="${RELEASE_NOTES:-OpenDrop ${VERSION}}"
 
-for command in node npx gh; do
+# Release binaries and the website live in separate Pages projects so a
+# release deploy never overwrites the landing page.
+PAGES_DOWNLOADS_PROJECT="opendrop-downloads"
+PAGES_BRANCH="master"
+CDN_BASE="https://opendrop-downloads.pages.dev"
+
+for command in node npx gh curl; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "error: '$command' is required but was not found on PATH" >&2
     exit 1
@@ -80,10 +87,20 @@ if [[ ! -f "$KEYSTORE_FILE" ]]; then
   exit 1
 fi
 
-# Optional shell file holding TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+# Optional shell file holding TAURI_SIGNING_PRIVATE_KEY_PASSWORD and, for
+# local releases, the Cloudflare Pages credentials.
 if [[ -f "$HOME/.tauri/opendrop.env" ]]; then
   # shellcheck disable=SC1090
   source "$HOME/.tauri/opendrop.env"
+fi
+
+# Fail before the version bump commit and multi-minute build if the mirror
+# cannot be published. The release manifest points at Cloudflare Pages URLs.
+if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+  echo "error: Cloudflare Pages credentials are required to publish release downloads." >&2
+  echo "       set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in the environment" >&2
+  echo "       (or ~/.tauri/opendrop.env); the token needs Account > Cloudflare Pages > Edit." >&2
+  exit 1
 fi
 
 export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_PATH")"
@@ -296,6 +313,7 @@ APK_NAME="OpenDrop-v${VERSION}-android-arm64.apk"
 
 cp "$DMG" "$OUT_DIR/$DMG_NAME"
 cp "$APP_TAR" "$OUT_DIR/OpenDrop.app.tar.gz"
+cp "$APP_SIG" "$OUT_DIR/OpenDrop.app.tar.gz.sig"
 cp "$APK" "$OUT_DIR/$APK_NAME"
 
 sha256_of() {
@@ -344,7 +362,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const version = process.env.VERSION;
-const base = `https://github.com/biswyaa28/OpenDrop/releases/download/v${version}`;
+const githubBase = `https://github.com/biswyaa28/OpenDrop/releases/download/v${version}`;
+const cdnBase = `https://opendrop-downloads.pages.dev/v${version}`;
 
 const manifest = {
   version,
@@ -353,7 +372,9 @@ const manifest = {
   platforms: {
     "darwin-aarch64": {
       signature: process.env.SIGNATURE,
-      url: `${base}/OpenDrop.app.tar.gz`,
+      // The Tauri updater follows whatever URL the manifest names, so existing
+      // 0.3.0 desktops switch to the Cloudflare Pages mirror immediately.
+      url: `${cdnBase}/OpenDrop.app.tar.gz`,
       size: Number(process.env.APP_SIZE),
     },
     "android-aarch64": {
@@ -361,7 +382,10 @@ const manifest = {
       // Android APKs are verified by the Android package manager against the
       // release keystore; the updater signature field stays empty here.
       signature: "",
-      url: `${base}/OpenDrop-v${version}-android-arm64.apk`,
+      // Shipped 0.3.0 Android builds reject any URL outside the GitHub release
+      // prefix, so keep `url` there and let new builds prefer `cdn_url`.
+      url: `${githubBase}/OpenDrop-v${version}-android-arm64.apk`,
+      cdn_url: `${cdnBase}/OpenDrop-v${version}-android-arm64.apk`,
       sha256: process.env.APK_SHA,
       size: Number(process.env.APK_SIZE),
     },
@@ -373,6 +397,40 @@ fs.writeFileSync(
   JSON.stringify(manifest, null, 2) + "\n",
 );
 '
+
+# The Pages project hosts only the newest release (Direct Upload replaces the
+# deployment on each release). Older versions stay archived on GitHub Releases.
+SITE_DIR="$OUT_DIR/site"
+SITE_VERSION_DIR="$SITE_DIR/v${VERSION}"
+mkdir -p "$SITE_VERSION_DIR"
+cp "$OUT_DIR/$DMG_NAME" "$SITE_VERSION_DIR/$DMG_NAME"
+cp "$OUT_DIR/OpenDrop.app.tar.gz" "$SITE_VERSION_DIR/OpenDrop.app.tar.gz"
+cp "$OUT_DIR/OpenDrop.app.tar.gz.sig" "$SITE_VERSION_DIR/OpenDrop.app.tar.gz.sig"
+cp "$OUT_DIR/$APK_NAME" "$SITE_VERSION_DIR/$APK_NAME"
+cp "$OUT_DIR/SHA256SUMS.txt" "$SITE_VERSION_DIR/SHA256SUMS.txt"
+cp "$OUT_DIR/latest.json" "$SITE_DIR/latest.json"
+
+echo "==> Mirroring release assets to Cloudflare Pages (${PAGES_DOWNLOADS_PROJECT})"
+"$ROOT/scripts/deploy-pages.sh" "$PAGES_DOWNLOADS_PROJECT" "$SITE_DIR" "$PAGES_BRANCH"
+
+# The manifest now points at these URLs; do not publish it until Pages serves
+# the exact assets.
+for url in \
+  "${CDN_BASE}/v${VERSION}/OpenDrop.app.tar.gz" \
+  "${CDN_BASE}/v${VERSION}/${APK_NAME}"; do
+  served=false
+  for _ in 1 2 3 4 5; do
+    if curl -fsSI --max-time 15 "$url" >/dev/null 2>&1; then
+      served=true
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$served" != "true" ]]; then
+    echo "error: Cloudflare Pages did not serve ${url}" >&2
+    exit 1
+  fi
+done
 
 echo "==> Publishing GitHub release ${TAG}"
 ASSETS=(
@@ -398,3 +456,4 @@ echo
 echo "Released ${TAG}"
 echo "  ${OUT_DIR}/latest.json"
 echo "  https://github.com/${REPO}/releases/latest/download/latest.json"
+echo "  ${CDN_BASE}/v${VERSION}/"

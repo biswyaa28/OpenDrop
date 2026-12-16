@@ -377,7 +377,8 @@ jobs:
   # Publish: assemble the manifest the updaters actually read. `size` is not
   # optional — a manifest without it silently disables download progress in both
   # clients, which is why the local script refuses to publish a zero size.
-  # No checkout needed here: everything comes from artifacts and outputs.
+  # The checkout is only for `scripts/deploy-pages.sh`; build outputs still
+  # come exclusively from artifacts and job outputs.
   # ---------------------------------------------------------------------------
   publish-release:
     name: Publish release
@@ -386,6 +387,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag_name || github.ref_name }}
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -446,7 +451,8 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const version = process.env.VERSION;
-            const base = `https://github.com/biswyaa28/OpenDrop/releases/download/v${version}`;
+            const githubBase = `https://github.com/biswyaa28/OpenDrop/releases/download/v${version}`;
+            const cdnBase = `https://opendrop-downloads.pages.dev/v${version}`;
             const manifest = {
               version,
               notes: `OpenDrop ${version}`,
@@ -454,13 +460,16 @@ jobs:
               platforms: {
                 "darwin-aarch64": {
                   signature: process.env.SIGNATURE,
-                  url: `${base}/OpenDrop.app.tar.gz`,
+                  url: `${cdnBase}/OpenDrop.app.tar.gz`,
                   size: Number(process.env.APP_SIZE),
                 },
                 "android-aarch64": {
                   version,
                   signature: "",
-                  url: `${base}/OpenDrop-v${version}-android-arm64.apk`,
+                  // Keep `url` on GitHub for shipped 0.3.0 Android clients;
+                  // newer builds prefer the Cloudflare Pages `cdn_url`.
+                  url: `${githubBase}/OpenDrop-v${version}-android-arm64.apk`,
+                  cdn_url: `${cdnBase}/OpenDrop-v${version}-android-arm64.apk`,
                   sha256: process.env.APK_SHA,
                   size: Number(process.env.APK_SIZE),
                 },
@@ -480,8 +489,37 @@ jobs:
           if bad:
               print("error: missing/zero size for " + ", ".join(bad), file=sys.stderr)
               sys.exit(1)
+          android = m["platforms"].get("android-aarch64", {})
+          cdn = android.get("cdn_url")
+          if not isinstance(cdn, str) or not cdn.startswith("https://opendrop-downloads.pages.dev/"):
+              print("error: android cdn_url is missing or not on Cloudflare Pages", file=sys.stderr)
+              sys.exit(1)
           print("manifest sizes OK:", {k: v["size"] for k, v in m["platforms"].items()})
           PY
+
+      - name: Deploy release mirror to Cloudflare Pages
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          set -euo pipefail
+          pages_dir="dist/pages/v${VERSION}"
+          mkdir -p "$pages_dir"
+          cp dist/OpenDrop-*-macos-arm64.dmg \
+            dist/OpenDrop-*-android-arm64.apk \
+            dist/OpenDrop.app.tar.gz \
+            dist/OpenDrop.app.tar.gz.sig \
+            dist/SHA256SUMS.txt \
+            "$pages_dir/"
+          cp dist/latest.json dist/pages/latest.json
+          ./scripts/deploy-pages.sh opendrop-downloads dist/pages master
+          for url in \
+            "https://opendrop-downloads.pages.dev/v${VERSION}/OpenDrop.app.tar.gz" \
+            "https://opendrop-downloads.pages.dev/v${VERSION}/OpenDrop-v${VERSION}-android-arm64.apk"; do
+            curl -fsSI --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$url" >/dev/null
+          done
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3

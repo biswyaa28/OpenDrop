@@ -95,6 +95,7 @@ interface LatestManifest {
     {
       version?: unknown;
       url?: unknown;
+      cdn_url?: unknown;
       sha256?: unknown;
       size?: unknown;
     } | undefined
@@ -234,6 +235,23 @@ function readSize(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? value
     : null;
+}
+
+/**
+ * Android APK URL for a manifest entry. Releases publish `cdn_url` on the
+ * Cloudflare Pages mirror next to the GitHub `url`; shipped 0.3.0 builds only
+ * accept the GitHub prefix (and fail on the mirror), so new builds prefer the
+ * fast mirror while older manifests without `cdn_url` keep working.
+ */
+export function androidDownloadUrl(
+  entry: { url?: unknown; cdn_url?: unknown } | undefined,
+  version: string,
+): string {
+  return (
+    readString(entry?.cdn_url) ??
+    readString(entry?.url) ??
+    `${RELEASE_DOWNLOAD_BASE}/v${version}/OpenDrop-v${version}-android-arm64.apk`
+  );
 }
 
 /** Payload the Rust download command emits while streaming the APK. */
@@ -383,9 +401,7 @@ export function useUpdater(): Updater {
             return;
           }
 
-          const downloadUrl =
-            readString(androidEntry?.url) ??
-            `${RELEASE_DOWNLOAD_BASE}/v${latest}/OpenDrop-v${latest}-android-arm64.apk`;
+          const downloadUrl = androidDownloadUrl(androidEntry, latest);
           const next: UpdateInfo = {
             version: latest,
             notes: readString(manifest.notes),

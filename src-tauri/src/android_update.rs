@@ -6,10 +6,16 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 
-/// Only release assets from this repository may be installed. The manifest
-/// URL is attacker-controlled data once fetched, so the prefix is checked here
-/// as well as in the TypeScript caller.
-const ALLOWED_URL_PREFIX: &str = "https://github.com/biswyaa28/OpenDrop/releases/";
+/// Only release assets from this repository or its Cloudflare Pages mirror may
+/// be installed. The manifest URL is attacker-controlled data once fetched, so
+/// the prefix is checked here instead of trusting the TypeScript caller.
+///
+/// The GitHub prefix is still accepted for legacy manifests and manual
+/// overrides; newer manifests prefer the Pages `cdn_url`.
+const ALLOWED_URL_PREFIXES: [&str; 2] = [
+    "https://github.com/biswyaa28/OpenDrop/releases/",
+    "https://opendrop-downloads.pages.dev/",
+];
 
 /// Emitting per chunk would flood the IPC bridge on a fast connection.
 const PROGRESS_EMIT_INTERVAL_BYTES: u64 = 100 * 1024;
@@ -47,16 +53,20 @@ async fn clear_stale_apks(dir: &std::path::Path) {
 
 /// Stream the release APK into the app cache and return its absolute path.
 ///
-/// GitHub release assets send no CORS headers and the WebView cannot write to
-/// the cache directory, so the download runs here. The digest is computed as
-/// the bytes arrive rather than in a second pass over a multi-megabyte file.
+/// Release assets send no CORS headers and the WebView cannot write to the
+/// cache directory, so the download runs here (normally from the Cloudflare
+/// Pages mirror, with GitHub releases as the fallback). The digest is computed
+/// as the bytes arrive rather than in a second pass over a multi-megabyte file.
 #[tauri::command]
 pub async fn download_android_update(
     app: AppHandle,
     url: String,
     expected_sha256: Option<String>,
 ) -> Result<String, String> {
-    if !url.starts_with(ALLOWED_URL_PREFIX) {
+    if !ALLOWED_URL_PREFIXES
+        .iter()
+        .any(|prefix| url.starts_with(prefix))
+    {
         return Err(format!(
             "Refusing update download from untrusted URL: {url}"
         ));

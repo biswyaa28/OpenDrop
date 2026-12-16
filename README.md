@@ -17,7 +17,7 @@ Zero-infrastructure file, folder and clipboard transfer between macOS and
 Android. No accounts, no servers, no VPN — devices find each other and send
 bytes directly over the local network or the internet.
 
-Website: [opendrop-biswyaa.vercel.app](https://opendrop-biswyaa.vercel.app/)\
+Website: [opendrop-app.pages.dev](https://opendrop-app.pages.dev/)\
 Releases: [github.com/biswyaa28/OpenDrop/releases](https://github.com/biswyaa28/OpenDrop/releases)
 
 ## Quick install (macOS)
@@ -37,6 +37,9 @@ notarization certificate required.
 ## Download
 
 Everything lives on the [latest release](https://github.com/biswyaa28/OpenDrop/releases/latest).
+Releases newer than v0.3.0 also mirror their binaries on Cloudflare Pages
+(`opendrop-downloads.pages.dev`) for fast browser and in-app downloads; GitHub
+Releases remains the archive and source of checksums.
 
 | Platform | File | Requirements |
 | --- | --- | --- |
@@ -71,7 +74,9 @@ update is checked against the same values.
 
 OpenDrop updates itself. On launch it reads
 `releases/latest/download/latest.json`, compares versions, downloads the signed
-artifact and verifies it before installing:
+artifact and verifies it before installing. Downloads prefer the Cloudflare
+Pages mirror (`opendrop-downloads.pages.dev`); the manifest keeps GitHub URLs as
+a fallback for older Android builds.
 
 - **macOS** — the updater archive (`OpenDrop.app.tar.gz`) is signed with
   minisign; the public key is compiled into the app.
@@ -138,14 +143,21 @@ npx tauri android build --apk --target aarch64               # Android
 
 `scripts/release.sh` is the supported release path. It bumps every version
 field, builds and signs both platforms, refuses to run if the Android keystore
-no longer matches the previous release, and publishes the assets with a
-generated `latest.json`.
+no longer matches the previous release, mirrors the binaries on Cloudflare
+Pages, and publishes the assets with a generated `latest.json`.
 
 ```bash
 # the script refuses a dirty tree or a branch behind origin, bumps every
 # version field, then commits and pushes the bump itself
 ./scripts/release.sh 0.3.0
 ```
+
+The release mirror lives in the `opendrop-downloads` Cloudflare Pages project.
+Local releases need `CLOUDFLARE_API_TOKEN` (Account → Cloudflare Pages → Edit)
+and `CLOUDFLARE_ACCOUNT_ID` in the environment or `~/.tauri/opendrop.env`;
+GitHub Actions reads the same names from repository secrets. The website is a
+static directory deployed to `opendrop-app` by `.github/workflows/pages.yml` on
+pushes to `master` that touch `website/`.
 
 GitHub Actions runs the same checks on every push, and `.github/workflows/release.yml`
 can build a release from a `v*` tag. Neither is required — the local script
@@ -161,9 +173,10 @@ No `.env` file is needed to build or run OpenDrop. See
 | `src/` | React + TypeScript UI (Vite) |
 | `src-tauri/src/` | Rust core — QUIC transport, pairing, discovery, resume |
 | `src-tauri/gen/android/` | Generated Android project (Kotlin bridge) |
-| `website/` | Static landing page, deployed to Vercel |
+| `website/` | Static landing page, deployed to Cloudflare Pages |
 | `install.sh` | One-line macOS installer |
 | `scripts/release.sh` | Build, sign and publish a release |
+| `scripts/deploy-pages.sh` | Deploy a directory to a Cloudflare Pages project |
 
 ## Known limitations
 

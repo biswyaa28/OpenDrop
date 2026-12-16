@@ -39,11 +39,9 @@ src-tauri/gen/android/release.keystore
 .env.*
 !.env.example
 
-# --- Vercel ------------------------------------------------------------------
-# `vercel link` writes these locally; the project deploys from `website/` via
-# the committed `.vercelignore`, so nothing here belongs in the repo.
-.vercel/
-.vercel
+# --- Cloudflare Pages (website + release mirror) -----------------------------
+# Wrangler's local cache; credentials live in the environment, never here.
+.wrangler/
 
 # --- Agent worktrees and local tool state ------------------------------------
 # `scripts/release.sh` refuses to run from a dirty tree, and agent worktrees

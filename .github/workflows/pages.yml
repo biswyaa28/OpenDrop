@@ -1,0 +1,37 @@
+name: Deploy website
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'website/**'
+      - 'scripts/deploy-pages.sh'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-website
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Deploy website to Cloudflare Pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # `website/` is a plain static directory with no build step. The script
+      # creates the Pages project on first run with `master` as production.
+      - name: Deploy website
+        run: ./scripts/deploy-pages.sh opendrop-app website master
