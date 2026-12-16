@@ -42,7 +42,7 @@ interface SendViewProps {
   ) => Promise<boolean>;
   /** Offer the current selection to every paired device at once. */
   onSendAll?: () => void;
-  /** Text handed over by the Android Share Sheet; opens Quick Text prefilled. */
+  /** Text handed over by the Android Share Sheet; opens Quick text prefilled. */
   incomingText?: { id: number; text: string } | null;
   onIncomingTextApplied?: () => void;
   onError: (message: string) => void;
@@ -95,7 +95,7 @@ export default function SendView({
 
   const isMobileTarget = isAndroid() || isNarrowScreen;
 
-  // A Share Sheet text delivery lands here: open Quick Text with the message
+  // A Share Sheet text delivery lands here: open Quick text with the message
   // prefilled so the user only has to pick a device and tap Send.
   useEffect(() => {
     if (!incomingText) return;
@@ -254,10 +254,10 @@ export default function SendView({
         <span className="peer-copy">
           <span className="peer-name-row">
             <strong>{peer.name}</strong>
-            {peer.is_paired && <span className="mini-badge">PAIRED</span>}
+            {peer.is_paired && <span className="mini-badge">Paired</span>}
           </span>
           <span className="peer-meta">
-            {osLabel(peer.os)} · {shortEndpoint(peer.endpoint_id)}
+            {osLabel(peer.os)} · <span className="mono">{shortEndpoint(peer.endpoint_id)}</span>
           </span>
         </span>
         {renderAction(peer.endpoint_id)}
@@ -283,7 +283,7 @@ export default function SendView({
         <span className="peer-copy">
           <span className="peer-name-row">
             <strong>{peer.name}</strong>
-            <span className="mini-badge is-quickshare">QUICK SHARE</span>
+            <span className="mini-badge is-quickshare">Quick Share</span>
           </span>
           <span className="peer-meta">
             {osLabel(peer.os)} · {peer.device_type}
@@ -338,7 +338,7 @@ export default function SendView({
                   }}
                 >
                   <Send size={14} />
-                  Send to All ({pairedPeers.length})
+                  Send to all ({pairedPeers.length})
                 </button>
               )}
               <button type="button" className="m3-text-button" onClick={onClearStaged}>
@@ -356,24 +356,29 @@ export default function SendView({
             <strong>
               {staged.length === 0
                 ? isMobileTarget
-                  ? "Files & Folders"
-                  : "Drop files"
+                  ? "Files and folders"
+                  : "Drop files here"
                 : `${staged.length} item${staged.length === 1 ? "" : "s"} staged`}
             </strong>
             <span>
               {staged.length === 0
                 ? ""
-                : `${formatBytes(totalSize)}${measuring ? " · measuring…" : ""}`}
+                : (
+                    <>
+                      <span className="mono">{formatBytes(totalSize)}</span>
+                      {measuring ? " · measuring…" : ""}
+                    </>
+                  )}
             </span>
           </div>
           <div className="staging-actions">
             <button type="button" className="m3-button m3-button-filled" onClick={() => void addFiles()}>
               <Plus size={16} />
-              Add Files
+              Add files
             </button>
             <button type="button" className="m3-button m3-button-tonal" onClick={() => void addFolder()}>
               <FolderPlus size={16} />
-              Add Folder
+              Add folder
             </button>
           </div>
         </div>
@@ -389,9 +394,14 @@ export default function SendView({
                   <span className="staged-chip-copy">
                     <strong>{item.name}</strong>
                     <span>
-                      {item.size === null
-                        ? "Measuring…"
-                        : `${item.complete ? "" : "~"}${formatBytes(item.size)}`}
+                      {item.size === null ? (
+                        "Measuring…"
+                      ) : (
+                        <span className="mono">
+                          {item.complete ? "" : "~"}
+                          {formatBytes(item.size)}
+                        </span>
+                      )}
                     </span>
                   </span>
                   <button
@@ -407,7 +417,7 @@ export default function SendView({
             </div>
             <p className="staging-summary">
               {staged.length} item{staged.length === 1 ? "" : "s"} ·{" "}
-              {measuring ? "measuring total" : formatBytes(totalSize)}
+              {measuring ? "measuring total" : <span className="mono">{formatBytes(totalSize)}</span>}
               {!measuring && staged.some((item) => !item.complete) && " (partial)"}
             </p>
           </>
@@ -435,7 +445,7 @@ export default function SendView({
             <ClipboardPaste size={16} />
           </span>
           <span className="quick-text-label">
-            <strong>Quick Text</strong>
+            <strong>Quick text</strong>
           </span>
           <ChevronDown
             size={16}
@@ -508,7 +518,7 @@ export default function SendView({
                   ) : (
                     <ClipboardPaste size={14} />
                   )}
-                  Paste &amp; Send
+                  Paste &amp; send
                 </button>
               </div>
             </div>
@@ -518,13 +528,7 @@ export default function SendView({
 
       <section className="m3-card peer-section">
         <div className="section-heading">
-          <div className="radar-title">
-            <span className="radar-pulse" aria-hidden>
-              <span />
-              <span />
-            </span>
-            <h2>Send to</h2>
-          </div>
+          <h2>Send to</h2>
           <span className="count-pill">{sendToCount}</span>
         </div>
         {renderSendToGrid()}

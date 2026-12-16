@@ -102,7 +102,7 @@ export default function DirectConnect({ info, onConnect, onConnected }: DirectCo
           {addresses.map((entry) => (
             <li key={entry.address} className="direct-address-row">
               <span className={`reach-badge ${entry.kind === "tailscale" ? "is-wan" : "is-lan"}`}>
-                {entry.kind === "tailscale" ? "TAILSCALE" : "LAN"}
+                {entry.kind === "tailscale" ? "Tailscale" : "LAN"}
               </span>
               <code className="direct-address">{entry.address}</code>
               <button

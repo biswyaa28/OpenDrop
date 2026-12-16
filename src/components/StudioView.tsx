@@ -1,24 +1,25 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   Bell,
   Check,
-  ChevronDown,
-  Clipboard,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
   Download,
   FolderOpen,
+  HardDrive,
+  Info,
   Loader2,
   Palette,
   RefreshCw,
   RotateCcw,
   Save,
-  SlidersHorizontal,
-  Smartphone,
-  Volume2,
-  Vibrate,
-  Zap,
+  Share2,
+  Wrench,
+  type LucideIcon,
 } from "lucide-react";
-import type { AppSettings } from "../types";
+import type { AppSettings, ClipboardSyncScope } from "../types";
 import { isThemeSelected, THEMES } from "../themes";
 import type { Updater } from "../lib/updater";
 import type { Feedback } from "../utils/feedback";
@@ -32,14 +33,31 @@ import {
 import { currentPlatform } from "../utils/open";
 import { normalizeSelection } from "../utils/files";
 import { useLiveClipboardSync } from "../utils/liveClipboard";
-import type { ClipboardSyncScope } from "../types";
 import M3Switch from "./ui/M3Switch";
+import Modal from "./ui/Modal";
 import NewtonsCradle from "./ui/NewtonsCradle";
 import SegmentedControl from "./ui/SegmentedControl";
+
+export type SettingsCategory =
+  | "appearance"
+  | "device"
+  | "sharing"
+  | "clipboard"
+  | "notifications"
+  | "advanced"
+  | "about";
 
 const LIVE_SCOPE_OPTIONS: { id: string; label: string }[] = [
   { id: "paired", label: "Paired only" },
   { id: "all", label: "All discovered" },
+];
+
+/** Hours; `0` disables expiry entirely. */
+const RETENTION_OPTIONS: { id: string; label: string }[] = [
+  { id: "1", label: "1 hour" },
+  { id: "24", label: "24 hours" },
+  { id: "168", label: "7 days" },
+  { id: "0", label: "Never" },
 ];
 
 interface StudioViewProps {
@@ -47,108 +65,66 @@ interface StudioViewProps {
   feedback: Feedback;
   /** Shared with the launch check and the banner in App. */
   updater: Updater;
+  /** The open category, or `null` for the overview. Owned by App so the
+   * Android Back button and the Clipboard tab's link can drive it. */
+  category: SettingsCategory | null;
+  onCategoryChange: (category: SettingsCategory | null) => void;
   onSave: (patch: Partial<AppSettings>) => void;
   onError: (message: string) => void;
 }
 
 interface SwitchRowProps {
   title: string;
-  icon: React.ReactNode;
+  /** One line saying what the switch does. */
+  hint: string;
   checked: boolean;
-  badge?: string;
-  /** Optional second line: what the switch actually does. */
-  hint?: string;
   onChange: (checked: boolean) => void;
 }
 
-function SwitchRow({
-  title,
-  icon,
-  checked,
-  badge,
-  hint,
-  onChange,
-}: SwitchRowProps) {
+function SwitchRow({ title, hint, checked, onChange }: SwitchRowProps) {
+  const id = useId();
   return (
     <div className="setting-row">
-      <span className="setting-icon" aria-hidden>
-        {icon}
-      </span>
       <div className="setting-copy">
-        <span className="setting-title">
+        <span className="setting-title" id={id}>
           {title}
-          {badge && <span className="soft-badge">{badge}</span>}
         </span>
-        {hint && <span className="setting-hint">{hint}</span>}
+        <span className="setting-hint">{hint}</span>
       </div>
       <M3Switch checked={checked} onChange={onChange} label={title} />
     </div>
   );
 }
 
-interface SettingsSectionProps {
-  icon: React.ReactNode;
+interface CategoryMeta {
+  id: SettingsCategory;
   title: string;
-  /** One-line state shown in the collapsed header. */
-  summary: string;
-  defaultOpen?: boolean;
-  children: React.ReactNode;
+  icon: LucideIcon;
 }
 
-/**
- * One collapsible Preferences section.
- *
- * The flat list had eleven rows and no grouping, which made the page hard to
- * scan. Each section now collapses to a single line that still reports its own
- * state in `summary`, so nothing is hidden behind a click except the controls.
- */
-function SettingsSection({
-  icon,
-  title,
-  summary,
-  defaultOpen = false,
-  children,
-}: SettingsSectionProps) {
-  const [open, setOpen] = useState(defaultOpen);
-  const bodyId = useId();
-
-  return (
-    <section className={`m3-card settings-section ${open ? "is-open" : ""}`}>
-      <button
-        type="button"
-        className="settings-section-toggle"
-        aria-expanded={open}
-        aria-controls={bodyId}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <span className="setting-icon" aria-hidden>
-          {icon}
-        </span>
-        <span className="settings-section-copy">
-          <span className="settings-section-title">{title}</span>
-          <span className="setting-hint">{summary}</span>
-        </span>
-        <ChevronDown size={16} className="settings-section-chevron" aria-hidden />
-      </button>
-      {open && (
-        <div className="settings-section-body" id={bodyId}>
-          {children}
-        </div>
-      )}
-    </section>
-  );
-}
+const CATEGORIES: CategoryMeta[] = [
+  { id: "appearance", title: "Appearance", icon: Palette },
+  { id: "device", title: "Device & files", icon: HardDrive },
+  { id: "sharing", title: "Sharing", icon: Share2 },
+  { id: "clipboard", title: "Clipboard", icon: ClipboardList },
+  { id: "notifications", title: "Notifications", icon: Bell },
+  { id: "advanced", title: "Advanced", icon: Wrench },
+  { id: "about", title: "About & updates", icon: Info },
+];
 
 export default function StudioView({
   settings,
   feedback,
   updater,
+  category,
+  onCategoryChange,
   onSave,
   onError,
 }: StudioViewProps) {
   const [deviceName, setDeviceName] = useState(settings?.device_name ?? "");
   const [notificationAccess, setNotificationAccess] = useState(false);
   const [galleryAutoSave, setGalleryAutoSave] = useState(isGalleryAutoSaveEnabled);
+  const [confirmReset, setConfirmReset] = useState(false);
   // Live capture mirrors `settings.clipboard_sync` through the shared store;
   // App.tsx reconciles it, so this is a read-only view of the same switch.
   const liveClipboard = useLiveClipboardSync();
@@ -156,6 +132,17 @@ export default function StudioView({
   // filesystem download directory. Received files go to Download/OpenDrop.
   const androidDownloads = hasAndroidBridge();
   const android = currentPlatform() === "android";
+
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const previousCategory = useRef<SettingsCategory | null>(category);
+  // Focus follows navigation so keyboard and screen-reader users land on the
+  // new page title instead of a control that no longer exists.
+  useEffect(() => {
+    if (previousCategory.current !== category) {
+      titleRef.current?.focus({ preventScroll: true });
+    }
+    previousCategory.current = category;
+  }, [category]);
 
   useEffect(() => {
     setDeviceName(settings?.device_name ?? "");
@@ -179,8 +166,8 @@ export default function StudioView({
     return (
       <div className="view-stack studio-view">
         <div className="m3-card loading-card">
-          <NewtonsCradle size={40} label="Loading studio" />
-          Loading customization studio…
+          <NewtonsCradle size={40} label="Loading settings" />
+          Loading settings…
         </div>
       </div>
     );
@@ -189,20 +176,28 @@ export default function StudioView({
   const dirtyName =
     deviceName.trim().length > 0 && deviceName.trim() !== settings.device_name;
 
-  // Collapsed-section summaries: each header still reports its own state so a
-  // closed dropdown never hides whether a feature is on.
-  const clipboardSummary = settings.clipboard_sync
-    ? `On · ${liveClipboard.scope === "all" ? "all discovered peers" : "paired devices"}`
-    : "Off";
-  const sharingSummary = [
-    ...(androidDownloads
-      ? []
-      : [settings.quick_share_enabled ? "Quick Share on" : "Quick Share off"]),
-    settings.auto_accept_trusted ? "Auto-accept on" : "Auto-accept off",
-  ].join(" · ");
-  const soundSummary = `Sounds ${settings.sound_effects ? "on" : "off"} · Haptics ${
-    settings.haptics ? "on" : "off"
-  }`;
+  const themeName =
+    THEMES.find((theme) => isThemeSelected(settings.theme, theme.id))?.name ??
+    "Paper";
+
+  // Each card reports the state of what is inside, so the overview answers
+  // "is this on?" without opening anything.
+  const summaries: Record<SettingsCategory, string> = {
+    appearance: `${themeName} theme · sounds ${settings.sound_effects ? "on" : "off"}`,
+    device: deviceName.trim() || settings.device_name || "Unnamed device",
+    sharing: [
+      settings.auto_accept_trusted ? "Auto-accept on" : "Auto-accept off",
+      ...(androidDownloads
+        ? []
+        : [settings.quick_share_enabled ? "Quick Share on" : "Quick Share off"]),
+    ].join(" · "),
+    clipboard: settings.clipboard_sync
+      ? `Sync on · ${liveClipboard.scope === "all" ? "all discovered" : "paired only"}`
+      : "Sync off",
+    notifications: settings.notification_sync ? "Mirroring on" : "Mirroring off",
+    advanced: settings.show_telemetry ? "Status pill shown" : "Status pill hidden",
+    about: updater.currentVersion ? `Version ${updater.currentVersion}` : "Check for updates",
+  };
 
   function saveName() {
     if (!dirtyName) return;
@@ -231,438 +226,543 @@ export default function StudioView({
     }
   }
 
-  return (
-    <div className="view-stack studio-view">
-      <section className="m3-card theme-panel">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <Palette size={18} aria-hidden />
-            <h2>Themes</h2>
-          </div>
-          <span className="count-pill">{THEMES.length}</span>
-        </div>
-        <div className="theme-grid" role="radiogroup" aria-label="Theme">
-          {THEMES.map((theme) => {
-            const active = isThemeSelected(settings.theme, theme.id);
-            return (
-              <button
-                key={theme.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                className={`theme-card ${active ? "is-active" : ""}`}
-                onClick={() => {
-                  feedback.tap();
-                  onSave({ theme: theme.id });
-                }}
-              >
-                <span
-                  className="theme-preview"
-                  style={{
-                    background: theme.preview.canvas,
-                    borderColor: theme.preview.border,
-                  }}
-                >
-                  <span
-                    className="preview-bar preview-bar-wide"
-                    style={{ background: theme.preview.surface }}
-                  />
-                  <span className="preview-line-group">
-                    <span
-                      className="preview-bar"
-                      style={{ background: theme.preview.ink }}
-                    />
-                    <span
-                      className="preview-bar preview-bar-muted"
-                      style={{ background: theme.preview.ink, opacity: 0.35 }}
-                    />
-                  </span>
-                </span>
-                <span className="theme-card-copy">
-                  <strong>{theme.name}</strong>
-                </span>
-                {active && (
-                  <span className="theme-check" aria-hidden>
-                    <Check size={13} />
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-
-      <div className="settings-group">
-        <div className="settings-group-heading">
-          <SlidersHorizontal size={16} aria-hidden />
-          <h2>Preferences</h2>
-        </div>
-
-        <SettingsSection
-          icon={<Smartphone size={16} />}
-          title="General"
-          summary={deviceName.trim() || "Unnamed device"}
-          defaultOpen
-        >
-          <div className="field-row">
-            <label className="m3-field">
-              <span className="m3-field-label">Device Name</span>
-              <input
-                className="m3-input"
-                value={deviceName}
-                maxLength={64}
-                onChange={(event) => setDeviceName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") saveName();
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              className="m3-button m3-button-filled"
-              onClick={saveName}
-              disabled={!dirtyName}
-            >
-              <Save size={15} />
-              Save
-            </button>
-          </div>
-
-          <div className="download-row">
-            <FolderOpen size={18} />
-            <div className="download-copy">
-              <span className="m3-field-label">Download Folder</span>
-              <code title={settings.download_dir ?? undefined}>
-                {androidDownloads
-                  ? "Download/OpenDrop (managed by Android)"
-                  : (settings.download_dir ?? "System Downloads")}
-              </code>
-            </div>
-            <button
-              type="button"
-              className="m3-button m3-button-outlined"
-              onClick={() => void changeDownloadFolder()}
-              disabled={androidDownloads}
-              title={
-                androidDownloads
-                  ? "Android manages the public download folder"
-                  : "Choose the folder received files are saved to"
-              }
-            >
-              {androidDownloads ? "Managed" : "Change"}
-            </button>
-          </div>
-
-        </SettingsSection>
-
-        <SettingsSection
-          icon={<Clipboard size={16} />}
-          title="Clipboard"
-          summary={clipboardSummary}
-        >
-          <div className="setting-list">
-            <SwitchRow
-              icon={<Clipboard size={16} />}
-              title="Clipboard Sync"
-              checked={settings.clipboard_sync}
-              hint="Copy on one device, paste on another automatically."
-              onChange={(value) => onSave({ clipboard_sync: value })}
-            />
-          </div>
-          {settings.clipboard_sync && (
-            <div className="control-block live-clipboard-scope">
-              <div className="control-label">
-                <span className="setting-icon" aria-hidden>
-                  <Clipboard size={16} />
-                </span>
-                <div>
-                  <strong>Sync Scope</strong>
-                  <span className="setting-hint">
-                    Who receives an automatic clipboard capture.
-                  </span>
-                </div>
-              </div>
-              <SegmentedControl
-                options={LIVE_SCOPE_OPTIONS}
-                value={liveClipboard.scope}
-                onChange={(value) =>
-                  liveClipboard.setScope(value as ClipboardSyncScope)
-                }
-                ariaLabel="Clipboard sync scope"
-              />
-            </div>
-          )}
-        </SettingsSection>
-
-        <SettingsSection
-          icon={<ShieldIcon />}
-          title="Sharing"
-          summary={sharingSummary}
-        >
-          <div className="setting-list">
-            <SwitchRow
-              icon={<ShieldIcon />}
-              title="Auto-Accept Trusted Devices"
-              checked={settings.auto_accept_trusted}
-              hint="Skip the accept prompt for a device already paired here."
-              onChange={(value) => onSave({ auto_accept_trusted: value })}
-            />
-            {!androidDownloads && (
-              <SwitchRow
-                icon={<Smartphone size={16} />}
-                title="Quick Share"
-                checked={settings.quick_share_enabled}
-                hint="Show up in Android's nearby share sheet."
-                onChange={(value) => onSave({ quick_share_enabled: value })}
-              />
-            )}
-          </div>
-        </SettingsSection>
-
-        <SettingsSection
-          icon={<Bell size={16} />}
-          title="Notifications"
-          summary={settings.notification_sync ? "Mirroring on" : "Mirroring off"}
-        >
-          <div className="setting-list">
-            <SwitchRow
-              icon={<Bell size={16} />}
-              title="Notification Mirroring"
-              hint="Show phone notifications on paired desktops."
-              checked={settings.notification_sync}
-              onChange={(value) => onSave({ notification_sync: value })}
-            />
-          </div>
-        </SettingsSection>
-
-        <SettingsSection
-          icon={<Volume2 size={16} />}
-          title="Sound & Haptics"
-          summary={soundSummary}
-        >
-          <div className="setting-list">
-            <SwitchRow
-              icon={<Volume2 size={16} />}
-              title="UI Sounds"
-              checked={settings.sound_effects}
-              hint="Short tone when a transfer starts or finishes."
-              onChange={(value) => onSave({ sound_effects: value })}
-            />
-            <SwitchRow
-              icon={<Vibrate size={16} />}
-              title="Haptic Feedback"
-              checked={settings.haptics}
-              hint="Vibrate on taps and transfer events."
-              onChange={(value) => onSave({ haptics: value })}
-            />
-          </div>
-        </SettingsSection>
-
-        <SettingsSection
-          icon={<Zap size={16} />}
-          title="Interface"
-          summary={settings.show_telemetry ? "Status pill visible" : "Status pill hidden"}
-        >
-          <div className="setting-list">
-            <SwitchRow
-              icon={<Zap size={16} />}
-              title="Telemetry Pill"
-              checked={settings.show_telemetry}
-              hint="Show the live connection-state chip in the header."
-              onChange={(value) => onSave({ show_telemetry: value })}
-            />
-          </div>
-        </SettingsSection>
-      </div>
-
-      {androidDownloads && (
-        <section className="m3-card android-sync-card">
-          <div className="section-heading">
-            <div className="heading-with-icon">
-              <Smartphone size={18} aria-hidden />
-              <h2>Android Sync</h2>
-            </div>
-            <span
-              className={`soft-badge ${notificationAccess ? "is-on" : ""}`}
-            >
-              {notificationAccess ? "Access granted" : "Access needed"}
-            </span>
-          </div>
-
-          <div className="setting-list">
-            <div className="setting-row">
-              <span className="setting-icon" aria-hidden>
-                <Bell size={16} />
-              </span>
-              <div className="setting-copy">
-                <span className="setting-title">Notification Access</span>
-              </div>
-              <button
-                type="button"
-                className={`m3-button ${
-                  notificationAccess ? "m3-button-outlined" : "m3-button-filled"
-                }`}
-                onClick={() => {
-                  feedback.tap();
-                  openNotificationAccessSettings();
-                }}
-                disabled={notificationAccess}
-              >
-                {notificationAccess ? <Check size={15} /> : <Bell size={15} />}
-                {notificationAccess ? "Enabled" : "Grant"}
-              </button>
-            </div>
-
-            <div className="setting-row">
-              <span className="setting-icon" aria-hidden>
-                <Clipboard size={16} />
-              </span>
-              <div className="setting-copy">
-                <span className="setting-title">Quick Settings Tile</span>
-              </div>
-            </div>
-
-            {android && (
-              <SwitchRow
-                icon={<Download size={16} />}
-                title="Auto-save media to Gallery"
-                checked={galleryAutoSave}
-                onChange={(value) => {
-                  feedback.tap();
-                  setGalleryAutoSave(value);
-                  setGalleryAutoSaveEnabled(value);
-                }}
-              />
-            )}
-          </div>
-
-          {settings.muted_notification_apps.length > 0 && (
-            <div className="muted-apps">
-              <span className="muted-apps-label">Muted apps</span>
-              {settings.muted_notification_apps.map((packageName) => (
-                <button
-                  key={packageName}
-                  type="button"
-                  className="filter-chip"
-                  onClick={() =>
-                    onSave({
-                      muted_notification_apps:
-                        settings.muted_notification_apps.filter(
-                          (entry) => entry !== packageName,
-                        ),
-                    })
-                  }
-                  title={`Unmute ${packageName}`}
-                >
-                  {packageName} · Unmute
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      <section className="m3-card update-panel">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <RefreshCw size={18} aria-hidden />
-            <h2>Updates</h2>
-          </div>
-          <span className="count-pill update-version">
-            {updater.currentVersion ? `v${updater.currentVersion}` : "v—"}
-          </span>
-        </div>
-
-        <div className="update-status-row">
-          <div className="setting-copy">
-            <span className="setting-title">
-              {updateTitle(updater)}
-              {updater.platform !== "other" && (
-                <span className="soft-badge">
-                  {updater.platform === "android" ? "Android" : "macOS"}
-                </span>
-              )}
-            </span>
-            {updater.phase === "available" && updater.info?.notes && (
-              <p className="update-notes" title={updater.info.notes}>
-                {updater.info.notes}
+  function renderCategory(id: SettingsCategory, settings: AppSettings): ReactNode {
+    switch (id) {
+      case "appearance":
+        return (
+          <>
+            <section className="m3-card">
+              <h2 className="section-title">Theme</h2>
+              <p className="setting-hint section-sub">
+                Black, white and grey only. Pick the one that suits your light.
               </p>
-            )}
-            {updater.phase === "downloading" && (
-              <span
-                className={`update-progress ${
-                  updater.progress?.percent === null ? "is-indeterminate" : ""
-                }`}
-                aria-hidden
-              >
-                <span
-                  style={
-                    updater.progress?.percent === null
-                      ? undefined
-                      : { width: `${updater.progress?.percent ?? 0}%` }
-                  }
-                />
-              </span>
-            )}
-            {updater.error && (
-              <span className="update-error">{updater.error}</span>
-            )}
-          </div>
+              <div className="theme-grid" role="radiogroup" aria-label="Theme">
+                {THEMES.map((theme) => {
+                  const active = isThemeSelected(settings.theme, theme.id);
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`theme-card ${active ? "is-active" : ""}`}
+                      onClick={() => {
+                        feedback.tap();
+                        onSave({ theme: theme.id });
+                      }}
+                    >
+                      <span
+                        className="theme-preview"
+                        style={{ background: theme.preview.canvas }}
+                        aria-hidden
+                      >
+                        <span
+                          className="preview-bar preview-bar-wide"
+                          style={{ background: theme.preview.surface }}
+                        />
+                        <span className="preview-line-group">
+                          <span
+                            className="preview-bar"
+                            style={{ background: theme.preview.ink }}
+                          />
+                          <span
+                            className="preview-bar preview-bar-muted"
+                            style={{ background: theme.preview.ink, opacity: 0.35 }}
+                          />
+                        </span>
+                      </span>
+                      <span className="theme-card-copy">
+                        <strong>{theme.name}</strong>
+                        <span className="setting-hint">{theme.tagline}</span>
+                      </span>
+                      {active && (
+                        <span className="theme-check" aria-hidden>
+                          <Check size={13} />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
 
-          <div className="update-actions">
-            {updater.phase === "available" && (
+            <section className="m3-card">
+              <h2 className="section-title">Feedback</h2>
+              <div className="setting-list">
+                <SwitchRow
+                  title="UI sounds"
+                  hint="Play a short tone when a transfer starts or finishes."
+                  checked={settings.sound_effects}
+                  onChange={(value) => onSave({ sound_effects: value })}
+                />
+                <SwitchRow
+                  title="Haptic feedback"
+                  hint="Vibrate on taps and transfer events."
+                  checked={settings.haptics}
+                  onChange={(value) => onSave({ haptics: value })}
+                />
+              </div>
+            </section>
+          </>
+        );
+
+      case "device":
+        return (
+          <section className="m3-card">
+            <h2 className="section-title">This device</h2>
+            <div className="field-row">
+              <label className="m3-field">
+                <span className="m3-field-label">Device name</span>
+                <input
+                  className="m3-input"
+                  value={deviceName}
+                  maxLength={64}
+                  onChange={(event) => setDeviceName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") saveName();
+                  }}
+                />
+              </label>
               <button
                 type="button"
                 className="m3-button m3-button-filled"
-                onClick={() => void updater.installAndRelaunch()}
+                onClick={saveName}
+                disabled={!dirtyName}
               >
-                <Download size={15} />
-                {updater.platform === "android"
-                  ? "Install Update"
-                  : "Install & Relaunch"}
+                <Save size={15} />
+                Save
               </button>
+            </div>
+            <p className="setting-hint">
+              Other devices see this name when they find you nearby.
+            </p>
+
+            <div className="download-row">
+              <FolderOpen size={18} aria-hidden />
+              <div className="download-copy">
+                <span className="setting-title">Download folder</span>
+                <span
+                  className="download-path"
+                  title={settings.download_dir ?? undefined}
+                >
+                  {androidDownloads
+                    ? "Download/OpenDrop (managed by Android)"
+                    : (settings.download_dir ?? "System Downloads")}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="m3-button m3-button-outlined"
+                onClick={() => void changeDownloadFolder()}
+                disabled={androidDownloads}
+                title={
+                  androidDownloads
+                    ? "Android manages the public download folder"
+                    : "Choose the folder received files are saved to"
+                }
+              >
+                {androidDownloads ? "Managed" : "Change"}
+              </button>
+            </div>
+
+            {androidDownloads && android && (
+              <div className="setting-list">
+                <SwitchRow
+                  title="Auto-save media to Gallery"
+                  hint="Copy received photos and videos into your Gallery."
+                  checked={galleryAutoSave}
+                  onChange={(value) => {
+                    feedback.tap();
+                    setGalleryAutoSave(value);
+                    setGalleryAutoSaveEnabled(value);
+                  }}
+                />
+              </div>
             )}
+          </section>
+        );
+
+      case "sharing":
+        return (
+          <section className="m3-card">
+            <h2 className="section-title">Who can send to you</h2>
+            <div className="setting-list">
+              <SwitchRow
+                title="Auto-accept trusted devices"
+                hint="Skip the accept prompt for a device already paired here."
+                checked={settings.auto_accept_trusted}
+                onChange={(value) => onSave({ auto_accept_trusted: value })}
+              />
+              {!androidDownloads && (
+                <SwitchRow
+                  title="Quick Share"
+                  hint="Appear in Android's nearby share sheet so phones can send to this Mac."
+                  checked={settings.quick_share_enabled}
+                  onChange={(value) => onSave({ quick_share_enabled: value })}
+                />
+              )}
+            </div>
+          </section>
+        );
+
+      case "clipboard":
+        return (
+          <>
+            <section className="m3-card">
+              <h2 className="section-title">Sync</h2>
+              <div className="setting-list">
+                <SwitchRow
+                  title="Clipboard sync"
+                  hint="Copy on one device, paste on another automatically."
+                  checked={settings.clipboard_sync}
+                  onChange={(value) => onSave({ clipboard_sync: value })}
+                />
+              </div>
+              {settings.clipboard_sync && (
+                <div className="control-block">
+                  <div className="setting-copy">
+                    <span className="setting-title">Sync scope</span>
+                    <span className="setting-hint">
+                      Who receives an automatic clipboard capture.
+                    </span>
+                  </div>
+                  <SegmentedControl
+                    options={LIVE_SCOPE_OPTIONS}
+                    value={liveClipboard.scope}
+                    onChange={(value) =>
+                      liveClipboard.setScope(value as ClipboardSyncScope)
+                    }
+                    ariaLabel="Clipboard sync scope"
+                  />
+                </div>
+              )}
+            </section>
+
+            <section className="m3-card">
+              <h2 className="section-title">History</h2>
+              <div className="setting-list">
+                <SwitchRow
+                  title="Keep history"
+                  hint="Remember recent clips on this device so they survive a restart."
+                  checked={settings.clipboard_history_persist}
+                  onChange={(value) => onSave({ clipboard_history_persist: value })}
+                />
+              </div>
+              <div className="control-block">
+                <div className="setting-copy">
+                  <span className="setting-title">Keep clips for</span>
+                  <span className="setting-hint">
+                    Older clips are removed automatically.
+                  </span>
+                </div>
+                <SegmentedControl
+                  options={RETENTION_OPTIONS}
+                  value={String(settings.clipboard_history_ttl_hours)}
+                  onChange={(value) =>
+                    onSave({ clipboard_history_ttl_hours: Number(value) })
+                  }
+                  ariaLabel="Clipboard history retention"
+                />
+              </div>
+              {androidDownloads && (
+                <div className="setting-row">
+                  <div className="setting-copy">
+                    <span className="setting-title">Quick Settings tile</span>
+                    <span className="setting-hint">
+                      Add the OpenDrop tile from Android's Quick Settings to
+                      send your clipboard in one tap.
+                    </span>
+                  </div>
+                </div>
+              )}
+            </section>
+          </>
+        );
+
+      case "notifications":
+        return (
+          <section className="m3-card">
+            <h2 className="section-title">Mirroring</h2>
+            <div className="setting-list">
+              <SwitchRow
+                title="Notification mirroring"
+                hint="Show your phone's notifications on paired desktops."
+                checked={settings.notification_sync}
+                onChange={(value) => onSave({ notification_sync: value })}
+              />
+              {androidDownloads && (
+                <div className="setting-row">
+                  <div className="setting-copy">
+                    <span className="setting-title">Notification access</span>
+                    <span className="setting-hint">
+                      {notificationAccess
+                        ? "Granted. OpenDrop can read notifications to mirror them."
+                        : "Android needs your permission before OpenDrop can read notifications."}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`m3-button ${
+                      notificationAccess ? "m3-button-outlined" : "m3-button-filled"
+                    }`}
+                    onClick={() => {
+                      feedback.tap();
+                      openNotificationAccessSettings();
+                    }}
+                    disabled={notificationAccess}
+                  >
+                    {notificationAccess ? <Check size={15} /> : <Bell size={15} />}
+                    {notificationAccess ? "Enabled" : "Grant"}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {settings.muted_notification_apps.length > 0 && (
+              <div className="muted-apps">
+                <span className="muted-apps-label">Muted apps</span>
+                {settings.muted_notification_apps.map((packageName) => (
+                  <button
+                    key={packageName}
+                    type="button"
+                    className="filter-chip"
+                    onClick={() =>
+                      onSave({
+                        muted_notification_apps:
+                          settings.muted_notification_apps.filter(
+                            (entry) => entry !== packageName,
+                          ),
+                      })
+                    }
+                    title={`Unmute ${packageName}`}
+                  >
+                    {packageName} · Unmute
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+
+      case "advanced":
+        return (
+          <>
+            <section className="m3-card">
+              <h2 className="section-title">Connection</h2>
+              <div className="setting-list">
+                <div className="setting-row">
+                  <div className="setting-copy">
+                    <span className="setting-title">Relay fallback</span>
+                    <span className="setting-hint">
+                      When two devices cannot connect directly, OpenDrop relays
+                      the encrypted traffic instead. This is automatic and
+                      cannot be changed here.
+                    </span>
+                  </div>
+                  <span className="soft-badge">Automatic</span>
+                </div>
+                <SwitchRow
+                  title="Telemetry pill"
+                  hint="Show a live connection status chip in the header."
+                  checked={settings.show_telemetry}
+                  onChange={(value) => onSave({ show_telemetry: value })}
+                />
+              </div>
+            </section>
+
+            <section className="m3-card">
+              <h2 className="section-title">Reset</h2>
+              <div className="setting-row">
+                <div className="setting-copy">
+                  <span className="setting-title">Reset defaults</span>
+                  <span className="setting-hint">
+                    Restore the default theme and display options. Paired
+                    devices and files are not touched.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="m3-button m3-button-outlined"
+                  onClick={() => setConfirmReset(true)}
+                >
+                  <RotateCcw size={15} />
+                  Reset
+                </button>
+              </div>
+            </section>
+          </>
+        );
+
+      case "about":
+        return (
+          <section className="m3-card">
+            <h2 className="section-title">OpenDrop</h2>
+            <p className="setting-hint section-sub">
+              <span className="mono">
+                {updater.currentVersion ? `v${updater.currentVersion}` : "Version unknown"}
+              </span>
+            </p>
+            <div className="update-status-row">
+              <div className="setting-copy">
+                <span className="setting-title">{updateTitle(updater)}</span>
+                {updater.phase === "available" && updater.info?.notes && (
+                  <p className="update-notes" title={updater.info.notes}>
+                    {updater.info.notes}
+                  </p>
+                )}
+                {updater.phase === "downloading" && (
+                  <span
+                    className={`update-progress ${
+                      updater.progress?.percent === null ? "is-indeterminate" : ""
+                    }`}
+                    aria-hidden
+                  >
+                    <span
+                      style={
+                        updater.progress?.percent === null
+                          ? undefined
+                          : { width: `${updater.progress?.percent ?? 0}%` }
+                      }
+                    />
+                  </span>
+                )}
+                {updater.error && (
+                  <span className="update-error">{updater.error}</span>
+                )}
+              </div>
+
+              <div className="update-actions">
+                {updater.phase === "available" && (
+                  <button
+                    type="button"
+                    className="m3-button m3-button-filled"
+                    onClick={() => void updater.installAndRelaunch()}
+                  >
+                    <Download size={15} />
+                    {updater.platform === "android"
+                      ? "Install update"
+                      : "Install and relaunch"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="m3-button m3-button-outlined"
+                  onClick={() => void updater.check(true)}
+                  disabled={
+                    updater.phase === "checking" ||
+                    updater.phase === "downloading" ||
+                    updater.phase === "installing" ||
+                    updater.phase === "permission"
+                  }
+                >
+                  {updater.phase === "checking" ? (
+                    <Loader2 size={15} className="spin" />
+                  ) : (
+                    <RefreshCw size={15} />
+                  )}
+                  Check for updates
+                </button>
+              </div>
+            </div>
+          </section>
+        );
+    }
+  }
+
+  const current = CATEGORIES.find((entry) => entry.id === category) ?? null;
+
+  return (
+    <div className="studio-view">
+      {current ? (
+        // Keyed so each category mounts fresh and plays the slide-in.
+        <div className="view-stack settings-pane is-forward" key={current.id}>
+          <div className="settings-pane-head">
             <button
               type="button"
-              className="m3-button m3-button-outlined"
-              onClick={() => void updater.check(true)}
-              disabled={
-                updater.phase === "checking" ||
-                updater.phase === "downloading" ||
-                updater.phase === "installing" ||
-                updater.phase === "permission"
-              }
+              className="m3-button m3-button-tonal settings-back"
+              onClick={() => {
+                feedback.tap();
+                onCategoryChange(null);
+              }}
             >
-              {updater.phase === "checking" ? (
-                <Loader2 size={15} className="spin" />
-              ) : (
-                <RefreshCw size={15} />
-              )}
-              Check for Updates
+              <ChevronLeft size={18} aria-hidden />
+              Back
             </button>
+            <h1 className="page-title" tabIndex={-1} ref={titleRef}>
+              {current.title}
+            </h1>
+          </div>
+          {renderCategory(current.id, settings)}
+        </div>
+      ) : (
+        <div className="view-stack settings-pane is-back" key="overview">
+          <h1 className="page-title" tabIndex={-1} ref={titleRef}>
+            Settings
+          </h1>
+          <div className="settings-grid">
+            {CATEGORIES.map(({ id, title, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className="settings-card"
+                onClick={() => {
+                  feedback.tap();
+                  onCategoryChange(id);
+                }}
+              >
+                <span className="settings-card-icon" aria-hidden>
+                  <Icon size={20} />
+                </span>
+                <span className="settings-card-copy">
+                  <span className="settings-card-title">{title}</span>
+                  <span className="setting-hint">{summaries[id]}</span>
+                </span>
+                <ChevronRight size={18} className="settings-card-chevron" aria-hidden />
+              </button>
+            ))}
           </div>
         </div>
-      </section>
+      )}
 
-      <section className="m3-card reset-panel">
-        <button
-          type="button"
-          className="m3-button m3-button-outlined"
-          onClick={() => {
-            feedback.tap();
-            onSave({
-              theme: "paper",
-              shape_style: "pill",
-              surface_style: "tonal",
-              mono_font: true,
-            });
-          }}
+      {confirmReset && (
+        <Modal
+          title="Reset defaults?"
+          onClose={() => setConfirmReset(false)}
+          footer={
+            <>
+              <button
+                type="button"
+                className="m3-button m3-button-tonal"
+                onClick={() => setConfirmReset(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="m3-button m3-button-filled"
+                onClick={() => {
+                  feedback.tap();
+                  onSave({
+                    theme: "paper",
+                    shape_style: "pill",
+                    surface_style: "tonal",
+                    mono_font: true,
+                  });
+                  setConfirmReset(false);
+                }}
+              >
+                Reset defaults
+              </button>
+            </>
+          }
         >
-          <RotateCcw size={15} />
-          Reset Defaults
-        </button>
-      </section>
+          <p className="setting-hint">
+            This switches back to the Paper theme and the default display
+            options. Your paired devices, files and sharing settings stay as
+            they are.
+          </p>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -682,27 +782,8 @@ function updateTitle(updater: Updater): string {
     case "error":
       return "Update failed";
     case "up-to-date":
-      return "Up to date";
+      return "You're up to date";
     default:
       return "Current version";
   }
-}
-
-function ShieldIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-    >
-      <path d="M20 13c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V5l8-3 8 3z" />
-      <path d="m9 12 2 2 4-4" />
-    </svg>
-  );
 }

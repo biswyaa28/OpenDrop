@@ -63,7 +63,7 @@ export default function DevicesView({
             }}
           >
             <Plus size={16} />
-            Pair Device
+            Pair device
           </button>
         </div>
 
@@ -80,7 +80,7 @@ export default function DevicesView({
               }}
             >
               <Plus size={16} />
-              Pair Device
+              Pair device
             </button>
           </div>
         ) : (
@@ -161,7 +161,7 @@ export default function DevicesView({
           <div className="section-heading">
             <div className="heading-with-icon">
               <Wifi size={18} aria-hidden />
-              <h2>Found Nearby</h2>
+              <h2>Found nearby</h2>
             </div>
             <span className="count-pill">{nearbyCount}</span>
           </div>
@@ -213,7 +213,7 @@ export default function DevicesView({
                 <div className="device-copy">
                   <div className="device-name-row">
                     <strong>{peer.name}</strong>
-                    <span className="mini-badge is-quickshare">QUICK SHARE</span>
+                    <span className="mini-badge is-quickshare">Quick Share</span>
                   </div>
                   <span className="device-meta">
                     {osLabel(peer.os)} · {peer.device_type}

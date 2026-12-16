@@ -32,7 +32,7 @@ interface PairModalProps {
   sasCode: string | null;
   /** SAS of an inbound pairing request, shown while another device scans us. */
   incomingSas: string | null;
-  /** A device picked from "Found Nearby": prefill its ID and open Paste. */
+  /** A device picked from "Found nearby": prefill its ID and open Paste. */
   prefill?: { endpointId: string; name?: string } | null;
   onClose: () => void;
   onPaired: (peer: PeerDevice, nickname?: string) => void;
@@ -425,7 +425,7 @@ export default function PairModal({
 
   return (
     <Modal
-      title="Pair Device"
+      title="Pair device"
       variant="sheet"
       onClose={onClose}
       footer={
@@ -441,7 +441,7 @@ export default function PairModal({
               disabled={pending || !code.trim()}
             >
               {pending ? <Loader2 size={16} className="spin" /> : <Check size={16} />}
-              Pair Device
+              Pair device
             </button>
           ) : mode === "scan" && scanState === "error" ? (
             <button

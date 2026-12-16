@@ -25,14 +25,22 @@ export function resolveTransferMode(
 }
 
 
-export type BackAction = "close-pair" | "transfer" | "send" | "exit";
+export type BackAction =
+  | "close-pair"
+  | "settings-home"
+  | "transfer"
+  | "send"
+  | "exit";
 
 export function resolveBackAction(
   tab: TabId,
   transferMode: TransferMode,
   pairOpen: boolean,
+  settingsCategoryOpen = false,
 ): BackAction {
   if (pairOpen) return "close-pair";
+  // A settings category unwinds to the settings overview before leaving.
+  if (tab === "settings" && settingsCategoryOpen) return "settings-home";
   if (tab !== "transfer") return "transfer";
   if (transferMode === "receive") return "send";
   return "exit";

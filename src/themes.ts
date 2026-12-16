@@ -14,7 +14,6 @@ export interface ThemeOption {
     ink: string;
     accent: string;
     accentInk: string;
-    border: string;
   };
 }
 
@@ -22,43 +21,40 @@ export const THEMES: ThemeOption[] = [
   {
     id: "paper",
     name: "Paper",
-    tagline: "Warm matte, zero glare",
+    tagline: "Light and matte",
     preview: {
-      canvas: "#F4F4F4",
-      surface: "#EAEAEA",
-      surfaceAlt: "#DDDDDD",
+      canvas: "#ECECEC",
+      surface: "#F7F7F7",
+      surfaceAlt: "#E3E3E3",
       ink: "#141414",
       accent: "#141414",
-      accentInk: "#F4F4F4",
-      border: "#858585",
+      accentInk: "#F7F7F7",
     },
   },
   {
     id: "graphite",
     name: "Graphite",
-    tagline: "Brushed silver on slate",
+    tagline: "Soft dark grey",
     preview: {
-      canvas: "#181818",
-      surface: "#222222",
-      surfaceAlt: "#2E2E2E",
-      ink: "#E4E4E4",
-      accent: "#E4E4E4",
-      accentInk: "#181818",
-      border: "#6D6D6D",
+      canvas: "#161616",
+      surface: "#202020",
+      surfaceAlt: "#2B2B2B",
+      ink: "#E8E8E8",
+      accent: "#E8E8E8",
+      accentInk: "#161616",
     },
   },
   {
     id: "oled",
     name: "OLED",
-    tagline: "True black, stark light",
+    tagline: "True black",
     preview: {
       canvas: "#000000",
-      surface: "#111111",
-      surfaceAlt: "#1C1C1C",
+      surface: "#141414",
+      surfaceAlt: "#1F1F1F",
       ink: "#F5F5F5",
       accent: "#F5F5F5",
       accentInk: "#000000",
-      border: "#696969",
     },
   },
 ];

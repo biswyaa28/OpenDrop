@@ -176,7 +176,7 @@ export default function ActivityView({
         <div className="section-heading">
           <div className="heading-with-icon">
             <Bell size={17} />
-            <h2>Android Notifications</h2>
+            <h2>Android notifications</h2>
           </div>
           {visibleNotifications.length > 0 && (
             <button
@@ -275,7 +275,7 @@ export default function ActivityView({
         <div className="section-heading">
           <div className="heading-with-icon">
             <History size={17} />
-            <h2>Transfer History</h2>
+            <h2>Transfer history</h2>
           </div>
           {history.length > 0 && (
             <button
@@ -363,7 +363,7 @@ export default function ActivityView({
                     <span className="history-meta">
                       {record.peer_name} · {record.items.length} item
                       {record.items.length === 1 ? "" : "s"} ·{" "}
-                      {formatBytes(record.total_size)} ·{" "}
+                      <span className="mono">{formatBytes(record.total_size)}</span> ·{" "}
                       {relativeTime(record.timestamp)}
                     </span>
                     {record.items.length > 0 && (

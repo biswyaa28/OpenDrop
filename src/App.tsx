@@ -17,6 +17,7 @@ import ReceiveView from "./components/ReceiveView";
 import TransferView from "./components/TransferView";
 import ActivityView from "./components/ActivityView";
 import ClipboardView from "./components/ClipboardView";
+import type { SettingsCategory } from "./components/StudioView";
 import DevicesView from "./components/DevicesView";
 import PairRequestModal from "./components/PairRequestModal";
 import OfferModal from "./components/OfferModal";
@@ -71,6 +72,8 @@ import {
   resolveAndroidPaths,
   saveMediaToGallery,
   setAndroidLiveClipboard,
+  applySystemInsets,
+  setLightSystemBars,
   setBackHandled,
   setKeepScreenOn,
   startTransferService,
@@ -199,6 +202,10 @@ function receivedMediaFiles(
 
 export default function App() {
   const [tab, setTab] = useState<TabId>(readStoredTab);
+  // Open settings category (null = overview). Lives here so Android Back and
+  // the Clipboard tab's "Clipboard settings" link can drive it.
+  const [settingsCategory, setSettingsCategory] =
+    useState<SettingsCategory | null>(null);
   const [transferMode, setTransferMode] = useState<TransferMode>(
     readStoredTransferMode,
   );
@@ -221,6 +228,8 @@ export default function App() {
    * of times a second while still showing smooth motion.
    */
   const pendingProgress = useRef(new Map<string, TransferProgressEvent>());
+  /** How to resend each outgoing transfer, keyed by transfer id (Retry). */
+  const retryActions = useRef(new Map<string, () => void>());
   const progressFrame = useRef<number | null>(null);
   const [snippets, setSnippets] = useState<TextSnippetEvent[]>([]);
   const [phoneNotifications, setPhoneNotifications] = useState<PhoneNotification[]>([]);
@@ -468,7 +477,10 @@ export default function App() {
   // Studio persists first, then this effect repaints the entire app live.
   useEffect(() => {
     const root = document.documentElement;
-    root.dataset.theme = resolveThemeId(settings?.theme);
+    const themeId = resolveThemeId(settings?.theme);
+    root.dataset.theme = themeId;
+    // Paper is the only light theme; give Android dark bar icons on it.
+    if (isAndroid()) setLightSystemBars(themeId === "paper");
   }, [settings?.theme]);
 
   // The platform is a styling input: macOS floats the traffic lights over the
@@ -477,6 +489,14 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.os = identity?.os ?? "";
   }, [identity?.os]);
+
+  // Android draws edge to edge: pull the native bar insets once the page is up.
+  useEffect(() => {
+    if (!isAndroid()) return;
+    applySystemInsets();
+    window.addEventListener("resize", applySystemInsets);
+    return () => window.removeEventListener("resize", applySystemInsets);
+  }, []);
 
   // The backend derives the advertised identity from the persisted device name,
   // so re-read it whenever that name changes.
@@ -778,10 +798,12 @@ export default function App() {
       if (paths.length === 0) return false;
       setBusyPeerId(peer.endpoint_id);
       try {
-        await invoke<string>("send_paths", {
+        const transferId = await invoke<string>("send_paths", {
           paths,
           peer_id: peer.endpoint_id,
         });
+        // Remember how to resend this exact transfer for the Retry button.
+        retryActions.current.set(transferId, () => void sendToPeerRef.current?.(peer, paths));
         pushToast("Offer sent", `Waiting for ${peer.name} to accept.`);
         return true;
       } catch (err) {
@@ -795,6 +817,9 @@ export default function App() {
     [pushToast],
   );
 
+  const sendToPeerRef = useRef<typeof sendToPeer>(undefined);
+  sendToPeerRef.current = sendToPeer;
+
   const sendToQuickShare = useCallback(
     async (
       peer: QuickSharePeer,
@@ -804,11 +829,14 @@ export default function App() {
       if (paths.length === 0 && !text) return false;
       setBusyPeerId(peer.endpoint_id);
       try {
-        await invoke<string>("send_to_quickshare", {
+        const transferId = await invoke<string>("send_to_quickshare", {
           peer_id: peer.endpoint_id,
           paths,
           text: text ?? null,
         });
+        retryActions.current.set(transferId, () =>
+          void sendToQuickShareRef.current?.(peer, paths, text),
+        );
         pushToast(
           "Quick Share request sent",
           `Waiting for ${peer.name} to accept. Compare the PIN on both screens.`,
@@ -987,14 +1015,24 @@ export default function App() {
   // pairing, navigation, and Receive mode to unwind before the app exits.
   useEffect(() => {
     setBackHandled(
-      resolveBackAction(tab, transferMode, pairOpen) !== "exit",
+      resolveBackAction(tab, transferMode, pairOpen, settingsCategory !== null) !==
+        "exit",
     );
-  }, [tab, transferMode, pairOpen]);
+  }, [tab, transferMode, pairOpen, settingsCategory]);
 
   useEffect(
     () =>
       subscribeToBack(() => {
-        const action = resolveBackAction(tab, transferMode, pairOpen);
+        const action = resolveBackAction(
+          tab,
+          transferMode,
+          pairOpen,
+          settingsCategory !== null,
+        );
+        if (action === "settings-home") {
+          setSettingsCategory(null);
+          return;
+        }
         if (action === "close-pair") {
           setPairOpen(false);
           setPendingPairSas(null);
@@ -1007,7 +1045,7 @@ export default function App() {
         }
         if (action === "send") setTransferMode("send");
       }),
-    [pairOpen, tab, transferMode],
+    [pairOpen, tab, transferMode, settingsCategory],
   );
 
   const cancelTransfer = useCallback(
@@ -1020,6 +1058,24 @@ export default function App() {
       }
     },
     [pushToast],
+  );
+
+  const sendToQuickShareRef = useRef<typeof sendToQuickShare>(undefined);
+  sendToQuickShareRef.current = sendToQuickShare;
+
+  const retryTransfer = useCallback(
+    (transferId: string) => {
+      const retry = retryActions.current.get(transferId);
+      retryActions.current.delete(transferId);
+      setTransfers((current) =>
+        current.filter((item) => item.transfer_id !== transferId),
+      );
+      if (retry) {
+        feedbackRef.current?.tap();
+        retry();
+      }
+    },
+    [],
   );
 
   const tapPeer = useCallback(
@@ -1590,7 +1646,7 @@ export default function App() {
   // React rejects with "Rendered more hooks than during the previous render".
   // `transfers` is ordered newest event first, so the last entry that is still
   // running is the transfer that started earliest. Following that one keeps the
-  // banner from flickering between simultaneous transfers (Send to All) and
+  // banner from flickering between simultaneous transfers (Send to all) and
   // keeps the wake lock alive until the last of them finishes.
   const activeTransfer =
     [...transfers]
@@ -1725,8 +1781,8 @@ export default function App() {
   const pairedCount = peers.filter((peer) => peer.is_paired).length;
   const nearbyCount = peers.filter((peer) => peer.is_nearby_lan).length;
   const telemetry = activeTransfer
-    ? `${activeTransfer.connection_type.toUpperCase()} · ${nearbyCount} NEARBY`
-    : `QUIC READY · ${nearbyCount} NEARBY`;
+    ? `${connectionLabel(activeTransfer.connection_type)} · ${nearbyCount} nearby`
+    : `Ready · ${nearbyCount} nearby`;
 
   return (
     <div className="app-shell">
@@ -1747,12 +1803,19 @@ export default function App() {
           pairedCount={pairedCount}
           onTabChange={(next) => {
             if (next !== tab) feedback.tap();
+            // Tapping Settings always lands on the category overview.
+            if (next === "settings") setSettingsCategory(null);
             setTab(next);
           }}
         />
 
         <main className="app-main" id="main">
           <div className="view-host">
+            {tab !== "settings" && (
+              <h1 className="page-title">
+                {TABS.find((entry) => entry.id === tab)?.label}
+              </h1>
+            )}
             {tab === "transfer" && (
               <TransferView
                 mode={transferMode}
@@ -1815,7 +1878,10 @@ export default function App() {
               <ClipboardView
                 settings={settings}
                 feedback={feedback}
-                onSave={saveSettings}
+                onOpenSettings={() => {
+                  setSettingsCategory("clipboard");
+                  setTab("settings");
+                }}
                 onError={(message) =>
                   pushToast("Something went wrong", humanizeError(message), "danger")
                 }
@@ -1859,6 +1925,8 @@ export default function App() {
                   settings={settings}
                   feedback={feedback}
                   updater={updater}
+                  category={settingsCategory}
+                  onCategoryChange={setSettingsCategory}
                   onSave={saveSettings}
                   onError={(message) =>
                     pushToast(
@@ -1884,6 +1952,12 @@ export default function App() {
             : null
         }
         onCancel={(transferId) => void cancelTransfer(transferId)}
+        onRetry={
+          currentTransfer?.direction === "send" &&
+          retryActions.current.has(currentTransfer.transfer_id)
+            ? retryTransfer
+            : undefined
+        }
       />
 
       <UpdateBanner updater={updater} raised={Boolean(currentTransfer)} />
@@ -1944,6 +2018,19 @@ export default function App() {
       )}
     </div>
   );
+}
+
+function connectionLabel(kind: TransferProgressEvent["connection_type"]): string {
+  switch (kind) {
+    case "direct":
+      return "Direct";
+    case "relay":
+      return "Relay";
+    case "connecting":
+      return "Connecting";
+    default:
+      return "Linking";
+  }
 }
 
 function BootScreen({
