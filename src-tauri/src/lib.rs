@@ -129,7 +129,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     {
         let tray_icon =
             tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
-        builder = builder.icon(tray_icon).icon_as_template(true);
+        builder = builder.icon_templated(tray_icon);
     }
     // Other desktop targets keep the app icon: the template convention is
     // macOS-only, and a transparent monochrome mark would vanish there.

@@ -9,7 +9,7 @@ dependency update. `--check` fails when this file is stale.
 
 This file is generated; do not edit it by hand.
 
-Totals: 789 Rust crates and 55 production JavaScript packages.
+Totals: 735 Rust crates and 55 production JavaScript packages.
 
 ## Rust dependencies (`src-tauri/Cargo.lock`)
 
@@ -33,7 +33,7 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `prost` 0.13.5
 - `prost-derive` 0.13.5
 - `sync_wrapper` 1.0.2
-- `tao` 0.37.2
+- `tao` 0.38.0
 
 ### Apache-2.0 / MIT
 
@@ -63,7 +63,7 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 
 ### Apache-2.0 OR MIT
 
-- `aes-gcm` 0.10.3
+- `aes-gcm` 0.11.1
 - `async-channel` 2.5.0
 - `async-executor` 1.14.1
 - `async-io` 2.6.0
@@ -76,9 +76,7 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `base16ct` 1.0.0
 - `base64ct` 1.8.3
 - `bit-set` 0.11.1
-- `bit-set` 0.8.0
 - `bit-vec` 0.10.2
-- `bit-vec` 0.8.0
 - `bit-vec` 0.9.1
 - `blocking` 1.7.0
 - `cargo_toml` 1.0.1
@@ -97,17 +95,17 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `event-listener-strategy` 0.5.4
 - `fastrand` 2.5.0
 - `futures-lite` 2.6.1
-- `ghash` 0.5.1
+- `ghash` 0.6.0
 - `identity-hash` 0.1.0
 - `idna_adapter` 1.2.2
 - `indexmap` 1.9.3
 - `indexmap` 2.14.2
 - `iroh-io` 0.6.2
-- `libappindicator` 0.9.0
-- `libappindicator-sys` 0.9.0
+- `libappindicator` 0.10.0
+- `libappindicator-sys` 0.10.0
 - `link-section` 0.19.4
 - `mdns-sd` 0.22.1
-- `muda` 0.20.0
+- `muda` 0.22.2
 - `multiversion_no_op` 1.0.0
 - `p256` 0.14.0
 - `parking` 2.2.1
@@ -117,9 +115,8 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `pin-project-lite` 0.2.19
 - `pkcs8` 0.11.0
 - `polling` 3.11.0
-- `polyval` 0.6.2
+- `polyval` 0.7.3
 - `portable-atomic` 1.15.0
-- `portable-atomic-util` 0.2.8
 - `primefield` 0.14.0
 - `primeorder` 0.14.0
 - `rfc6979` 0.6.0
@@ -130,34 +127,34 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `simd_cesu8` 1.2.0
 - `spki` 0.8.1
 - `syn-mid` 0.5.4
-- `tauri` 2.12.6
-- `tauri-build` 2.7.5
-- `tauri-codegen` 2.7.5
-- `tauri-macros` 2.7.5
-- `tauri-plugin` 2.7.3
+- `tauri` 2.13.1
+- `tauri-build` 2.8.1
+- `tauri-codegen` 2.8.1
+- `tauri-macros` 2.8.1
+- `tauri-plugin` 2.8.1
 - `tauri-plugin-clipboard-manager` 2.5.0
-- `tauri-plugin-dialog` 2.8.4
-- `tauri-plugin-fs` 2.7.1
-- `tauri-plugin-http` 2.9.0
+- `tauri-plugin-dialog` 2.9.0
+- `tauri-plugin-fs` 2.8.0
+- `tauri-plugin-http` 2.10.0
 - `tauri-plugin-opener` 2.7.3
 - `tauri-plugin-os` 2.4.0
 - `tauri-plugin-process` 2.4.0
 - `tauri-plugin-updater` 2.14.1
-- `tauri-runtime` 2.12.3
-- `tauri-runtime-wry` 2.12.4
-- `tauri-utils` 2.10.3
+- `tauri-runtime` 2.13.1
+- `tauri-runtime-wry` 2.14.0
+- `tauri-utils` 2.11.1
 - `utf8_iter` 1.1.0
 - `utf_types` 1.0.0
-- `uuid` 1.29.2
+- `uuid` 1.29.3
 - `window-vibrancy` 0.8.1
 - `wnaf` 0.14.1
-- `wry` 0.57.2
+- `wry` 0.58.2
 - `zeroize` 1.9.1
 - `zeroize_derive` 1.5.0
 
 ### Apache-2.0 WITH LLVM-exception
 
-- `target-lexicon` 0.12.16
+- `target-lexicon` 0.13.5
 
 ### Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 
@@ -234,19 +231,19 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 
 ### ISC
 
-- `libloading` 0.7.4
+- `libloading` 0.9.1
 - `rustls-webpki` 0.103.17
 - `untrusted` 0.9.0
 
 ### MIT
 
-- `atk` 0.18.2
-- `atk-sys` 0.18.2
+- `atk` 0.19.0
+- `atk-sys` 0.19.0
 - `block2` 0.6.2
 - `bytes` 1.12.1
-- `cairo-rs` 0.18.5
-- `cairo-sys-rs` 0.18.2
-- `cargo_metadata` 0.19.2
+- `cairo-rs` 0.22.11
+- `cairo-sys-rs` 0.22.9
+- `cargo_metadata` 0.23.1
 - `cfb` 0.14.0
 - `cfg_aliases` 0.2.2
 - `combine` 4.6.9
@@ -263,42 +260,40 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `derive_more-impl` 2.1.1
 - `dlopen2` 0.8.2
 - `dlopen2_derive` 0.4.3
-- `dom_query` 0.28.0
-- `dom_query` 0.29.0
+- `dom_query` 0.30.0
 - `embed-resource` 3.0.12
 - `endi` 1.1.1
 - `fax` 0.2.7
 - `futures-buffered` 0.2.14
-- `gdk` 0.18.2
-- `gdk-pixbuf` 0.18.5
-- `gdk-pixbuf-sys` 0.18.0
-- `gdk-sys` 0.18.2
-- `gdkwayland-sys` 0.18.2
-- `gdkx11` 0.18.2
-- `gdkx11-sys` 0.18.2
+- `gdk` 0.19.0
+- `gdk-pixbuf` 0.22.11
+- `gdk-pixbuf-sys` 0.22.9
+- `gdk-sys` 0.19.0
+- `gdkwayland-sys` 0.19.0
+- `gdkx11` 0.19.0
+- `gdkx11-sys` 0.19.0
 - `genawaiter` 0.99.1
-- `generic-array` 0.14.7
-- `gio` 0.18.4
-- `gio-sys` 0.18.1
-- `glib` 0.18.5
-- `glib-macros` 0.18.5
-- `glib-sys` 0.18.1
-- `gobject-sys` 0.18.0
-- `gtk` 0.18.2
-- `gtk-sys` 0.18.2
-- `gtk3-macros` 0.18.2
+- `gio` 0.22.11
+- `gio-sys` 0.22.11
+- `glib` 0.22.11
+- `glib-macros` 0.22.11
+- `glib-sys` 0.22.11
+- `gobject-sys` 0.22.9
+- `gtk` 0.19.0
+- `gtk-sys` 0.19.0
+- `gtk3-macros` 0.19.0
 - `h2` 0.4.20
 - `http-body` 1.1.0
 - `http-body-util` 0.1.5
 - `hyper` 1.12.0
 - `hyper-util` 0.1.21
 - `ico` 0.6.0
-- `igd-next` 0.17.1
+- `igd-next` 0.18.0
 - `infer` 0.22.0
 - `is-docker` 0.2.0
 - `is-wsl` 0.4.0
-- `javascriptcore-rs` 1.1.2
-- `javascriptcore-rs-sys` 1.1.1
+- `javascriptcore-rs` 2.1.0
+- `javascriptcore-rs-sys` 2.1.0
 - `libm` 0.2.16
 - `libredox` 0.1.25
 - `loom` 0.7.3
@@ -308,14 +303,10 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `memoffset` 0.9.1
 - `minisign-verify` 0.3.0
 - `mio` 1.2.5
-- `netdev` 0.45.1
-- `netdev` 0.46.3
-- `netlink-packet-core` 0.8.2
+- `netdev` 0.48.1
 - `netlink-packet-core` 0.9.0
-- `netlink-packet-route` 0.31.0
 - `netlink-packet-route` 0.33.0
-- `netlink-proto` 0.12.2
-- `netlink-sys` 0.8.8
+- `netlink-proto` 0.13.0
 - `netlink-sys` 0.9.0
 - `new_debug_unreachable` 1.0.6
 - `nix` 0.31.3
@@ -328,19 +319,14 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `open` 5.4.5
 - `os_info` 3.15.0
 - `os_pipe` 1.2.3
-- `pango` 0.18.3
-- `pango-sys` 0.18.0
+- `pango` 0.22.9
+- `pango-sys` 0.22.11
 - `papaya` 0.2.5
 - `pem` 4.0.0
-- `phf` 0.13.1
 - `phf` 0.14.0
-- `phf_codegen` 0.13.1
 - `phf_codegen` 0.14.0
-- `phf_generator` 0.13.1
 - `phf_generator` 0.14.0
-- `phf_macros` 0.13.1
 - `phf_macros` 0.14.0
-- `phf_shared` 0.13.1
 - `phf_shared` 0.14.0
 - `plist` 1.10.3
 - `positioned-io` 0.3.5
@@ -349,20 +335,19 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `quick-xml` 0.42.0
 - `redox_syscall` 0.5.18
 - `redox_users` 0.5.3
-- `rfd` 0.17.2
+- `rfd` 0.18.0
 - `schannel` 0.1.30
 - `schemars` 0.8.22
-- `schemars` 0.9.0
-- `schemars` 1.2.3
 - `schemars_derive` 0.8.22
 - `seize` 0.5.1
 - `sharded-slab` 0.1.7
 - `simd-adler32` 0.3.10
 - `simple-dns` 0.12.0
+- `simple-dns` 0.13.1
 - `slab` 0.4.12
 - `socket-pktinfo` 0.4.3
-- `soup3` 0.5.0
-- `soup3-sys` 0.5.0
+- `soup3` 0.9.0
+- `soup3-sys` 0.9.0
 - `spin` 0.10.1
 - `spin` 0.9.9
 - `strsim` 0.11.1
@@ -372,7 +357,7 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `synstructure` 0.14.0
 - `tauri-winres` 0.3.7
 - `tiff` 0.11.3
-- `tokio` 1.54.1
+- `tokio` 1.54.2
 - `tokio-macros` 2.7.2
 - `tokio-stream` 0.1.19
 - `tokio-util` 0.7.20
@@ -401,12 +386,11 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `wayland-protocols-wlr` 0.3.12
 - `wayland-scanner` 0.31.11
 - `wayland-sys` 0.31.11
-- `webkit2gtk` 2.0.2
-- `webkit2gtk-sys` 2.0.2
+- `webkit2gtk` 3.1.0
+- `webkit2gtk-sys` 3.1.0
 - `webview2-com` 0.39.1
 - `webview2-com-macros` 0.8.1
 - `webview2-com-sys` 0.39.1
-- `winnow` 0.5.40
 - `winnow` 1.0.5
 - `winreg` 0.56.0
 - `x11` 2.21.0
@@ -425,11 +409,10 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 
 ### MIT OR Apache-2.0
 
-- `aead` 0.5.2
-- `aes` 0.8.4
+- `aead` 0.6.1
 - `aes` 0.9.4
 - `android_system_properties` 0.1.6
-- `anyhow` 1.0.104
+- `anyhow` 1.0.105
 - `arboard` 3.7.0
 - `arc-swap` 1.9.5
 - `arrayvec` 0.7.8
@@ -445,19 +428,17 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `base64` 0.23.1
 - `binary-merge` 0.1.2
 - `bitflags` 2.13.2
-- `block-buffer` 0.10.4
 - `block-buffer` 0.12.1
 - `block-padding` 0.4.2
 - `bumpalo` 3.20.4
 - `camino` 1.2.6
-- `cargo-platform` 0.1.9
+- `cargo-platform` 0.3.3
 - `cbc` 0.2.1
 - `cc` 1.11.2
-- `cfg-expr` 0.15.8
+- `cfg-expr` 0.20.11
 - `cfg-if` 1.0.5
 - `chacha20` 0.10.2
 - `chrono` 0.4.45
-- `cipher` 0.4.4
 - `cipher` 0.5.2
 - `cobs` 0.3.0
 - `cookie` 0.18.3
@@ -468,20 +449,17 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `core-graphics` 0.25.0
 - `core-graphics-types` 0.2.0
 - `cpubits` 0.1.1
-- `cpufeatures` 0.2.17
 - `cpufeatures` 0.3.1
 - `crc32fast` 1.5.5
 - `critical-section` 1.2.0
 - `crossbeam-channel` 0.5.17
 - `crossbeam-utils` 0.8.23
-- `crypto-common` 0.1.7
 - `crypto-common` 0.2.2
-- `ctr` 0.9.2
+- `ctr` 0.10.1
 - `data-url` 0.3.2
 - `der-parser` 10.0.0
 - `deranged` 0.5.9
 - `diatomic-waker` 0.2.3
-- `digest` 0.10.7
 - `digest` 0.11.3
 - `dirs` 6.0.0
 - `dirs` 7.0.0
@@ -526,13 +504,11 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `hashbrown` 0.15.5
 - `hashbrown` 0.17.1
 - `heapless` 0.7.17
-- `heck` 0.4.1
 - `heck` 0.5.0
 - `hermit-abi` 0.5.3
 - `hex` 0.4.3
 - `hkdf` 0.13.0
 - `hmac` 0.13.0
-- `html5ever` 0.39.0
 - `html5ever` 0.40.1
 - `http` 1.5.0
 - `httparse` 1.10.1
@@ -542,17 +518,16 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `iana-time-zone-haiku` 0.1.2
 - `idna` 1.1.0
 - `image` 0.25.10
-- `inout` 0.1.4
 - `inout` 0.2.6
 - `inplace-vec-builder` 0.1.1
 - `ipnet` 2.12.2
-- `iroh` 1.4.1
-- `iroh-base` 1.4.1
+- `iroh` 1.4.2
+- `iroh-base` 1.7.0
 - `iroh-blobs` 0.104.1
-- `iroh-dns` 1.4.1
+- `iroh-dns` 1.7.0
 - `iroh-metrics` 1.0.2
 - `iroh-metrics-derive` 1.0.1
-- `iroh-relay` 1.4.1
+- `iroh-relay` 1.4.2
 - `iroh-tickets` 1.0.0
 - `iroh-util` 0.7.0
 - `itertools` 0.14.0
@@ -563,14 +538,13 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `jni-sys` 0.4.1
 - `jni-sys-macros` 0.4.1
 - `js-sys` 0.3.107
-- `jsonptr` 0.7.1
+- `jsonptr` 0.8.2
 - `keyboard-types` 0.8.3
 - `lazy_static` 1.5.1
 - `libc` 0.2.191
 - `litrs` 1.1.0
 - `lock_api` 0.4.14
 - `log` 0.4.35
-- `markup5ever` 0.39.0
 - `markup5ever` 0.40.0
 - `mime` 0.3.18
 - `n0-dns-resolver` 0.1.0
@@ -582,9 +556,9 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `ndk-context` 0.1.1
 - `ndk-sys` 0.6.0+11769913
 - `nested_enum_utils` 0.2.3
-- `netwatch` 0.19.3
+- `netwatch` 0.20.3
 - `noq` 1.4.0
-- `noq-proto` 1.4.0
+- `noq-proto` 1.7.0
 - `noq-udp` 1.4.0
 - `num-bigint` 0.4.8
 - `num-conv` 0.2.2
@@ -592,36 +566,30 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `num-traits` 0.2.19
 - `oid-registry` 0.8.1
 - `once_cell` 1.21.4
-- `opaque-debug` 0.3.1
 - `openssl-probe` 0.2.2
 - `ordered-stream` 0.2.0
 - `osakit` 0.3.1
 - `parking_lot` 0.12.5
 - `parking_lot_core` 0.9.12
-- `paste` 1.0.15
 - `percent-encoding` 2.3.2
 - `petgraph` 0.8.3
 - `piper` 0.2.5
 - `pkg-config` 0.3.34
 - `png` 0.18.1
-- `portmapper` 0.19.3
+- `portmapper` 0.20.3
 - `postcard` 1.1.3
 - `postcard-derive` 0.2.2
 - `powerfmt` 0.2.1
-- `proc-macro-crate` 1.3.1
-- `proc-macro-crate` 2.0.2
 - `proc-macro-crate` 3.5.0
 - `proc-macro-error` 0.4.12
-- `proc-macro-error` 1.0.4
 - `proc-macro-error-attr` 0.4.12
-- `proc-macro-error-attr` 1.0.4
 - `proc-macro-hack` 0.5.20+deprecated
 - `proc-macro2` 1.0.107
 - `quinn` 0.11.12
 - `quinn-proto` 0.11.19
 - `quinn-udp` 0.5.16
 - `quote` 1.0.47
-- `rand` 0.10.4
+- `rand` 0.10.5
 - `rand_core` 0.10.1
 - `rand_pcg` 0.10.2
 - `range-collections` 0.4.6
@@ -651,29 +619,22 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `serde_derive_internals` 0.29.1
 - `serde_json` 1.0.157
 - `serde_repr` 0.1.21
-- `serde_spanned` 0.6.9
 - `serde_spanned` 1.1.3
 - `serde_with` 3.24.0
 - `serde_with_macros` 3.24.0
 - `serialize-to-javascript` 0.1.2
 - `serialize-to-javascript-impl` 0.1.2
-- `servo_arc` 0.4.3
 - `servo_arc` 0.5.0
-- `sha2` 0.10.9
-- `sha2` 0.11.1
+- `sha2` 0.11.3
 - `shlex` 2.0.1
 - `signal-hook-registry` 1.4.8
 - `simdutf8` 0.1.5
 - `siphasher` 1.0.4
 - `smallvec` 1.16.5
 - `socket2` 0.6.5
-- `softbuffer` 0.4.8
-- `sorted-index-buffer` 0.2.1
 - `stable_deref_trait` 1.2.1
 - `string_cache` 0.11.0
-- `string_cache` 0.9.0
 - `string_cache_codegen` 0.11.2
-- `string_cache_codegen` 0.6.1
 - `swift-rs` 1.0.9
 - `syn` 1.0.109
 - `syn` 2.0.119
@@ -682,7 +643,8 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `system-configuration` 0.7.0
 - `system-configuration` 0.8.0
 - `system-configuration-sys` 0.6.0
-- `system-deps` 6.2.2
+- `system-deps` 7.0.8
+- `system-deps` 9.0.1
 - `tao-macros` 0.1.4
 - `tar` 0.4.46
 - `tempfile` 3.27.0
@@ -696,22 +658,18 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `time-core` 0.1.9
 - `time-macros` 0.2.32
 - `tokio-rustls` 0.26.6
-- `toml` 0.8.2
 - `toml` 1.2.1+spec-1.1.0
-- `toml_datetime` 0.6.3
 - `toml_datetime` 1.1.3+spec-1.1.0
-- `toml_edit` 0.19.15
-- `toml_edit` 0.20.2
 - `toml_edit` 0.25.19+spec-1.1.0
 - `toml_parser` 1.1.5+spec-1.1.0
 - `toml_writer` 1.2.0+spec-1.1.0
-- `tray-icon` 0.25.1
+- `tray-icon` 0.27.0
 - `typed-path` 0.13.0
 - `typeid` 1.0.3
 - `typenum` 1.20.1
 - `unicode-segmentation` 1.13.3
 - `unicode-xid` 0.2.6
-- `universal-hash` 0.5.1
+- `universal-hash` 0.6.1
 - `url` 2.5.9
 - `wasm-bindgen` 0.2.130
 - `wasm-bindgen-futures` 0.4.80
@@ -722,7 +680,6 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `wasm-streams` 0.5.0
 - `web-sys` 0.3.107
 - `web-time` 1.1.0
-- `web_atoms` 0.2.6
 - `web_atoms` 0.3.0
 - `weezl` 0.1.12
 - `widestring` 1.2.1
@@ -802,8 +759,6 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 ### MIT/Apache-2.0
 
 - `asn1-rs-impl` 0.2.0
-- `bitflags` 1.3.2
-- `bs58` 0.5.1
 - `core_detect` 1.0.0
 - `curve25519-dalek-derive` 0.1.1
 - `downcast-rs` 1.2.1
@@ -820,7 +775,7 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `ident_case` 1.0.1
 - `ipconfig` 0.3.4
 - `jni` 0.21.1
-- `json-patch` 4.2.0
+- `json-patch` 5.0.0
 - `minimal-lexical` 0.2.1
 - `psl-types` 2.0.11
 - `publicsuffix` 2.3.0
@@ -837,13 +792,10 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 
 ### MPL-2.0
 
-- `attohttpc` 0.30.1
-- `cssparser` 0.37.0
 - `cssparser` 0.38.0
 - `cssparser-macros` 0.7.1
 - `dtoa-short` 0.3.5
 - `option-ext` 0.2.0
-- `selectors` 0.38.0
 - `selectors` 0.41.0
 
 ### Unicode-3.0
@@ -878,11 +830,6 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `aho-corasick` 1.1.5
 - `byteorder` 1.5.0
 - `byteorder-lite` 0.1.0
-- `jiff` 0.2.46
-- `jiff-core` 0.1.8
-- `jiff-static` 0.2.46
-- `jiff-tzdb` 0.1.10
-- `jiff-tzdb-platform` 0.1.3
 - `memchr` 2.8.3
 - `walkdir` 3.1.1
 - `winapi-util` 0.1.11
@@ -912,15 +859,14 @@ Totals: 789 Rust crates and 55 production JavaScript packages.
 - `objc2-core-image` 0.3.2
 - `objc2-core-location` 0.3.2
 - `objc2-core-text` 0.3.2
-- `objc2-core-wlan` 0.3.2
 - `objc2-exception-helper` 0.1.1
 - `objc2-io-surface` 0.3.2
 - `objc2-osa-kit` 0.3.2
 - `objc2-quartz-core` 0.3.2
 - `objc2-security` 0.3.2
-- `objc2-security-foundation` 0.3.2
 - `objc2-system-configuration` 0.3.2
 - `objc2-ui-kit` 0.3.2
+- `objc2-uniform-type-identifiers` 0.3.2
 - `objc2-user-notifications` 0.3.2
 - `objc2-web-kit` 0.3.2
 - `tinyvec` 1.13.3
