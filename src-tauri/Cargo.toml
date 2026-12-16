@@ -89,7 +89,7 @@ prost = "0.13"
 p256 = { version = "0.14", features = ["ecdh"] }
 hkdf = "0.13"
 aes = "0.9"
-cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
 hmac = "0.13"
 rand = "0.10"
 base64 = "0.22"
