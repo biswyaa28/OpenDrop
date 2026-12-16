@@ -9,7 +9,7 @@ dependency update. `--check` fails when this file is stale.
 
 This file is generated; do not edit it by hand.
 
-Totals: 788 Rust crates and 55 production JavaScript packages.
+Totals: 789 Rust crates and 55 production JavaScript packages.
 
 ## Rust dependencies (`src-tauri/Cargo.lock`)
 
@@ -884,12 +884,13 @@ Totals: 788 Rust crates and 55 production JavaScript packages.
 - `jiff-tzdb` 0.1.10
 - `jiff-tzdb-platform` 0.1.3
 - `memchr` 2.8.3
+- `walkdir` 3.1.1
 - `winapi-util` 0.1.11
 
 ### Unlicense/MIT
 
 - `same-file` 1.0.6
-- `walkdir` 2.5.0
+- `walkdir` 2.5.1
 
 ### Zlib
 
@@ -937,11 +938,11 @@ Totals: 788 Rust crates and 55 production JavaScript packages.
 
 ### Apache-2.0 OR MIT
 
-- `@tauri-apps/api` 2.12.5
+- `@tauri-apps/api` 2.13.0
 
 ### BSD-3-Clause
 
-- `source-map-js` 1.2.2
+- `source-map-js` 1.3.0
 
 ### BlueOak-1.0.0
 
@@ -949,7 +950,7 @@ Totals: 788 Rust crates and 55 production JavaScript packages.
 
 ### ISC
 
-- `lucide-react` 1.73.0
+- `lucide-react` 1.90.0
 - `picocolors` 1.1.1
 - `qrcode.react` 4.2.0
 
@@ -964,8 +965,8 @@ Totals: 788 Rust crates and 55 production JavaScript packages.
 - `@jridgewell/sourcemap-codec` 1.6.0
 - `@jridgewell/trace-mapping` 0.3.31
 - `@napi-rs/wasm-runtime` 1.2.2
-- `@oxc-project/types` 0.156.0
-- `@rolldown/binding-darwin-arm64` 1.2.19
+- `@oxc-project/types` 0.161.0
+- `@rolldown/binding-darwin-arm64` 1.4.0
 - `@rolldown/pluginutils` 1.1.1
 - `@tailwindcss/node` 4.3.5
 - `@tailwindcss/oxide` 4.3.5
@@ -973,7 +974,7 @@ Totals: 788 Rust crates and 55 production JavaScript packages.
 - `@tailwindcss/oxide-wasm32-wasi` 4.3.5
 - `@tailwindcss/vite` 4.3.5
 - `@tybys/wasm-util` 0.10.3
-- `@types/react` 19.3.0
+- `@types/react` 19.3.3
 - `csstype` 3.2.3
 - `enhanced-resolve` 5.27.0
 - `fdir` 6.5.0
@@ -982,22 +983,22 @@ Totals: 788 Rust crates and 55 production JavaScript packages.
 - `magic-string` 1.4.5
 - `nanoid` 3.3.20
 - `picomatch` 4.0.7
-- `postcss` 8.5.33
+- `postcss` 8.5.34
 - `react` 19.3.1
 - `react-dom` 19.3.1
-- `rolldown` 1.2.19
+- `rolldown` 1.4.0
 - `scheduler` 0.28.0
 - `tailwindcss` 4.3.5
 - `tapable` 2.3.4
 - `tinyglobby` 0.2.17
-- `vite` 8.3.8
+- `vite` 8.4.2
 
 ### MIT OR Apache-2.0
 
 - `@tauri-apps/plugin-clipboard-manager` 2.5.0
-- `@tauri-apps/plugin-dialog` 2.8.4
-- `@tauri-apps/plugin-fs` 2.7.1
-- `@tauri-apps/plugin-http` 2.9.0
+- `@tauri-apps/plugin-dialog` 2.9.0
+- `@tauri-apps/plugin-fs` 2.8.0
+- `@tauri-apps/plugin-http` 2.10.0
 - `@tauri-apps/plugin-opener` 2.7.3
 - `@tauri-apps/plugin-os` 2.4.0
 - `@tauri-apps/plugin-process` 2.4.0
