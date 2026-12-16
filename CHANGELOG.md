@@ -6,6 +6,20 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-16
+
+### Changed
+
+- Website moved from Vercel to Cloudflare Pages at
+  `https://opendrop-app.pages.dev/`.
+- Release binaries and `latest.json` are mirrored to Cloudflare Pages
+  (`https://opendrop-downloads.pages.dev/`) before GitHub Releases are
+  published; GitHub keeps the archival assets and checksums.
+- The macOS updater manifest now points directly at the Cloudflare Pages
+  mirror. Android manifests keep the GitHub `url` for shipped v0.3.0 clients
+  and add a Pages `cdn_url` preferred by newer builds. The Rust downloader
+  accepts both URL prefixes.
+
 ## [0.3.0] — 2026-12-16
 
 ### Changed
