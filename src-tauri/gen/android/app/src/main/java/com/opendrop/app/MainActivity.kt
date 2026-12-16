@@ -39,6 +39,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -316,8 +319,55 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(nativeBridge, "OpenDropAndroid")
     webView.addJavascriptInterface(nativeBridge, "__opendropNative")
     configureMediaCapture(webView)
+    trackSystemInsets()
     // Replay notifications/clips captured while the WebView was rebuilding.
     OpenDropBridge.attach(this)
+  }
+
+  /**
+   * Latest system-bar and cutout insets in CSS pixels (top, right, bottom,
+   * left). The edge-to-edge window draws behind the status and navigation
+   * bars; the page reads these through `--inset-*` so its frosted top bar and
+   * floating nav can clear them even on WebViews whose
+   * `env(safe-area-inset-*)` is zero.
+   */
+  @Volatile private var insetsCss = floatArrayOf(0f, 0f, 0f, 0f)
+
+  private fun trackSystemInsets() {
+    val content = findViewById<android.view.View>(android.R.id.content) ?: return
+    ViewCompat.setOnApplyWindowInsetsListener(content) { _, insets ->
+      val bars = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+      )
+      val density = resources.displayMetrics.density
+      insetsCss = floatArrayOf(
+        bars.top / density,
+        bars.right / density,
+        bars.bottom / density,
+        bars.left / density,
+      )
+      pushSystemInsets()
+      // Not consumed: the WebView still gets its own env() values.
+      insets
+    }
+    ViewCompat.requestApplyInsets(content)
+  }
+
+  private fun pushSystemInsets() {
+    val view = webView ?: return
+    val v = insetsCss
+    val script =
+      "(function(){var s=document.documentElement.style;" +
+        "s.setProperty('--inset-top','${v[0]}px');" +
+        "s.setProperty('--inset-right','${v[1]}px');" +
+        "s.setProperty('--inset-bottom','${v[2]}px');" +
+        "s.setProperty('--inset-left','${v[3]}px');})();"
+    view.post { view.evaluateJavascript(script, null) }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    pushSystemInsets()
   }
 
   override fun onDestroy() {
@@ -600,6 +650,27 @@ class MainActivity : TauriActivity() {
   // -------------------------------------------------------------------------
 
   private inner class NativeBridge {
+    /**
+     * Match the status and navigation bar icon colour to the app theme, which
+     * can differ from the system's light/dark mode (Paper is light, Graphite
+     * and OLED are dark).
+     */
+    @JavascriptInterface
+    fun setLightSystemBars(light: Boolean) {
+      runOnUiThread {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = light
+        controller.isAppearanceLightNavigationBars = light
+      }
+    }
+
+    /** Pull-side of [pushSystemInsets]: the page asks once it has booted. */
+    @JavascriptInterface
+    fun getSystemInsets(): String {
+      val v = insetsCss
+      return "${v[0]},${v[1]},${v[2]},${v[3]}"
+    }
+
     /**
      * Copy `content://` selections into the cache and report POSIX paths.
      *

@@ -1,97 +1,115 @@
-/* Hallmark · redesign: restyle · scope: app · built: the project
-   critique: the default theme set `--shadow-card: none`, so 53 hairline
-   borders were doing the work of elevation; surfaces now float on a ring plus
-   a two-layer shadow and the hairlines drop to 8% ink. Layout is untouched. */
+/* OpenDrop stylesheet. Tokens first, then base, shell and components. */
 
 @import "tailwindcss";
 
 /* ==========================================================================
-   OpenDrop — Monochrome Material You
-   Tokens are switched by the canonical data-theme attribute on <html>.
+   OpenDrop design tokens
+   Strictly monochrome (white, grey, black). Three themes, switched by the
+   data-theme attribute on <html>. Every component reads these tokens; nothing
+   below hard-codes a colour. Status is carried by icon, text and shade.
+
+   Layering rule: no outlines. A layer is separated from the one beneath it by
+   background shade, spacing and a soft, wide shadow. OLED cannot show a
+   shadow on true black, so its surfaces step lighter instead.
    ========================================================================== */
 
 @font-face {
-  font-family: "Space Grotesk";
-  font-style: normal;
-  font-weight: 300 700;
-  font-display: swap;
-  src: url("/fonts/SpaceGrotesk-latin.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "Inter";
+  font-family: "Geist";
   font-style: normal;
   font-weight: 100 900;
   font-display: swap;
-  src: url("/fonts/Inter-latin.woff2") format("woff2");
+  src: url("/fonts/Geist-latin.woff2") format("woff2");
 }
 
 @font-face {
-  font-family: "JetBrains Mono";
+  font-family: "Geist Mono";
   font-style: normal;
-  font-weight: 400 800;
+  font-weight: 100 900;
   font-display: swap;
-  src: url("/fonts/JetBrainsMono-latin.woff2") format("woff2");
+  src: url("/fonts/GeistMono-latin.woff2") format("woff2");
 }
 
 :root {
-  --font-display: "Space Grotesk", "Avenir Next", "Segoe UI", sans-serif;
-  --font-ui: "Inter", "Helvetica Neue", "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "SFMono-Regular", "SF Mono", Menlo,
-    Consolas, "Liberation Mono", monospace;
+  /* Geist for all UI. Geist Mono is reserved for IPs, device IDs and file
+     sizes (the .mono utility); nothing else may use --font-mono. */
+  --font-ui: "Geist", "Helvetica Neue", "Segoe UI", system-ui, sans-serif;
+  --font-display: var(--font-ui);
+  --font-mono: "Geist Mono", "SFMono-Regular", "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
 
-  /* E-Ink Paper is both the default and the first selectable theme. */
-  --bg-canvas: #f4f4f4;
-  --surface-1: #eaeaea;
-  --surface-2: #dddddd;
-  --surface-3: #d2d2d2;
+  /* Type scale: size / weight. Line heights are set with the role. */
+  --text-title-size: 28px;
+  --text-title-weight: 600;
+  --text-section-size: 18px;
+  --text-section-weight: 600;
+  --text-label-size: 15px;
+  --text-label-weight: 500;
+  --text-helper-size: 13px;
+  --text-helper-weight: 400;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur-base: 220ms;
+
+  /* Paper (default): light grey canvas, lighter cards, darker insets. */
+  --bg-canvas: #ececec;
+  --surface-1: #f7f7f7;
+  --surface-2: #e3e3e3;
+  --surface-3: #d8d8d8;
   --ink-primary: #141414;
-  --ink-secondary: #454545;
-  --ink-muted: #585858;
-  /* No drawn outlines. Every edge is a 1px ring at a low alpha of the ink,
-     which reads as a border without the wireframe look. Rising contrast
-     preferences turn it back up (see the media queries below the themes).
-     color-mix follows the sheet's existing floor (see the header backdrop). */
-  --edge-ring-color: color-mix(in srgb, var(--ink-primary) 9%, transparent);
-  --border-hairline: var(--edge-ring-color);
+  --ink-secondary: #3d3d3d;
+  --ink-muted: #595959;
   --accent-fill: #141414;
-  --accent-ink: #f4f4f4;
+  --accent-ink: #f7f7f7;
+
   /* Short aliases kept so every surface rule keeps working unchanged. */
   --canvas: var(--bg-canvas);
-  --outline: var(--border-hairline);
   --accent: var(--accent-fill);
   --on-accent: var(--accent-ink);
-  --outline-soft: #d5d5d5;
-  --outline-strong: #141414;
   --accent-soft: rgba(20, 20, 20, 0.08);
-  --accent-softer: rgba(20, 20, 20, 0.035);
-  --shadow-color: rgba(20, 20, 20, 0.1);
-  --shadow-strong: rgba(20, 20, 20, 0.22);
-  /* Elevation: a 1px contact shadow for the edge plus a wide ambient one for
-     the lift. The ring rides first so a shadowed surface still has an edge to
-     sit against, which is what the old 1.5px border was doing. */
-  --elev-1: 0 1px 2px var(--shadow-color), 0 12px 28px -22px var(--shadow-strong);
-  --elev-2: 0 2px 5px var(--shadow-color),
-    0 26px 56px -30px var(--shadow-strong);
-  --shadow-card: 0 0 0 1px var(--edge-ring-color), var(--elev-1);
+  --accent-softer: rgba(20, 20, 20, 0.04);
+  --shadow-color: rgba(20, 20, 20, 0.06);
+  --shadow-strong: rgba(20, 20, 20, 0.16);
   --scrim: rgba(20, 20, 20, 0.45);
+  /* Translucent bars that content scrolls under (frosted glass). */
+  --bar-bg: color-mix(in srgb, var(--canvas) 72%, transparent);
 
-  --tonal-border: var(--outline);
-  --theme-border-width: 1.5px;
-  --control-border-width: 1px;
+  /* No outlines anywhere: these resolve to nothing. Kept so older rules that
+     still reference them stay valid. */
+  --edge-ring-color: transparent;
+  --border-hairline: transparent;
+  --outline: transparent;
+  --outline-soft: transparent;
+  --outline-strong: transparent;
+  --tonal-border: transparent;
+  --theme-border-width: 0;
+  --control-border-width: 0;
+  --card-border-width: 0;
+  --card-border-color: transparent;
+  /* Hairline-free track fill for scrollbars and progress rails. */
+  --track: color-mix(in srgb, var(--ink-primary) 12%, transparent);
+
+  /* Elevation: a tight contact shadow plus a soft, wide ambient one. */
+  --elev-1: 0 1px 2px var(--shadow-color), 0 10px 36px -10px var(--shadow-strong);
+  --elev-2: 0 2px 6px var(--shadow-color), 0 28px 72px -18px var(--shadow-strong);
+  --shadow-card: var(--elev-1);
+  --card-bg: var(--surface-1);
+  --card-shadow: var(--shadow-card);
 
   --radius-xl: 24px;
-  --radius-lg: 16px;
+  --radius-lg: 18px;
   --radius-md: 12px;
   --radius-sm: 8px;
   --radius-xs: 4px;
   --radius-pill: 999px;
 
-  --card-bg: var(--surface-1);
-  --card-border-color: var(--tonal-border);
-  /* Cards carry no drawn outline; `--card-shadow` opens with the ring. */
-  --card-border-width: 0;
-  --card-shadow: var(--shadow-card);
+  /* Safe-area insets. Android pushes the real native values into
+     --inset-* (see MainActivity); env() covers every other WebView. */
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--inset-top, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--inset-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--inset-left, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--inset-right, 0px));
 
   color-scheme: light;
   accent-color: var(--ink-primary);
@@ -99,95 +117,58 @@
 
 [data-theme="paper"] {
   color-scheme: light;
-  --theme-border-width: 1.5px;
-  --tonal-border: var(--outline);
-  /* Paper is matte: the cast shadow stays shallow and the ring does the
-     separating. This used to read `--shadow-card: none`, which is exactly the
-     setting that left every surface outlined and no surface lifted. */
-  --edge-ring-color: color-mix(in srgb, var(--ink-primary) 8%, transparent);
 }
 
 [data-theme="oled"] {
   color-scheme: dark;
+  /* True black hides shadows, so each layer is a step lighter instead. */
   --bg-canvas: #000000;
-  --surface-1: #111111;
-  --surface-2: #1c1c1c;
-  --surface-3: #262626;
+  --surface-1: #141414;
+  --surface-2: #1f1f1f;
+  --surface-3: #2b2b2b;
   --ink-primary: #f5f5f5;
-  --ink-secondary: #bdbdbd;
-  --ink-muted: #8a8a8a;
-  /* True black absorbs a cast shadow, so the ring carries the whole edge and
-     it has to sit a little stronger here than on the other themes. */
-  --edge-ring-color: color-mix(in srgb, var(--ink-primary) 14%, transparent);
+  --ink-secondary: #c4c4c4;
+  --ink-muted: #949494;
   --accent-fill: #f5f5f5;
   --accent-ink: #000000;
-  --outline-soft: #1d1d1d;
-  --outline-strong: #f5f5f5;
   --accent-soft: rgba(245, 245, 245, 0.12);
-  --accent-softer: rgba(245, 245, 245, 0.05);
-  --shadow-color: rgba(0, 0, 0, 0.65);
-  --shadow-strong: rgba(0, 0, 0, 0.9);
+  --accent-softer: rgba(245, 245, 245, 0.06);
+  --shadow-color: transparent;
+  --shadow-strong: transparent;
   --scrim: rgba(0, 0, 0, 0.72);
-
-  --tonal-border: var(--outline);
-  --theme-border-width: 1px;
-  /* Nothing to cast onto pure black: the ring is the entire edge. */
-  --shadow-card: 0 0 0 1px var(--edge-ring-color);
+  --bar-bg: color-mix(in srgb, var(--canvas) 70%, transparent);
 }
 
 [data-theme="graphite"] {
   color-scheme: dark;
-  --bg-canvas: #181818;
-  --surface-1: #222222;
-  --surface-2: #2e2e2e;
-  --surface-3: #3a3a3a;
-  --ink-primary: #e4e4e4;
-  --ink-secondary: #c0c0c0;
-  --ink-muted: #9a9a9a;
-  --edge-ring-color: color-mix(in srgb, var(--ink-primary) 12%, transparent);
-  --accent-fill: #e4e4e4;
-  --accent-ink: #181818;
-  --outline-soft: #2e2e2e;
-  --outline-strong: #e4e4e4;
-  --accent-soft: rgba(228, 228, 228, 0.12);
-  --accent-softer: rgba(228, 228, 228, 0.05);
-  --shadow-color: rgba(0, 0, 0, 0.4);
-  --shadow-strong: rgba(0, 0, 0, 0.65);
+  --bg-canvas: #161616;
+  --surface-1: #202020;
+  --surface-2: #2b2b2b;
+  --surface-3: #373737;
+  --ink-primary: #e8e8e8;
+  --ink-secondary: #c2c2c2;
+  --ink-muted: #9c9c9c;
+  --accent-fill: #e8e8e8;
+  --accent-ink: #161616;
+  --accent-soft: rgba(232, 232, 232, 0.12);
+  --accent-softer: rgba(232, 232, 232, 0.05);
+  --shadow-color: rgba(0, 0, 0, 0.28);
+  --shadow-strong: rgba(0, 0, 0, 0.5);
   --scrim: rgba(0, 0, 0, 0.6);
-
-  --tonal-border: var(--outline);
-  --theme-border-width: 1px;
 }
 
-/* Platform and preference overrides for the elevation system.
-   -----------------------------------------------------------------
-   Touch: a wide box-shadow on every card is a per-frame blur in the Android
-   WebView while a list scrolls, and a Material surface marks height with a
-   tone step rather than a cast shadow. The ring and the surface tone carry it
-   there. Desktop keeps the full two-layer shadow, which is how macOS draws
-   surfaces.
-
-   Increased contrast: an 8% ring is decoration to a normal eye and invisible
-   to a low-vision one, so the system setting turns it back up. This block sits
-   after the theme blocks on purpose: equal specificity, later in the file wins. */
-
-@media (pointer: coarse) {
-  :root,
-  [data-theme="paper"],
-  [data-theme="graphite"],
-  [data-theme="oled"] {
-    --shadow-card: 0 0 0 1px var(--edge-ring-color);
-    --elev-1: 0 0 0 1px var(--edge-ring-color);
-    --elev-2: 0 2px 8px -4px var(--shadow-strong);
-  }
-}
-
+/* Increased contrast: with no outlines, push the muted text and the surface
+   steps further apart instead. */
 @media (prefers-contrast: more) {
   :root,
-  [data-theme="paper"],
+  [data-theme="paper"] {
+    --ink-muted: #3d3d3d;
+    --surface-2: #d4d4d4;
+  }
   [data-theme="graphite"],
   [data-theme="oled"] {
-    --edge-ring-color: color-mix(in srgb, var(--ink-primary) 32%, transparent);
+    --ink-muted: #c4c4c4;
+    --surface-2: #3a3a3a;
   }
 }
 
@@ -210,7 +191,7 @@ body,
 
 html {
   background: var(--canvas);
-  scrollbar-color: var(--outline) transparent;
+  scrollbar-color: var(--track) transparent;
   scrollbar-width: thin;
   overflow-x: hidden;
 }
@@ -277,8 +258,9 @@ code {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--outline);
-  border: 2px solid var(--canvas);
+  background: var(--track);
+  border: 2px solid transparent;
+  background-clip: padding-box;
   border-radius: 999px;
 }
 
@@ -290,18 +272,6 @@ code {
    Shell, header, navigation
    ========================================================================== */
 
-.app-shell {
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
-  /* Dynamic viewport: an Android keyboard or collapsing toolbar changes the
-     visual viewport, and `vh` would keep the old (larger) height. */
-  min-height: 100dvh;
-  padding-top: calc(10px + env(safe-area-inset-top, 0px));
-  background: var(--canvas);
-}
 
 
 .app-header {
@@ -313,7 +283,7 @@ code {
   justify-content: space-between;
   gap: 14px;
   padding: 11px 16px;
-  border-bottom: 1px solid var(--outline);
+  border-bottom: 0;
   background: color-mix(in srgb, var(--canvas) 86%, transparent);
   -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
@@ -373,7 +343,7 @@ code {
   gap: 7px;
   height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-1);
   min-width: 0;
@@ -393,18 +363,16 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.67rem;
+  font-size: 0.8125rem;
   font-weight: 650;
 }
 
 .device-pill-os {
   flex: none;
   padding-left: 7px;
-  border-left: 1px solid var(--outline);
-  font-size: 0.52rem;
+  border-left: 0;
+  font-size: 0.8125rem;
   font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--ink-muted);
 }
 
@@ -416,12 +384,10 @@ code {
   gap: 6px;
   height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
-  font-size: 0.53rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   white-space: nowrap;
   background: var(--surface-1);
   color: var(--ink-secondary);
@@ -429,8 +395,7 @@ code {
 
 .mobile-readiness-pill {
   display: none;
-  font-size: 0.55rem;
-  letter-spacing: 0.08em;
+  font-size: 0.8125rem;
   color: var(--ink-primary);
 }
 
@@ -466,9 +431,6 @@ code {
 }
 
 /* Desktop vertical left dock — hidden on mobile (< 880px), enabled at 880px. */
-.m3-rail {
-  display: none;
-}
 
 .magic-dock {
   display: flex;
@@ -476,7 +438,7 @@ code {
   justify-content: center;
   gap: 8px;
   padding: 10px 8px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: 9999px;
   background: color-mix(in srgb, var(--surface-1) 86%, transparent);
   -webkit-backdrop-filter: blur(16px);
@@ -499,7 +461,7 @@ code {
 
 .dock-separator {
   display: block;
-  background: var(--outline);
+  background: var(--track);
   pointer-events: none;
 }
 
@@ -577,13 +539,12 @@ code {
   top: 50%;
   z-index: 70;
   padding: 5px 10px;
-  border: 1px solid var(--outline-strong);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--ink-primary);
   color: var(--canvas);
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
@@ -598,29 +559,12 @@ code {
   transform: translate(0, -50%);
 }
 
-/* Floating mobile / Android dock — same look as the desktop dock, horizontal. */
-.m3-bottom-nav {
-  position: fixed;
-  left: 50%;
-  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-  transform: translateX(-50%);
-  z-index: 60;
-  flex-direction: row;
-  gap: 8px;
-  width: auto;
-  max-width: calc(100vw - 16px);
-  box-sizing: border-box;
-}
 
-.dock-icon-slot-mobile {
-  width: 44px;
-  height: 44px;
-}
 
-.transfer-view > .m3-segmented {
-  width: 260px;
-  max-width: 100%;
-}
+
+
+
+
 
 .nav-badge {
   position: absolute;
@@ -635,24 +579,12 @@ code {
   border-radius: var(--radius-pill);
   background: var(--ink-primary);
   color: var(--on-accent);
-  font-size: 0.52rem;
+  font-size: 0.8125rem;
   font-weight: 800;
   line-height: 1;
 }
 
-.app-main {
-  flex: 1;
-  min-width: 0;
-  padding: 24px 20px calc(112px + env(safe-area-inset-bottom, 0px));
-  padding-left: max(20px, env(safe-area-inset-left, 0px));
-  padding-right: max(20px, env(safe-area-inset-right, 0px));
-}
 
-.view-host {
-  width: 100%;
-  max-width: 720px;
-  margin: 0 auto;
-}
 
 /* ==========================================================================
    Shared Material primitives
@@ -661,8 +593,7 @@ code {
 .m3-card {
   position: relative;
   padding: 20px;
-  border: var(--card-border-width, var(--theme-border-width)) solid
-    var(--card-border-color);
+  border: 0;
   border-radius: var(--radius-lg);
   background: var(--card-bg);
   box-shadow: var(--card-shadow);
@@ -708,10 +639,8 @@ code {
   display: block;
   margin-bottom: 4px;
   color: var(--ink-muted);
-  font-size: 0.56rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.19em;
-  text-transform: uppercase;
 }
 
 .count-pill {
@@ -720,11 +649,11 @@ code {
   min-width: 26px;
   height: 26px;
   padding: 0 8px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--canvas);
   color: var(--ink-secondary);
-  font-size: 0.62rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   flex: none;
 }
@@ -742,9 +671,9 @@ code {
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--ink-primary);
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.015em;
+  font-size: var(--text-label-size);
+  font-weight: var(--text-label-weight);
+  letter-spacing: 0;
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.18s ease, color 0.18s ease,
@@ -788,15 +717,14 @@ code {
   background: var(--surface-3);
 }
 
+/* "Outlined" no longer draws an outline: it is a quiet filled button. */
 .m3-button-outlined {
-  background: transparent;
-  border-color: var(--outline);
+  background: var(--surface-2);
   color: var(--ink-primary);
 }
 
 .m3-button-outlined:hover:not(:disabled) {
-  border-color: var(--ink-primary);
-  background: var(--accent-softer);
+  background: var(--surface-3);
 }
 
 .m3-button-text {
@@ -813,7 +741,7 @@ code {
 .m3-button-small {
   min-height: 31px;
   padding: 0 11px;
-  font-size: 0.66rem;
+  font-size: 0.8125rem;
 }
 
 .m3-icon-button {
@@ -823,7 +751,7 @@ code {
   height: 32px;
   flex: none;
   padding: 0;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--canvas);
   color: var(--ink-secondary);
@@ -856,10 +784,8 @@ code {
   border-bottom: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
-  font-size: 0.64rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
   cursor: pointer;
   transition: color 0.18s ease, border-color 0.18s ease, opacity 0.18s ease,
     transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
@@ -901,28 +827,25 @@ code {
   align-items: center;
   gap: 6px;
   color: var(--ink-muted);
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
 }
 
 .m3-field-label .optional {
-  font-size: 0.52rem;
+  font-size: 0.8125rem;
   font-weight: 500;
-  letter-spacing: 0.06em;
 }
 
 .m3-input {
   width: 100%;
   min-height: 38px;
   padding: 8px 11px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--canvas);
   color: var(--ink-primary);
   font-family: var(--font-ui);
-  font-size: 0.76rem;
+  font-size: 0.8125rem;
   line-height: 1.45;
   transition: border-color 0.18s ease, box-shadow 0.18s ease,
     background-color 0.25s ease;
@@ -950,19 +873,18 @@ code {
 .m3-textarea {
   min-height: 88px;
   resize: vertical;
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
 .form-error {
   padding: 8px 10px;
-  border: 1px dashed var(--ink-primary);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--accent-soft);
   color: var(--ink-primary);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.45;
 }
@@ -977,7 +899,7 @@ code {
   width: 52px;
   height: 32px;
   padding: 4px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-3);
   cursor: pointer;
@@ -1030,9 +952,15 @@ code {
   width: 100%;
   max-width: 520px;
   padding: 3px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-2);
+}
+
+/* Transfer mode switch stays compact instead of spanning the form width. */
+.transfer-view > .m3-segmented {
+  width: 260px;
+  max-width: 100%;
 }
 
 /* Sliding active pill: one slot wide, moved by --seg-index. */
@@ -1059,7 +987,7 @@ code {
   border-radius: calc(var(--radius-pill) - 2px);
   background: transparent;
   color: var(--ink-muted);
-  font-size: 0.64rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   letter-spacing: 0.015em;
   white-space: nowrap;
@@ -1098,8 +1026,7 @@ code {
   padding: clamp(16px, 3vw, 24px);
   /* The dashed edge IS the affordance here, so it keeps more ink than the
      decorative hairlines around it. */
-  border: var(--theme-border-width) dashed
-    color-mix(in srgb, var(--ink-primary) 26%, transparent);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--accent-softer);
   transition: border-color 0.2s ease, background-color 0.2s ease,
@@ -1118,7 +1045,7 @@ code {
   width: 48px;
   height: 48px;
   flex: none;
-  border: var(--control-border-width) solid var(--ink-primary);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-2);
   color: var(--ink-primary);
@@ -1140,7 +1067,7 @@ code {
 
 .staging-drop-copy span {
   color: var(--ink-muted);
-  font-size: 0.66rem;
+  font-size: 0.8125rem;
 }
 
 .staging-actions {
@@ -1163,7 +1090,7 @@ code {
   gap: 7px;
   max-width: min(100%, 300px);
   padding: 6px 7px 6px 9px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
 }
@@ -1186,13 +1113,13 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   font-weight: 650;
 }
 
 .staged-chip-copy span {
   color: var(--ink-muted);
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
 }
 
 .staged-chip-remove {
@@ -1218,10 +1145,8 @@ code {
 .staging-summary {
   margin-top: 8px;
   color: var(--ink-muted);
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
 }
 
 .drop-overlay {
@@ -1233,16 +1158,14 @@ code {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 2px dashed var(--ink-primary);
+  border: 0;
   border-radius: calc(var(--radius-md) - 2px);
   background: color-mix(in srgb, var(--canvas) 84%, transparent);
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   color: var(--ink-primary);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   font-weight: 800;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
   pointer-events: none;
 }
 
@@ -1250,35 +1173,9 @@ code {
   align-items: center;
 }
 
-.radar-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
 
-.radar-pulse {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--outline);
-  border-radius: 50%;
-  background: var(--surface-2);
-}
 
-.radar-pulse span:first-child {
-  position: absolute;
-  inset: 8px;
-  border: 1px solid var(--ink-primary);
-  border-radius: 50%;
-  animation: radar 2.4s ease-out infinite;
-}
 
-.radar-pulse span:last-child {
-  display: none;
-}
 
 .peer-grid {
   display: grid;
@@ -1293,7 +1190,7 @@ code {
   width: 100%;
   min-width: 0;
   padding: 9px 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--canvas);
   color: var(--ink-primary);
@@ -1324,9 +1221,8 @@ code {
   border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
   font-weight: 800;
-  letter-spacing: 0.03em;
 }
 
 .peer-copy {
@@ -1348,19 +1244,18 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 650;
 }
 
 .mini-badge {
   flex: none;
   padding: 1px 4px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-xs);
   color: var(--ink-muted);
-  font-size: 0.47rem;
+  font-size: 0.8125rem;
   font-weight: 800;
-  letter-spacing: 0.1em;
 }
 
 /* Quick Share is a second transport, not a trust state, so the badge stays
@@ -1369,7 +1264,6 @@ code {
   border-style: dashed;
   border-color: var(--ink-muted);
   color: var(--ink-secondary);
-  letter-spacing: 0.08em;
 }
 
 .peer-meta {
@@ -1377,7 +1271,7 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-muted);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
 }
 
 .peer-action {
@@ -1386,7 +1280,7 @@ code {
   flex: none;
   width: 28px;
   height: 28px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: 50%;
   background: transparent;
   color: var(--ink-secondary);
@@ -1405,10 +1299,10 @@ code {
   align-items: center;
   gap: 9px;
   padding: 14px;
-  border: 1px dashed var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   color: var(--ink-muted);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   line-height: 1.45;
 }
 
@@ -1438,13 +1332,12 @@ code {
   gap: 6px;
   flex: none;
   padding: 4px 8px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--canvas);
   color: var(--ink-secondary);
-  font-size: 0.5rem;
+  font-size: 0.8125rem;
   font-weight: 800;
-  letter-spacing: 0.16em;
 }
 
 .live-tag span {
@@ -1460,7 +1353,7 @@ code {
   align-self: center;
   margin: 20px 0 14px;
   padding: 12px;
-  border: var(--theme-border-width) solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-1);
   box-shadow: inset 0 0 0 5px var(--canvas),
@@ -1505,10 +1398,8 @@ code {
 
 .identity-os {
   color: var(--ink-muted);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .endpoint-code {
@@ -1519,7 +1410,7 @@ code {
   border-radius: var(--radius-xs);
   background: var(--accent-softer);
   color: var(--ink-muted);
-  font-size: 0.56rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
   text-align: center;
@@ -1553,7 +1444,7 @@ code {
   align-items: center;
   gap: 14px;
   padding: 14px 0;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .history-row:first-child {
@@ -1595,19 +1486,17 @@ code {
 }
 
 .history-title strong {
-  font-size: 0.72rem;
+  font-size: 0.8125rem;
   font-weight: 700;
 }
 
 .history-status {
   padding: 2px 6px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-xs);
   color: var(--ink-muted);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .history-status.completed {
@@ -1626,7 +1515,7 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-secondary);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
 }
 
 .history-item-names {
@@ -1634,7 +1523,7 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-muted);
-  font-size: 0.57rem;
+  font-size: 0.8125rem;
 }
 
 /* Text-snippet history entry: the received text itself, not a file name. */
@@ -1643,7 +1532,7 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-secondary);
-  font-size: 0.57rem;
+  font-size: 0.8125rem;
   font-style: italic;
 }
 
@@ -1658,7 +1547,7 @@ code {
 
 .confirm-unpair-label {
   color: var(--ink-muted);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
 }
 
 .history-actions {
@@ -1675,10 +1564,8 @@ code {
 .history-no-path {
   flex: none;
   color: var(--ink-muted);
-  font-size: 0.48rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .history-empty {
@@ -1687,10 +1574,10 @@ code {
   align-items: center;
   gap: 7px;
   padding: 22px 16px;
-  border: 1px dashed var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   color: var(--ink-muted);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
   text-align: center;
 }
@@ -1709,7 +1596,7 @@ code {
   align-items: center;
   gap: 8px;
   padding: 26px 18px;
-  border: 1px dashed var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   color: var(--ink-muted);
   text-align: center;
@@ -1717,12 +1604,12 @@ code {
 
 .devices-empty strong {
   color: var(--ink-primary);
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
 }
 
 .devices-empty p {
   max-width: 44ch;
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
 }
 
@@ -1743,7 +1630,7 @@ code {
   align-items: center;
   gap: 14px;
   padding: 14px 0;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .device-row:first-child {
@@ -1761,7 +1648,7 @@ code {
   flex: none;
   width: 36px;
   height: 36px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--ink-secondary);
@@ -1786,7 +1673,7 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.74rem;
+  font-size: 0.8125rem;
   font-weight: 650;
 }
 
@@ -1796,12 +1683,11 @@ code {
   gap: 3px;
   flex: none;
   padding: 1px 5px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   color: var(--ink-muted);
-  font-size: 0.46rem;
+  font-size: 0.8125rem;
   font-weight: 800;
-  letter-spacing: 0.08em;
 }
 
 .reach-badge.is-lan {
@@ -1821,11 +1707,11 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-secondary);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
 }
 
 .device-meta code {
-  font-size: 0.56rem;
+  font-size: 0.8125rem;
   color: var(--ink-muted);
 }
 
@@ -1843,7 +1729,7 @@ code {
 .direct-connect-hint {
   max-width: 62ch;
   color: var(--ink-secondary);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
 }
 
@@ -1853,7 +1739,7 @@ code {
   margin: 0;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   list-style: none;
 }
@@ -1864,7 +1750,7 @@ code {
   gap: 8px;
   min-height: 44px;
   padding: 8px 10px;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
   background: var(--surface-2);
 }
 
@@ -1877,7 +1763,7 @@ code {
   min-width: 0;
   overflow: hidden;
   color: var(--ink-primary);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1888,10 +1774,10 @@ code {
 
 .direct-address-empty {
   padding: 12px;
-  border: 1px dashed var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   color: var(--ink-muted);
-  font-size: 0.66rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
 }
 
@@ -1918,7 +1804,7 @@ code {
 
 .form-success {
   color: var(--ink-secondary);
-  font-size: 0.66rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
 }
 
@@ -1955,7 +1841,7 @@ code {
   min-width: 44px;
   min-height: 44px;
   padding: 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--canvas);
   color: var(--ink-primary);
@@ -1983,7 +1869,7 @@ code {
   gap: 4px;
   height: 74px;
   padding: 8px;
-  border: 1px solid;
+  border: 0;
   border-radius: calc(var(--radius-md) - 4px);
   overflow: hidden;
 }
@@ -2045,7 +1931,7 @@ code {
   flex-direction: column;
   gap: 12px;
   padding: 16px 0;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .control-block:first-of-type {
@@ -2067,7 +1953,7 @@ code {
 }
 
 .control-label strong {
-  font-size: 0.74rem;
+  font-size: 0.8125rem;
   font-weight: 700;
 }
 
@@ -2077,7 +1963,7 @@ code {
   flex: none;
   width: 30px;
   height: 30px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--ink-secondary);
@@ -2105,7 +1991,7 @@ code {
   gap: 10px;
   margin-bottom: 14px;
   padding: 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--canvas);
 }
@@ -2128,7 +2014,7 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-secondary);
-  font-size: 0.62rem;
+  font-size: 0.8125rem;
 }
 
 .setting-list {
@@ -2141,7 +2027,7 @@ code {
   align-items: center;
   gap: 14px;
   padding: 15px 0;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .setting-list .setting-row:first-child {
@@ -2163,13 +2049,13 @@ code {
   gap: 6px;
   flex-wrap: wrap;
   color: var(--ink-primary);
-  font-size: 0.74rem;
+  font-size: 0.8125rem;
   font-weight: 700;
 }
 
 .setting-hint {
   color: var(--ink-muted);
-  font-size: 0.62rem;
+  font-size: 0.8125rem;
   line-height: 1.35;
 }
 
@@ -2244,7 +2130,7 @@ code {
 
 .settings-section-title {
   color: var(--ink-primary);
-  font-size: 0.8rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
@@ -2287,13 +2173,11 @@ code {
 
 .soft-badge {
   padding: 1px 4px;
-  border: 1px dashed var(--outline);
+  border: 0;
   border-radius: var(--radius-xs);
   color: var(--ink-muted);
-  font-size: 0.45rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
 }
 
 .loading-card {
@@ -2303,7 +2187,7 @@ code {
   min-height: 160px;
   padding: 20px;
   color: var(--ink-muted);
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
 }
 
 /* ==========================================================================
@@ -2329,7 +2213,7 @@ code {
   flex-direction: column;
   width: min(560px, 100%);
   max-height: min(88vh, 760px);
-  border: var(--theme-border-width) solid var(--outline);
+  border: 0;
   border-radius: var(--radius-lg);
   background: var(--surface-1);
   box-shadow: 0 28px 80px -40px var(--shadow-strong),
@@ -2344,7 +2228,7 @@ code {
   height: 4px;
   margin: 8px auto 0;
   border-radius: 999px;
-  background: var(--outline);
+  background: var(--track);
 }
 
 .m3-modal-header {
@@ -2354,7 +2238,7 @@ code {
   gap: 14px;
   flex: none;
   padding: 16px 16px 12px;
-  border-bottom: 1px solid var(--outline);
+  border-bottom: 0;
 }
 
 .m3-modal-title {
@@ -2367,7 +2251,7 @@ code {
 .m3-modal-subtitle {
   margin-top: 3px;
   color: var(--ink-muted);
-  font-size: 0.64rem;
+  font-size: 0.8125rem;
   line-height: 1.45;
 }
 
@@ -2385,7 +2269,7 @@ code {
   gap: 7px;
   flex: none;
   padding: 11px 16px calc(12px + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--outline);
+  border-top: 0;
   background: var(--surface-2);
 }
 
@@ -2423,7 +2307,7 @@ code {
   width: 100%;
   aspect-ratio: 4 / 3;
   max-height: 330px;
-  border: var(--theme-border-width) solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--ink-primary);
   overflow: hidden;
@@ -2536,7 +2420,7 @@ code {
   padding: 22px;
   background: color-mix(in srgb, var(--ink-primary) 78%, transparent);
   color: var(--on-accent);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.5;
   text-align: center;
@@ -2565,11 +2449,11 @@ code {
   gap: 10px;
   min-height: 168px;
   padding: 24px 18px;
-  border: var(--theme-border-width) solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--canvas);
   color: var(--ink-primary);
-  font-size: 0.72rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.5;
   text-align: center;
@@ -2581,22 +2465,20 @@ code {
   align-items: flex-start;
   gap: 8px;
   padding: 14px 16px;
-  border: 1px solid var(--edge-ring-color);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--canvas);
   color: var(--ink-primary);
 }
 
 .pair-error-title {
-  font-size: 0.62rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
 }
 
 .pair-error-message {
   margin: 0;
-  font-size: 0.72rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -2614,7 +2496,7 @@ code {
   align-items: center;
   gap: 10px;
   padding: 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--canvas);
 }
@@ -2628,7 +2510,7 @@ code {
   border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
   font-weight: 800;
 }
 
@@ -2644,13 +2526,13 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   font-weight: 700;
 }
 
 .offer-sender span {
   color: var(--ink-muted);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
 }
 
 .offer-trust {
@@ -2659,20 +2541,18 @@ code {
   gap: 3px;
   flex: none;
   padding: 2px 6px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   color: var(--ink-muted) !important;
-  font-size: 0.46rem !important;
+  font-size: 0.8125rem !important;
   font-weight: 800;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
 }
 
 .offer-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-top: 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   overflow: hidden;
 }
@@ -2684,14 +2564,14 @@ code {
   gap: 10px;
   margin-top: 10px;
   padding: 8px 10px;
-  border: 1px dashed var(--accent);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--canvas);
 }
 
 .offer-pin span {
   color: var(--ink-muted);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
   font-weight: 600;
 }
 
@@ -2699,7 +2579,6 @@ code {
   color: var(--accent);
   font-size: 1.05rem;
   font-weight: 800;
-  letter-spacing: 0.22em;
 }
 
 .offer-stats > span {
@@ -2708,7 +2587,7 @@ code {
   align-items: center;
   gap: 1px;
   padding: 8px 4px;
-  border-left: 1px solid var(--outline);
+  border-left: 0;
 }
 
 .offer-stats > span:first-child {
@@ -2716,23 +2595,21 @@ code {
 }
 
 .offer-stats strong {
-  font-size: 0.76rem;
+  font-size: 0.8125rem;
   font-weight: 800;
   letter-spacing: -0.02em;
 }
 
 .offer-stats small {
   color: var(--ink-muted);
-  font-size: 0.48rem;
+  font-size: 0.8125rem;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .offer-list {
   max-height: 220px;
   margin-top: 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-md);
   overflow-y: auto;
 }
@@ -2742,7 +2619,7 @@ code {
   align-items: center;
   gap: 7px;
   padding: 7px 9px;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .offer-item:first-child {
@@ -2761,179 +2638,13 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
-  font-size: 0.64rem;
+  font-size: 0.8125rem;
 }
 
 .offer-item-size {
   flex: none;
   color: var(--ink-muted);
-  font-size: 0.56rem;
-}
-
-/* ==========================================================================
-   Floating transfer status
-   ========================================================================== */
-
-.transfer-banner {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(92px + env(safe-area-inset-bottom, 0px));
-  z-index: 55;
-  padding: 10px 12px;
-  border: 1px solid var(--edge-ring-color);
-  border-radius: var(--radius-md);
-  background: var(--surface-1);
-  box-shadow: 0 22px 50px -26px var(--shadow-strong);
-  animation: banner-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-
-.transfer-banner.status-declined {
-  border-style: dashed;
-}
-
-.transfer-banner.status-completed {
-  border-color: var(--accent);
-}
-
-.transfer-banner.status-completed .transfer-direction {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.transfer-banner.status-failed {
-  border-style: dashed;
-  border-color: var(--ink-muted);
-}
-
-.transfer-banner.status-failed .transfer-percent {
-  color: var(--ink-muted);
-}
-
-
-.transfer-banner-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.transfer-direction {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-}
-
-/* The Quick Share PIN sits between the header and the progress track so it is
-   readable at a glance while leaving the transfer controls in place. */
-.transfer-pin {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  flex-wrap: wrap;
-  margin-top: 7px;
-  padding-top: 7px;
-  border-top: 1px dashed var(--outline);
-  color: var(--ink-secondary);
-  font-size: 0.58rem;
-}
-
-.transfer-pin strong {
-  color: var(--ink-primary);
-  font-size: 0.9rem;
-  font-weight: 800;
-  letter-spacing: 0.22em;
-  font-variant-numeric: tabular-nums;
-}
-
-.transfer-pin span:last-child {
-  color: var(--ink-muted);
-  font-size: 0.54rem;
-}
-
-.transfer-banner-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  min-width: 0;
-  flex: 1;
-}
-
-.transfer-banner-copy strong {
-  font-size: 0.68rem;
-  font-weight: 750;
-  letter-spacing: -0.01em;
-}
-
-.transfer-banner-copy span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-muted);
-  font-size: 0.58rem;
-}
-
-.path-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  padding: 4px 7px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-2);
-  color: var(--ink-primary);
-  font-size: 0.58rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-
-.path-direct {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.segment-track {
-  display: grid;
-  grid-template-columns: repeat(24, minmax(0, 1fr));
-  gap: 2px;
-  height: 7px;
-  margin: 8px 0 5px;
-}
-
-.segment {
-  border-radius: 1px;
-  background: var(--surface-3);
-  transition: background-color 0.18s linear;
-}
-
-.segment.is-filled {
-  background: var(--ink-primary);
-}
-
-.transfer-banner-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--ink-muted);
-  font-size: 0.55rem;
-}
-
-.transfer-percent {
-  color: var(--ink-primary);
-  font-weight: 800;
-}
-
-.transfer-rate {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 0.8125rem;
 }
 
 /* ==========================================================================
@@ -2957,7 +2668,7 @@ code {
   align-items: flex-start;
   gap: 8px;
   padding: 9px 10px;
-  border: 1px solid var(--edge-ring-color);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--canvas);
   box-shadow: 0 18px 40px -26px var(--shadow-strong);
@@ -2980,7 +2691,7 @@ code {
   flex: none;
   width: 24px;
   height: 24px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-xs);
   color: inherit;
 }
@@ -3004,14 +2715,14 @@ code {
 }
 
 .toast-copy strong {
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   font-weight: 750;
   letter-spacing: -0.01em;
 }
 
 .toast-copy span {
   overflow-wrap: anywhere;
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
   line-height: 1.4;
 }
 
@@ -3094,7 +2805,7 @@ code {
   max-width: 36ch;
   margin-top: 3px;
   color: var(--ink-secondary);
-  font-size: 0.76rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
 }
 
@@ -3104,13 +2815,11 @@ code {
   gap: 7px;
   margin-top: 18px;
   padding: 7px 11px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   color: var(--ink-muted);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .boot-loading {
@@ -3134,11 +2843,11 @@ code {
   width: 100%;
   margin-top: 18px;
   padding: 13px;
-  border: 1px dashed var(--ink-primary);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--accent-soft);
   color: var(--ink-primary);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
 }
 
@@ -3257,16 +2966,6 @@ code {
   }
 }
 
-@keyframes radar {
-  0% {
-    transform: scale(0.35);
-    opacity: 0.85;
-  }
-  100% {
-    transform: scale(2);
-    opacity: 0;
-  }
-}
 
 @keyframes shimmer {
   0% {
@@ -3379,7 +3078,7 @@ code {
   align-items: flex-start;
   gap: 14px;
   padding: 14px 0;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .phone-feed-row:first-child {
@@ -3393,13 +3092,12 @@ code {
   flex: none;
   width: 32px;
   height: 32px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--ink-primary);
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
 }
 
 .phone-feed-main {
@@ -3417,20 +3115,20 @@ code {
 }
 
 .phone-feed-title strong {
-  font-size: 0.72rem;
+  font-size: 0.8125rem;
   font-weight: 700;
 }
 
 .phone-feed-time {
   color: var(--ink-muted);
-  font-size: 0.55rem;
+  font-size: 0.8125rem;
   white-space: nowrap;
 }
 
 .phone-feed-subject {
   overflow: hidden;
   color: var(--ink-primary);
-  font-size: 0.64rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3440,7 +3138,7 @@ code {
   display: -webkit-box;
   overflow: hidden;
   color: var(--ink-secondary);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
   line-height: 1.45;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -3461,15 +3159,13 @@ code {
   gap: 6px;
   margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .muted-apps-label {
   color: var(--ink-muted);
-  font-size: 0.52rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .soft-badge.is-on {
@@ -3488,11 +3184,6 @@ code {
 
 /* Mobile layout (< 880px): floating pill nav requires safe padding-bottom */
 @media (max-width: 879px) {
-  .app-main {
-    padding: 24px 20px calc(112px + env(safe-area-inset-bottom, 0px));
-    padding-left: max(20px, env(safe-area-inset-left, 0px));
-    padding-right: max(20px, env(safe-area-inset-right, 0px));
-  }
 
   .view-stack {
     gap: 24px;
@@ -3539,7 +3230,7 @@ code {
   .speed-pill {
     height: 28px;
     padding: 0 8px;
-    font-size: 0.48rem;
+    font-size: 0.8125rem;
   }
 
   .staging-dropzone {
@@ -3700,11 +3391,11 @@ code {
   }
 
   .offer-stats strong {
-    font-size: 0.68rem;
+    font-size: 0.8125rem;
   }
 
   .offer-stats small {
-    font-size: 0.43rem;
+    font-size: 0.8125rem;
   }
 }
 
@@ -3788,15 +3479,6 @@ code {
     flex-wrap: wrap;
   }
 
-  /* Generous icon-to-label spacing in the bottom nav. */
-  .bottom-nav-item {
-    gap: 6px;
-  }
-
-  .bottom-nav-item > span:last-child {
-    font-size: clamp(11px, 3.5vw, 12px);
-  }
-
   .quick-text-peer {
     padding: 8px 12px;
   }
@@ -3843,30 +3525,9 @@ code {
     align-items: start;
   }
 
-  .m3-rail {
-    position: fixed;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 92px;
-    padding: 16px 8px;
-    z-index: 40;
-  }
 
-  .m3-bottom-nav {
-    display: none;
-  }
 
-  .app-main {
-    padding: 32px clamp(24px, 3vw, 32px) 48px;
-  }
 
-  .view-host {
-    max-width: 1080px;
-  }
 
   .view-stack {
     gap: 24px;
@@ -3890,12 +3551,6 @@ code {
     height: 82px;
   }
 
-  .transfer-banner {
-    left: auto;
-    right: 22px;
-    bottom: 22px;
-    width: 340px;
-  }
 
   .toast-stack {
     top: 66px;
@@ -3959,7 +3614,7 @@ code {
   flex: none;
   width: 28px;
   height: 28px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--canvas);
 }
@@ -3973,7 +3628,7 @@ code {
 }
 
 .quick-text-label strong {
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
   font-weight: 750;
   letter-spacing: -0.01em;
 }
@@ -3983,7 +3638,7 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-muted);
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
 }
 
 .quick-text-chevron {
@@ -4021,19 +3676,19 @@ code {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px 12px;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .quick-text-input {
   width: 100%;
   min-height: 64px;
   padding: 9px 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--canvas);
   color: var(--ink-primary);
   font: inherit;
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
   resize: vertical;
 }
@@ -4057,11 +3712,11 @@ code {
 
 .quick-text-peer {
   padding: 5px 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--canvas);
   color: var(--ink-secondary);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   cursor: pointer;
   transition: background-color 0.18s ease, color 0.18s ease,
@@ -4084,7 +3739,7 @@ code {
   align-items: center;
   gap: 7px;
   color: var(--ink-secondary);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
   cursor: pointer;
 }
 
@@ -4111,7 +3766,7 @@ code {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid var(--edge-ring-color);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-1);
   box-shadow: 0 22px 50px -26px var(--shadow-strong);
@@ -4130,7 +3785,7 @@ code {
   flex: none;
   width: 28px;
   height: 28px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--canvas);
 }
@@ -4143,7 +3798,7 @@ code {
 }
 
 .snippet-copy strong {
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   font-weight: 750;
   letter-spacing: -0.01em;
 }
@@ -4153,7 +3808,7 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-muted);
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
 }
 
 .snippet-close {
@@ -4166,10 +3821,10 @@ code {
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--canvas);
-  font-size: 0.66rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -4181,20 +3836,8 @@ code {
   gap: 6px;
 }
 
-.transfer-cancel {
-  min-height: 26px;
-  padding: 0 9px;
-  font-size: 0.58rem;
-}
 
-.transfer-banner.status-cancelled {
-  border-style: dashed;
-  border-color: var(--ink-muted);
-}
 
-.transfer-banner.status-cancelled .transfer-percent {
-  color: var(--ink-muted);
-}
 
 /* ==========================================================================
    Pairing verification (4-digit SAS)
@@ -4206,7 +3849,7 @@ code {
   align-items: center;
   gap: 9px;
   padding: 14px 12px;
-  border: 1px solid var(--edge-ring-color);
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--surface-1);
   text-align: center;
@@ -4215,7 +3858,7 @@ code {
 .sas-panel p {
   margin: 0;
   color: var(--ink-muted);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
 }
 
@@ -4231,7 +3874,7 @@ code {
   place-items: center;
   width: 46px;
   height: 58px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--canvas);
   font-size: 1.85rem;
@@ -4259,14 +3902,12 @@ code {
 
 .filter-chip {
   padding: 4px 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--ink-muted);
-  font-size: 0.56rem;
+  font-size: 0.8125rem;
   font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   cursor: pointer;
   transition: background-color 0.18s ease, color 0.18s ease,
     border-color 0.18s ease;
@@ -4287,7 +3928,7 @@ code {
   align-items: center;
   gap: 7px;
   padding: 6px 10px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-2);
   color: var(--ink-muted);
@@ -4306,7 +3947,7 @@ code {
   background: transparent;
   color: var(--ink-primary);
   font: inherit;
-  font-size: 0.66rem;
+  font-size: 0.8125rem;
   outline: none;
 }
 
@@ -4330,67 +3971,18 @@ code {
 }
 
 /* Speed and ETA share the banner footer row. */
-.transfer-metrics {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
 
-.transfer-eta {
-  color: var(--ink-muted);
-  font-size: 0.58rem;
-  letter-spacing: 0.06em;
-}
 
 /* Pairing request approval window. */
 .sas-expiry {
   margin-top: 10px;
   color: var(--ink-muted);
-  font-size: 0.56rem;
+  font-size: 0.8125rem;
   font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
 }
 
 .sas-expiry.is-expired {
   color: var(--ink-primary);
-}
-
-/* ---------------------------------------------------------------------------
-   Platform adaptations
-   --------------------------------------------------------------------------- */
-
-/* macOS uses an overlay title bar (see tauri.conf.json), so the traffic lights
-   float above the app's own header. Reserve their width; the header is also the
-   window's drag handle. */
-html[data-os="macos"] .app-header {
-  padding-left: 84px;
-}
-
-/* Android composites backdrop blur on the CPU-bound path and it is the most
-   expensive effect in this sheet on a mid-range phone. These surfaces are
-   opaque by design, so the blur buys nothing there. */
-html[data-os="android"] .app-header,
-html[data-os="android"] .m3-bottom-nav,
-html[data-os="android"] .drop-overlay,
-html[data-os="android"] .m3-scrim,
-html[data-os="android"] .spin {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-/* Android gesture navigation and the system status bar both eat into the
-   viewport, so the shell needs a little more breathing room there. */
-html[data-os="android"] .app-shell {
-  padding-top: calc(14px + env(safe-area-inset-top, 0px));
-}
-
-html[data-os="android"] .app-main {
-  padding-bottom: calc(120px + env(safe-area-inset-bottom, 0px));
-}
-
-html[data-os="android"] .m3-bottom-nav {
-  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
 }
 
 /* ---------------------------------------------------------------------------
@@ -4461,7 +4053,7 @@ html[data-os="android"] .m3-bottom-nav {
   align-items: flex-start;
   gap: 14px;
   padding: 14px 0;
-  border-top: 1px solid var(--outline);
+  border-top: 0;
 }
 
 .clip-row:first-child {
@@ -4475,7 +4067,7 @@ html[data-os="android"] .m3-bottom-nav {
   flex: none;
   width: 32px;
   height: 32px;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--ink-secondary);
@@ -4500,7 +4092,7 @@ html[data-os="android"] .m3-bottom-nav {
   margin: 0;
   overflow: hidden;
   color: var(--ink-primary);
-  font-size: 0.74rem;
+  font-size: 0.8125rem;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -4510,10 +4102,8 @@ html[data-os="android"] .m3-bottom-nav {
 
 .clip-meta {
   color: var(--ink-muted);
-  font-size: 0.52rem;
+  font-size: 0.8125rem;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .clip-copy {
@@ -4535,7 +4125,7 @@ html[data-os="android"] .m3-bottom-nav {
   flex-wrap: wrap;
   width: min(440px, calc(100vw - 24px));
   padding: 10px 11px;
-  border: 1px solid var(--outline-strong);
+  border: 0;
   border-radius: var(--radius-lg);
   background: var(--canvas);
   color: var(--ink-primary);
@@ -4553,7 +4143,7 @@ html[data-os="android"] .m3-bottom-nav {
   width: 30px;
   height: 30px;
   flex: none;
-  border: 1px solid var(--outline);
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-2);
   color: var(--ink-secondary);
@@ -4568,7 +4158,7 @@ html[data-os="android"] .m3-bottom-nav {
 }
 
 .update-banner-copy strong {
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   letter-spacing: -0.01em;
   line-height: 1.25;
@@ -4576,7 +4166,7 @@ html[data-os="android"] .m3-bottom-nav {
 
 .update-banner-meta {
   color: var(--ink-muted);
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
   line-height: 1.4;
 }
 
@@ -4588,7 +4178,7 @@ html[data-os="android"] .m3-bottom-nav {
   flex: none;
   min-height: 30px;
   padding: 0 12px;
-  font-size: 0.64rem;
+  font-size: 0.8125rem;
 }
 
 .update-dismiss {
@@ -4618,15 +4208,14 @@ html[data-os="android"] .m3-bottom-nav {
 
 .update-version {
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
 }
 
 .update-error {
   margin-top: 4px;
   padding-left: 7px;
-  border-left: 2px solid var(--ink-primary);
+  border-left: 0;
   color: var(--ink-primary);
-  font-size: 0.58rem;
+  font-size: 0.8125rem;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -4707,7 +4296,7 @@ html[data-os="android"] .m3-bottom-nav {
   margin-top: 5px;
   overflow: hidden;
   color: var(--ink-secondary);
-  font-size: 0.6rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -4747,18 +4336,11 @@ html[data-os="android"] .m3-bottom-nav {
 
   /* Keep the sliding pills parked on the active slot, not mid-flight. */
   .view-stack,
-  .bottom-nav-glider,
-  .segmented-glider,
-  .segment {
+  .segmented-glider {
     animation: none !important;
     transition: none !important;
   }
 
-  .radar-pulse span:first-child {
-    animation: none !important;
-    opacity: 0.45;
-    transform: scale(1);
-  }
 
   /* Collapsible sections must still end up open or closed, not halfway. */
   .quick-text-collapse {
@@ -4775,4 +4357,1033 @@ html[data-os="android"] .m3-bottom-nav {
   .update-progress > span {
     transition: none !important;
   }
+}
+
+/* ==========================================================================
+   Transfer progress card (send and receive)
+   ========================================================================== */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.transfer-card {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(96px + var(--safe-bottom));
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  box-shadow: var(--elev-2);
+  animation: banner-in 0.26s var(--ease-out) both;
+}
+
+/* OLED has no visible shadow, so the card steps lighter than the page. */
+[data-theme="oled"] .transfer-card {
+  background: var(--surface-2);
+}
+
+.transfer-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.transfer-card-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-primary);
+}
+
+[data-theme="oled"] .transfer-card-icon {
+  background: var(--surface-3);
+}
+
+.transfer-card.is-done .transfer-card-icon {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.transfer-card-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.transfer-card-state {
+  color: var(--ink-muted);
+  font-size: var(--text-helper-size);
+  font-weight: var(--text-helper-weight);
+  line-height: 1.3;
+}
+
+.transfer-card-device {
+  color: var(--ink-muted);
+}
+
+.transfer-card-file {
+  overflow: hidden;
+  font-size: var(--text-label-size);
+  font-weight: var(--text-label-weight);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-card-action {
+  flex: none;
+  min-height: 44px;
+}
+
+.transfer-card-detail {
+  color: var(--ink-muted);
+  font-size: var(--text-helper-size);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* Thin rounded bar. The fill is full width and scaled, so the browser only
+   composites a transform while it moves. */
+.transfer-bar {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--track);
+}
+
+.transfer-bar-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--ink-primary);
+  transform-origin: left center;
+  /* Glides between two engine reports; it never leads the reported value. */
+  transition: transform 320ms linear;
+  will-change: transform;
+}
+
+.transfer-card.is-failed .transfer-card-icon,
+.transfer-card.is-cancelled .transfer-card-icon {
+  background: var(--surface-3);
+  color: var(--ink-secondary);
+}
+
+.transfer-card.is-cancelled .transfer-card-file {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.transfer-stats {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-helper-size);
+}
+
+.transfer-stats dd {
+  margin: 0;
+}
+
+.transfer-stat-main {
+  color: var(--ink-primary);
+  font-size: var(--text-label-size);
+  font-weight: var(--text-label-weight);
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-stat-size {
+  margin-left: auto;
+}
+
+.transfer-pin {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  font-size: var(--text-helper-size);
+}
+
+.transfer-pin strong {
+  color: var(--ink-primary);
+  font-size: var(--text-section-size);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+}
+
+@media (min-width: 880px) {
+  .transfer-card {
+    left: auto;
+    right: 24px;
+    bottom: 24px;
+    width: 360px;
+    margin: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .transfer-bar-fill {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+   Typography roles
+   Page title 28/600 · section title 18/600 · row label 15/500 · helper 13/400.
+   Geist everywhere; Geist Mono only through .mono (IPs, device IDs, sizes).
+   ========================================================================== */
+
+body {
+  font-size: var(--text-label-size);
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-ui);
+}
+
+/* IPs and device IDs render in <code>; nothing else may. */
+code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.page-title {
+  margin: 0 0 20px;
+  font-size: var(--text-title-size);
+  font-weight: var(--text-title-weight);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  outline-offset: 6px;
+}
+
+.section-heading h2,
+.section-title,
+.settings-group-heading h2,
+.m3-modal-title {
+  font-size: var(--text-section-size);
+  font-weight: var(--text-section-weight);
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.section-title {
+  margin: 0 0 4px;
+}
+
+.section-sub {
+  margin-bottom: 14px;
+}
+
+.setting-title,
+.peer-name-row strong,
+.device-name-row strong,
+.history-title strong,
+.staging-drop-copy strong,
+.staged-chip-copy strong,
+.theme-card-copy strong,
+.m3-field-label {
+  font-size: var(--text-label-size);
+  font-weight: var(--text-label-weight);
+  letter-spacing: 0;
+}
+
+.setting-hint,
+.peer-meta,
+.device-meta,
+.history-meta,
+.m3-modal-subtitle,
+.eyebrow {
+  font-size: var(--text-helper-size);
+  font-weight: var(--text-helper-weight);
+  color: var(--ink-muted);
+  letter-spacing: 0;
+}
+
+.m3-field-label {
+  color: var(--ink-secondary);
+}
+
+.m3-input {
+  font-size: var(--text-label-size);
+  min-height: 44px;
+}
+
+.m3-segment {
+  font-size: var(--text-label-size);
+  font-weight: var(--text-label-weight);
+  letter-spacing: 0;
+}
+
+.soft-badge,
+.mini-badge,
+.reach-badge,
+.count-pill {
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+/* ==========================================================================
+   App shell: the window never scrolls, only the page content does.
+   ========================================================================== */
+
+:root {
+  --header-h: 60px;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.app-shell {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--canvas);
+}
+
+.app-header {
+  position: relative;
+  top: auto;
+  z-index: 40;
+  flex: none;
+  min-height: var(--header-h);
+  padding: 10px 24px;
+  background: var(--canvas);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* macOS overlay title bar: leave room for the traffic lights. The header is
+   the window's drag handle. */
+html[data-os="macos"] .app-header {
+  padding-left: 84px;
+}
+
+.app-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.m3-rail {
+  display: none;
+}
+
+.app-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+  padding: 8px max(24px, var(--safe-right)) 48px max(24px, var(--safe-left));
+}
+
+.view-host {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+@media (min-width: 880px) {
+  .m3-rail {
+    position: relative;
+    z-index: 45;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 92px;
+    padding: 8px 0 24px;
+  }
+
+  .app-main {
+    padding-left: 8px;
+    padding-right: clamp(24px, 3vw, 40px);
+  }
+}
+
+/* Phones: the header floats over the scrolling page and frosts what slides
+   under it, including the status bar area. */
+@media (max-width: 879px) {
+  .app-header {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    height: calc(var(--header-h) + var(--safe-top));
+    min-height: 0;
+    padding: var(--safe-top) max(14px, var(--safe-right)) 0 max(14px, var(--safe-left));
+    background: var(--bar-bg);
+    -webkit-backdrop-filter: blur(20px) saturate(1.1);
+    backdrop-filter: blur(20px) saturate(1.1);
+  }
+
+  .app-body {
+    position: absolute;
+    inset: 0;
+  }
+
+  .app-main {
+    padding: calc(var(--header-h) + var(--safe-top) + 16px)
+      max(20px, var(--safe-right)) calc(112px + var(--safe-bottom))
+      max(20px, var(--safe-left));
+  }
+}
+
+/* ==========================================================================
+   Navigation
+   ========================================================================== */
+
+.magic-dock {
+  background: var(--surface-1);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: var(--elev-1);
+}
+
+[data-theme="oled"] .magic-dock {
+  background: var(--surface-2);
+}
+
+.dock-button {
+  border: 0;
+}
+
+.dock-button:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 3px;
+}
+
+.dock-separator {
+  background: var(--track);
+}
+
+.dock-tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--ink-primary);
+  color: var(--canvas);
+  font-size: var(--text-helper-size);
+  font-weight: 500;
+  box-shadow: var(--elev-2);
+  transition: opacity 120ms ease, transform 150ms var(--ease-out);
+}
+
+.dock-tooltip-key {
+  color: color-mix(in srgb, var(--canvas) 62%, transparent);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* A short delay keeps tooltips from flashing as the pointer crosses the dock;
+   keyboard focus shows them at once. */
+.dock-icon-slot:hover .dock-tooltip {
+  transition-delay: 350ms;
+}
+
+.dock-icon-slot:focus-within .dock-tooltip {
+  transition-delay: 0ms;
+}
+
+.nav-badge {
+  border: 0;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Floating phone pill: icons only, the active tab shows its label. */
+.m3-bottom-nav {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + var(--safe-bottom));
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 6px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--surface-1) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.1);
+  backdrop-filter: blur(20px) saturate(1.1);
+  box-shadow: var(--elev-2);
+  transform: translateX(-50%);
+}
+
+[data-theme="oled"] .m3-bottom-nav {
+  background: color-mix(in srgb, var(--surface-2) 90%, transparent);
+}
+
+.bottom-nav-glider {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  height: 48px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.bottom-nav-item {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 48px;
+  min-width: 48px;
+  padding: 0 0 0 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  overflow: hidden;
+  user-select: none;
+}
+
+.bottom-nav-item.is-active {
+  color: var(--on-accent);
+}
+
+.bottom-nav-indicator {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+}
+
+.bottom-nav-label {
+  flex: none;
+  font-size: var(--text-helper-size);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+}
+
+.bottom-nav-item.is-active .bottom-nav-label {
+  opacity: 1;
+}
+
+.m3-bottom-nav.is-ready .bottom-nav-glider {
+  transition: transform 200ms var(--ease-out), width 200ms var(--ease-out);
+}
+
+.m3-bottom-nav.is-ready .bottom-nav-item {
+  transition: width 200ms var(--ease-out), color 150ms ease;
+}
+
+.m3-bottom-nav.is-ready .bottom-nav-label {
+  transition: opacity 150ms ease;
+}
+
+.bottom-nav-item:active .bottom-nav-indicator {
+  transform: scale(0.92);
+}
+
+@media (min-width: 880px) {
+  .m3-bottom-nav {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m3-bottom-nav .bottom-nav-glider,
+  .m3-bottom-nav .bottom-nav-item,
+  .m3-bottom-nav .bottom-nav-label {
+    transition: none !important;
+  }
+}
+
+/* ==========================================================================
+   Surfaces: shade, spacing and soft wide shadows. No outlines.
+   ========================================================================== */
+
+.m3-card {
+  background: var(--surface-1);
+  box-shadow: var(--elev-1);
+}
+
+/* OLED: shadows vanish on true black, so layers step lighter instead. */
+[data-theme="oled"] .m3-card .m3-card,
+[data-theme="oled"] .m3-modal {
+  background: var(--surface-2);
+}
+
+.m3-modal {
+  box-shadow: var(--elev-2);
+}
+
+/* Buttons and inputs sit one step inside whatever they are on. */
+.m3-input,
+.download-row,
+.peer-card,
+.staged-chip {
+  background: var(--surface-2);
+}
+
+.m3-input:hover {
+  background: var(--surface-3);
+}
+
+.m3-input:focus {
+  box-shadow: none;
+}
+
+.m3-button-tonal,
+.m3-button-outlined,
+.m3-icon-button {
+  background: var(--surface-2);
+}
+
+.m3-button-tonal:hover:not(:disabled),
+.m3-button-outlined:hover:not(:disabled),
+.m3-icon-button:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.m3-text-button:hover:not(:disabled) {
+  border-bottom-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.peer-card:hover:not(:disabled) {
+  background: var(--surface-3);
+  box-shadow: none;
+}
+
+.staging-dropzone {
+  background: var(--surface-2);
+}
+
+.staging-card.is-dragging .staging-dropzone {
+  background: var(--surface-3);
+}
+
+.theme-card {
+  background: var(--surface-2);
+}
+
+.theme-card:hover {
+  background: var(--surface-3);
+  box-shadow: none;
+}
+
+/* The selected theme is shown by a check mark and a stronger shade. */
+.theme-card.is-active {
+  background: var(--surface-3);
+  box-shadow: none;
+}
+
+.m3-switch {
+  background: var(--surface-3);
+}
+
+.m3-switch-thumb {
+  background: var(--ink-secondary);
+}
+
+.m3-switch.is-on .m3-switch-thumb {
+  background: var(--on-accent);
+}
+
+.m3-segmented {
+  background: var(--surface-2);
+}
+
+.filter-chip {
+  background: var(--surface-2);
+}
+
+/* Keyboard focus: one clear ring everywhere. */
+:focus-visible,
+.m3-input:focus-visible,
+.settings-card:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 3px;
+}
+
+/* ==========================================================================
+   Send to and device rows
+   ========================================================================== */
+
+.peer-grid {
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.peer-card {
+  padding: 12px 14px;
+  min-height: 64px;
+}
+
+/* Names wrap to two lines before they are ever cut off. */
+.peer-name-row,
+.device-name-row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.peer-name-row strong,
+.device-name-row strong {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.peer-meta,
+.device-meta {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.device-meta code {
+  font-size: 12px;
+}
+
+.peer-avatar {
+  font-weight: 600;
+}
+
+.device-pill-name {
+  font-size: var(--text-helper-size);
+  font-weight: 500;
+}
+
+.device-pill-icon {
+  flex: none;
+  color: var(--ink-secondary);
+}
+
+.device-pill-os {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.telemetry-pill,
+.speed-pill,
+.mobile-readiness-pill,
+.device-pill {
+  font-weight: 500;
+}
+
+.reach-badge.is-lan {
+  background: var(--surface-3);
+  color: var(--ink-primary);
+}
+
+/* ==========================================================================
+   Settings: category cards and a focused detail page
+   ========================================================================== */
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 879px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+
+.settings-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 92px;
+  padding: 18px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  box-shadow: var(--elev-1);
+  color: var(--ink-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-base) ease, background-color var(--dur-base) ease;
+}
+
+[data-theme="oled"] .settings-card {
+  background: var(--surface-1);
+}
+
+.settings-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--elev-2);
+}
+
+[data-theme="oled"] .settings-card:hover {
+  background: var(--surface-2);
+}
+
+.settings-card:active {
+  transform: scale(0.985);
+}
+
+.settings-card-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-primary);
+}
+
+[data-theme="oled"] .settings-card-icon {
+  background: var(--surface-3);
+}
+
+.settings-card-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-card-title {
+  font-size: var(--text-label-size);
+  font-weight: var(--text-label-weight);
+}
+
+.settings-card-copy .setting-hint {
+  overflow-wrap: anywhere;
+}
+
+.settings-card-chevron {
+  flex: none;
+  color: var(--ink-muted);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.settings-card:hover .settings-card-chevron {
+  transform: translateX(2px);
+}
+
+.settings-pane-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.settings-pane-head .page-title {
+  margin: 0;
+}
+
+.settings-back {
+  min-height: 44px;
+  padding-left: 10px;
+}
+
+/* Overview and detail slide the way a navigation stack does. */
+.settings-pane.is-forward {
+  animation: settings-pane-forward var(--dur-base) var(--ease-out) both;
+}
+
+.settings-pane.is-back {
+  animation: settings-pane-back var(--dur-base) var(--ease-out) both;
+}
+
+@keyframes settings-pane-forward {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes settings-pane-back {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (min-width: 880px) {
+  .settings-pane:not(.is-back) > .m3-card {
+    max-width: 720px;
+  }
+}
+
+.setting-row {
+  padding: 14px 0;
+  gap: 16px;
+}
+
+.setting-list .setting-row:first-child {
+  padding-top: 8px;
+}
+
+.setting-row .m3-button {
+  flex: none;
+}
+
+.setting-title {
+  font-size: var(--text-label-size);
+}
+
+.setting-hint {
+  line-height: 1.4;
+}
+
+.control-block {
+  padding: 12px 0 4px;
+}
+
+.control-block .m3-segmented {
+  max-width: 100%;
+}
+
+.download-path {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--text-helper-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.download-row {
+  margin: 18px 0 8px;
+  padding: 12px 14px;
+}
+
+.field-row {
+  margin-bottom: 8px;
+}
+
+.clipboard-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.clipboard-status .setting-title {
+  gap: 8px;
+}
+
+.soft-badge {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+  font-size: var(--text-helper-size);
+}
+
+.update-status-row {
+  margin-top: 8px;
+}
+
+.update-error {
+  color: var(--ink-primary);
+  font-size: var(--text-helper-size);
+}
+
+/* Muted shades carry state instead of color, so keep them readable. */
+.history-status {
+  font-weight: 500;
+}
+
+/* Android: content scrolls under the frosted bars. */
+html[data-os="android"] .view-host {
+  max-width: 640px;
+}
+
+@media (max-width: 879px) {
+  .page-title {
+    margin-bottom: 16px;
+  }
+
+  .m3-button {
+    min-height: 48px;
+  }
+
+  .m3-button.m3-button-small {
+    min-height: 44px;
+  }
+}
+
+.staging-dropzone .m3-button-tonal {
+  background: var(--surface-3);
 }

@@ -1,4 +1,4 @@
-import { RefreshCw, Zap } from "lucide-react";
+import { Activity, CircleCheck, Laptop, RefreshCw, Smartphone, Wifi, Zap } from "lucide-react";
 import type { AppSettings, Identity } from "../types";
 import { formatRate, osLabel } from "../utils/format";
 
@@ -63,12 +63,20 @@ export default function Header({
 
       <div className="header-pills">
         <span className="mobile-readiness-pill" aria-label="Peer status">
-          <span className="mobile-readiness-dot" aria-hidden />
+          {nearbyCount > 0 ? (
+            <Wifi size={14} aria-hidden />
+          ) : (
+            <CircleCheck size={14} aria-hidden />
+          )}
           <span>{nearbyCount > 0 ? `${nearbyCount} nearby` : "Ready"}</span>
         </span>
 
         <span className="device-pill" title={identity?.endpoint_id ?? "Connecting"}>
-          <span className="device-pill-dot" aria-hidden />
+          {identity?.os === "android" ? (
+            <Smartphone size={14} className="device-pill-icon" aria-hidden />
+          ) : (
+            <Laptop size={14} className="device-pill-icon" aria-hidden />
+          )}
           <span className="device-pill-name">
             {identity?.device_name ?? "Connecting…"}
           </span>
@@ -79,14 +87,14 @@ export default function Header({
 
         {settings?.show_telemetry && (
           <span className="telemetry-pill" aria-live="polite">
-            <span className="telemetry-dot" aria-hidden />
+            <Activity size={14} aria-hidden />
             {telemetry}
           </span>
         )}
 
         {speedBps > 0 && (
           <span className="speed-pill">
-            <Zap size={12} />
+            <Zap size={14} aria-hidden />
             {formatRate(speedBps)}
           </span>
         )}

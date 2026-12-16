@@ -8,6 +8,11 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- UI redesign: monochrome tokens, bundled Geist and Geist Mono (offline), outline-free
+  layered surfaces, category-card Settings, a thin scaleX transfer progress bar
+  with Retry, a fixed app shell with a scrolling content area, and a frosted
+  Android top bar with a floating icon pill. Clipboard settings now live only
+  in Settings.
 - Surfaces no longer carry drawn outlines. Every edge is now a 1px ring at
   8–14% of the ink plus a two-layer shadow (contact + ambient), so cards read
   as floating panels instead of wireframe boxes. The old hairlines were a

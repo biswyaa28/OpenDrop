@@ -28,6 +28,10 @@ export interface OpenDropAndroidBridge {
     mimeType: string,
     displayName: string,
   ): string;
+  /** Dark icons on light bars (Paper) or light icons on dark bars. */
+  setLightSystemBars?(light: boolean): void;
+  /** System-bar and cutout insets as "top,right,bottom,left" in CSS px. */
+  getSystemInsets?(): string;
   /** Keep the screen awake while a transfer is active. */
   setKeepScreenOn(enabled: boolean): void;
   /**
@@ -883,5 +887,34 @@ export function openNotificationAccessSettings(): void {
     api.openNotificationAccessSettings();
   } catch (err) {
     console.warn("opendrop: could not open notification access settings", err);
+  }
+}
+
+/**
+ * Copy the shell's system-bar insets into `--inset-*` custom properties. The
+ * stylesheet combines them with `env(safe-area-inset-*)`, so the frosted top
+ * bar and the floating nav clear the status and gesture areas on every WebView.
+ */
+export function applySystemInsets(): void {
+  try {
+    const raw = bridge()?.getSystemInsets?.();
+    if (!raw) return;
+    const [top, right, bottom, left] = raw.split(",").map(Number);
+    const style = document.documentElement.style;
+    style.setProperty("--inset-top", `${top || 0}px`);
+    style.setProperty("--inset-right", `${right || 0}px`);
+    style.setProperty("--inset-bottom", `${bottom || 0}px`);
+    style.setProperty("--inset-left", `${left || 0}px`);
+  } catch (err) {
+    console.warn("opendrop: could not read system insets", err);
+  }
+}
+
+/** Keep the status and navigation bar icons legible against the app theme. */
+export function setLightSystemBars(light: boolean): void {
+  try {
+    bridge()?.setLightSystemBars?.(light);
+  } catch (err) {
+    console.warn("opendrop: could not set system bar style", err);
   }
 }

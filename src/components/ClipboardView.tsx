@@ -6,47 +6,29 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
+  CircleSlash,
   ClipboardList,
   Copy,
-  Save,
-  Timer,
+  SlidersHorizontal,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import type {
-  AppSettings,
-  ClipboardEntry,
-  ClipboardSyncScope,
-} from "../types";
+import type { AppSettings, ClipboardEntry } from "../types";
 import type { Feedback } from "../utils/feedback";
 import { hasAndroidBridge, writeAndroidClipboard } from "../utils/androidBridge";
 import { useLiveClipboardSync } from "../utils/liveClipboard";
 import { relativeTime, shortEndpoint } from "../utils/format";
-import M3Switch from "./ui/M3Switch";
-import SegmentedControl from "./ui/SegmentedControl";
 
 interface ClipboardViewProps {
   settings: AppSettings;
   feedback: Feedback;
-  onSave: (patch: Partial<AppSettings>) => void;
+  /** Opens Settings on the Clipboard category: sync, scope and history live there. */
+  onOpenSettings: () => void;
   onError: (message: string) => void;
 }
 
 /** Keep the live list in step with the engine's bounded log. */
 const MAX_ROWS = 50;
-
-/** Hours; `0` disables expiry entirely. */
-const RETENTION_OPTIONS: { id: string; label: string }[] = [
-  { id: "1", label: "1h" },
-  { id: "24", label: "24h" },
-  { id: "168", label: "7d" },
-  { id: "0", label: "Never" },
-];
-
-const LIVE_SCOPE_OPTIONS: { id: string; label: string }[] = [
-  { id: "paired", label: "Paired only" },
-  { id: "all", label: "All discovered" },
-];
 
 /**
  * Clipboard sync controls and the recent clips that crossed the network.
@@ -57,14 +39,13 @@ const LIVE_SCOPE_OPTIONS: { id: string; label: string }[] = [
 export default function ClipboardView({
   settings,
   feedback,
-  onSave,
+  onOpenSettings,
   onError,
 }: ClipboardViewProps) {
   const [entries, setEntries] = useState<ClipboardEntry[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Quick mirror of the Studio toggle; both bind to the same localStorage
-  // store, so changing it here updates App.tsx and the native runtimes.
+  // Read-only here: the sync scope is edited in Settings.
   const liveClipboard = useLiveClipboardSync();
 
   useEffect(() => {
@@ -145,87 +126,41 @@ export default function ClipboardView({
 
   return (
     <div className="view-stack clipboard-view">
-      <section className="m3-card">
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <ClipboardList size={18} aria-hidden />
-            <h2>Clipboard</h2>
-          </div>
-          <div className="heading-actions">
-            <span className={`soft-badge ${settings.clipboard_sync ? "is-on" : ""}`}>
-              {settings.clipboard_sync ? "Sync on" : "Sync off"}
-            </span>
-          </div>
+      <section className="m3-card clipboard-status">
+        <div className="setting-copy">
+          <span className="setting-title">
+            {settings.clipboard_sync ? (
+              <Check size={15} aria-hidden />
+            ) : (
+              <CircleSlash size={15} aria-hidden />
+            )}
+            {settings.clipboard_sync ? "Sync is on" : "Sync is off"}
+          </span>
+          <span className="setting-hint">
+            {settings.clipboard_sync
+              ? `Sharing with ${
+                  liveClipboard.scope === "all" ? "all discovered devices" : "paired devices"
+                }.`
+              : "Turn it on to copy here and paste on another device."}
+          </span>
         </div>
-
-        <div className="setting-list">
-          <div className="setting-row">
-            <span className="setting-icon" aria-hidden>
-              <ClipboardList size={16} />
-            </span>
-            <div className="setting-copy">
-              <span className="setting-title">Clipboard Sync</span>
-              <span className="setting-hint">
-                Copy on one device, paste on another automatically.
-              </span>
-            </div>
-            <M3Switch
-              checked={settings.clipboard_sync}
-              onChange={(value) => onSave({ clipboard_sync: value })}
-              label="Clipboard Sync"
-            />
-          </div>
-          {settings.clipboard_sync && (
-            <div className="control-block live-clipboard-scope">
-              <SegmentedControl
-                options={LIVE_SCOPE_OPTIONS}
-                value={liveClipboard.scope}
-                onChange={(value) =>
-                  liveClipboard.setScope(value as ClipboardSyncScope)
-                }
-                ariaLabel="Clipboard sync scope"
-              />
-            </div>
-          )}
-          <div className="setting-row">
-            <span className="setting-icon" aria-hidden>
-              <Save size={16} />
-            </span>
-            <div className="setting-copy">
-              <span className="setting-title">Keep History</span>
-            </div>
-            <M3Switch
-              checked={settings.clipboard_history_persist}
-              onChange={(value) => onSave({ clipboard_history_persist: value })}
-              label="Keep History"
-            />
-          </div>
-        </div>
-
-        <div className="control-block">
-          <div className="control-label">
-            <span className="setting-icon" aria-hidden>
-              <Timer size={16} />
-            </span>
-            <div>
-              <strong>Retention</strong>
-            </div>
-          </div>
-          <SegmentedControl
-            options={RETENTION_OPTIONS}
-            value={String(settings.clipboard_history_ttl_hours)}
-            onChange={(value) =>
-              onSave({ clipboard_history_ttl_hours: Number(value) })
-            }
-            ariaLabel="Clipboard history retention"
-          />
-        </div>
+        <button
+          type="button"
+          className="m3-button m3-button-tonal"
+          onClick={() => {
+            feedback.tap();
+            onOpenSettings();
+          }}
+        >
+          <SlidersHorizontal size={15} aria-hidden />
+          Clipboard settings
+        </button>
       </section>
 
       <section className="m3-card clip-card">
         <div className="section-heading">
           <div>
-            <h2>Recent Clips</h2>
+            <h2>Recent clips</h2>
           </div>
           {entries.length > 0 && (
             <div className="heading-actions">
@@ -271,7 +206,12 @@ export default function ClipboardView({
                     </p>
                     <span className="clip-meta">
                       {sent ? "Sent" : "Received"}
-                      {entry.peer_id ? ` · ${shortEndpoint(entry.peer_id)}` : ""}
+                      {entry.peer_id && (
+                        <>
+                          {" · "}
+                          <span className="mono">{shortEndpoint(entry.peer_id)}</span>
+                        </>
+                      )}
                       {` · ${relativeTime(entry.timestamp)}`}
                     </span>
                   </div>

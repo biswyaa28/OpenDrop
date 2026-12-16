@@ -8,8 +8,9 @@ import {
 } from "lucide-react";
 import {
   useCallback,
+  useLayoutEffect,
   useRef,
-  type CSSProperties,
+  useState,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -48,7 +49,6 @@ interface DockProps {
   children: ReactNode;
   itemRefs: React.MutableRefObject<Array<HTMLDivElement | null>>;
   enableMagnification?: boolean;
-  style?: CSSProperties;
 }
 
 /**
@@ -62,7 +62,6 @@ function Dock({
   children,
   itemRefs,
   enableMagnification = true,
-  style,
 }: DockProps) {
   const rafRef = useRef<number | null>(null);
 
@@ -119,7 +118,6 @@ function Dock({
       aria-label={ariaLabel}
       onMouseMove={handleMouseMove}
       onMouseLeave={resetMagnification}
-      style={style}
     >
       {children}
     </nav>
@@ -140,24 +138,141 @@ function DockIcon({ children, className = "", setRef }: DockIconProps) {
   );
 }
 
+/** Keyboard hint for the desktop tooltips: Cmd/Ctrl + position. */
+function shortcutFor(index: number): string {
+  const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
+  return `${mac ? "⌘" : "Ctrl+"}${index + 1}`;
+}
+
+/** Collapsed item: a 48dp square (the touch-target minimum). */
+const ITEM_SIZE = 48;
+const ITEM_GAP = 2;
+/** Active item: icon inset, 24px icon, gap, label, end padding. */
+const ICON_INSET = 12;
+const ICON_SIZE = 24;
+const LABEL_GAP = 6;
+const END_PAD = 16;
+/** Used until the real label widths have been measured. */
+const FALLBACK_LABEL_WIDTH = 64;
+
 /**
- * Primary navigation. A MagicUI-style monochrome vertical dock on desktop
- * viewports and a floating monochrome bottom dock on mobile/Android; both
- * preserve the 44px touch target and tab badges.
+ * Floating bottom pill for phones. Icons only; the active tab expands to show
+ * its label. One highlight slides between tabs (transform + width, 200ms).
+ *
+ * Widths are explicit, not content-driven: every item's width is derived from
+ * the measured label widths, so the highlight and the items animate towards the
+ * same numbers and stay aligned the whole way.
  */
-export function DockNavigation({
+function BottomPill({
   activeTab,
   onTabChange,
   stagedCount,
   pairedCount,
 }: DockNavigationProps) {
+  const labelRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const [labelWidths, setLabelWidths] = useState<number[]>(() =>
+    TABS.map(() => FALLBACK_LABEL_WIDTH),
+  );
+  const [ready, setReady] = useState(false);
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const next = TABS.map(
+        (_, index) =>
+          Math.ceil(labelRefs.current[index]?.scrollWidth ?? FALLBACK_LABEL_WIDTH),
+      );
+      setLabelWidths((previous) =>
+        previous.every((value, index) => value === next[index]) ? previous : next,
+      );
+    };
+    measure();
+    // Geist may finish loading after the first measure.
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) measure();
+    });
+    // Enable transitions only after the first real layout, so the pill does
+    // not animate from its fallback sizes on launch.
+    const frame = window.requestAnimationFrame(() => setReady(true));
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, []);
+
+  const activeIndex = Math.max(
+    0,
+    TABS.findIndex((tab) => tab.id === activeTab),
+  );
+  const widthOf = (index: number) =>
+    index === activeIndex
+      ? ICON_INSET + ICON_SIZE + LABEL_GAP + labelWidths[index] + END_PAD
+      : ITEM_SIZE;
+  const offset = TABS.slice(0, activeIndex).reduce(
+    (sum, _, index) => sum + widthOf(index) + ITEM_GAP,
+    0,
+  );
+
+  return (
+    <nav
+      className={`m3-bottom-nav${ready ? " is-ready" : ""}`}
+      aria-label="Primary navigation"
+    >
+      <span
+        className="bottom-nav-glider"
+        aria-hidden
+        style={{
+          width: widthOf(activeIndex),
+          transform: `translateX(${offset}px)`,
+        }}
+      />
+      {TABS.map((tab, index) => {
+        const Icon = ICONS[tab.id];
+        const badge = badgeFor(tab.id, stagedCount, pairedCount);
+        const isActive = activeTab === tab.id;
+
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            className={`bottom-nav-item ${isActive ? "is-active" : ""}`}
+            style={{ width: widthOf(index) }}
+            onClick={() => onTabChange(tab.id)}
+            aria-label={tab.label}
+            aria-current={isActive ? "page" : undefined}
+          >
+            <span className="bottom-nav-indicator">
+              <Icon size={22} aria-hidden />
+              {badge !== null && <span className="nav-badge">{badge}</span>}
+            </span>
+            <span
+              className="bottom-nav-label"
+              ref={(el) => {
+                labelRefs.current[index] = el;
+              }}
+              aria-hidden
+            >
+              {tab.label}
+            </span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/**
+ * Primary navigation. A fixed vertical dock with tooltips on desktop
+ * viewports, and a floating icon pill on phones.
+ */
+export function DockNavigation(props: DockNavigationProps) {
+  const { activeTab, onTabChange, stagedCount, pairedCount } = props;
   const desktopItemRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const mobileItemRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   return (
     <>
-      {/* Desktop vertical left dock (>= 880px) */}
-      <aside className="m3-rail dock-rail" aria-label="Primary navigation">
+      {/* Desktop vertical left dock (>= 880px). Stays put while the page scrolls. */}
+      <aside className="m3-rail dock-rail">
         <Dock
           orientation="vertical"
           className="magic-dock magic-dock-vertical"
@@ -189,17 +304,23 @@ export function DockNavigation({
                     className={`dock-button ${isActive ? "is-active" : ""}`}
                     onClick={() => onTabChange(tab.id)}
                     aria-label={tab.label}
+                    aria-describedby={`dock-tip-${tab.id}`}
                     aria-current={isActive ? "page" : undefined}
                   >
                     <span className="dock-icon-glyph">
-                      <Icon size={19} />
+                      <Icon size={20} aria-hidden />
                     </span>
                     {badge !== null && (
                       <span className="nav-badge">{badge}</span>
                     )}
                   </button>
-                  <span className="dock-tooltip" role="tooltip">
+                  <span
+                    className="dock-tooltip"
+                    role="tooltip"
+                    id={`dock-tip-${tab.id}`}
+                  >
                     {tab.label}
+                    <span className="dock-tooltip-key">{shortcutFor(index)}</span>
                   </span>
                 </DockIcon>
               </div>
@@ -208,43 +329,8 @@ export function DockNavigation({
         </Dock>
       </aside>
 
-      {/* Mobile / Android floating bottom dock (< 880px) */}
-      <Dock
-        orientation="horizontal"
-        className="magic-dock m3-bottom-nav magic-dock-bottom"
-        ariaLabel="Primary navigation"
-        itemRefs={mobileItemRefs}
-        enableMagnification={false}
-      >
-        {TABS.map((tab, index) => {
-          const Icon = ICONS[tab.id];
-          const badge = badgeFor(tab.id, stagedCount, pairedCount);
-          const isActive = activeTab === tab.id;
-
-          return (
-            <DockIcon
-              key={tab.id}
-              className="dock-icon-slot-mobile"
-              setRef={(el) => {
-                mobileItemRefs.current[index] = el;
-              }}
-            >
-              <button
-                type="button"
-                className={`dock-button ${isActive ? "is-active" : ""}`}
-                onClick={() => onTabChange(tab.id)}
-                aria-label={tab.label}
-                aria-current={isActive ? "page" : undefined}
-              >
-                <span className="dock-icon-glyph">
-                  <Icon size={19} />
-                </span>
-                {badge !== null && <span className="nav-badge">{badge}</span>}
-              </button>
-            </DockIcon>
-          );
-        })}
-      </Dock>
+      {/* Phone floating pill (< 880px) */}
+      <BottomPill {...props} />
     </>
   );
 }
