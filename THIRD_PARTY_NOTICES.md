@@ -9,7 +9,7 @@ dependency update. `--check` fails when this file is stale.
 
 This file is generated; do not edit it by hand.
 
-Totals: 785 Rust crates and 55 production JavaScript packages.
+Totals: 788 Rust crates and 55 production JavaScript packages.
 
 ## Rust dependencies (`src-tauri/Cargo.lock`)
 
@@ -427,6 +427,7 @@ Totals: 785 Rust crates and 55 production JavaScript packages.
 
 - `aead` 0.5.2
 - `aes` 0.8.4
+- `aes` 0.9.4
 - `android_system_properties` 0.1.6
 - `anyhow` 1.0.104
 - `arboard` 3.7.0
@@ -446,17 +447,18 @@ Totals: 785 Rust crates and 55 production JavaScript packages.
 - `bitflags` 2.13.2
 - `block-buffer` 0.10.4
 - `block-buffer` 0.12.1
-- `block-padding` 0.3.3
+- `block-padding` 0.4.2
 - `bumpalo` 3.20.4
 - `camino` 1.2.6
 - `cargo-platform` 0.1.9
-- `cbc` 0.1.2
+- `cbc` 0.2.1
 - `cc` 1.11.2
 - `cfg-expr` 0.15.8
 - `cfg-if` 1.0.5
 - `chacha20` 0.10.2
 - `chrono` 0.4.45
 - `cipher` 0.4.4
+- `cipher` 0.5.2
 - `cobs` 0.3.0
 - `cookie` 0.18.3
 - `cookie_store` 0.22.1
@@ -541,6 +543,7 @@ Totals: 785 Rust crates and 55 production JavaScript packages.
 - `idna` 1.1.0
 - `image` 0.25.10
 - `inout` 0.1.4
+- `inout` 0.2.6
 - `inplace-vec-builder` 0.1.1
 - `ipnet` 2.12.2
 - `iroh` 1.4.1

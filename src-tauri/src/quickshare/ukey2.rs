@@ -1,6 +1,6 @@
 use super::proto::*;
 use aes::Aes256;
-use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use p256::elliptic_curve::Generate;
@@ -192,8 +192,7 @@ pub fn seal(keys: &SessionKeys, sequence: i32, payload: &[u8]) -> Result<Vec<u8>
     })?;
     let mut iv = [0; 16];
     rand::rng().fill_bytes(&mut iv);
-    let body =
-        AesEnc::new((&keys.send_enc).into(), (&iv).into()).encrypt_padded_vec_mut::<Pkcs7>(&d);
+    let body = AesEnc::new((&keys.send_enc).into(), (&iv).into()).encrypt_padded_vec::<Pkcs7>(&d);
     let metadata = encode(&GcmMetadata {
         r#type: Some(GcmType::DeviceToDeviceMessage as i32),
         version: Some(1),
@@ -231,8 +230,9 @@ pub fn open(keys: &SessionKeys, sequence: i32, raw: &[u8]) -> Result<Vec<u8>, Er
         return Err(Error::Protocol("unexpected GCM metadata"));
     };
     let iv = h.header.iv.ok_or(Error::Protocol("missing IV"))?;
-    let plain = AesDec::new((&keys.recv_enc).into(), iv.as_slice().into())
-        .decrypt_padded_vec_mut::<Pkcs7>(&h.body)
+    let plain = AesDec::new_from_slices(&keys.recv_enc, &iv)
+        .map_err(|_| Error::Crypto)?
+        .decrypt_padded_vec::<Pkcs7>(&h.body)
         .map_err(|_| Error::Crypto)?;
     let d = DeviceToDeviceMessage::decode(plain.as_slice())?;
     if d.sequence_number != Some(sequence) {
