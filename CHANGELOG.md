@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-16
+
 ### Changed
 
 - UI redesign: monochrome tokens, bundled Geist and Geist Mono (offline), outline-free
@@ -13,6 +15,9 @@ All notable changes are recorded here. The format follows
   with Retry, a fixed app shell with a scrolling content area, and a frosted
   Android top bar with a floating icon pill. Clipboard settings now live only
   in Settings.
+- The transfer mode switch stays compact at 260px instead of spanning the form,
+  and the repository ships the Figma Make bootstrap and static deployment
+  configuration.
 - Surfaces no longer carry drawn outlines. Every edge is now a 1px ring at
   8–14% of the ink plus a two-layer shadow (contact + ambient), so cards read
   as floating panels instead of wireframe boxes. The old hairlines were a
@@ -161,7 +166,8 @@ All notable changes are recorded here. The format follows
 - Initial public release: pairing, LAN discovery, QUIC transfer, clipboard sync
   and the macOS + Android builds.
 
-[Unreleased]: https://github.com/biswyaa28/OpenDrop/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/biswyaa28/OpenDrop/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/biswyaa28/OpenDrop/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/biswyaa28/OpenDrop/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/biswyaa28/OpenDrop/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/biswyaa28/OpenDrop/compare/v0.1.2...v0.1.3
