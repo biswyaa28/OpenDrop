@@ -154,11 +154,6 @@ export function DockNavigation({
   const desktopItemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const mobileItemRefs = useRef<Array<HTMLDivElement | null>>([]);
 
-  const activeIndex = Math.max(
-    0,
-    TABS.findIndex((tab) => tab.id === activeTab),
-  );
-
   return (
     <>
       {/* Desktop vertical left dock (>= 880px) */}
@@ -216,13 +211,11 @@ export function DockNavigation({
       {/* Mobile / Android floating bottom dock (< 880px) */}
       <Dock
         orientation="horizontal"
-        className="m3-bottom-nav magic-dock-bottom"
+        className="magic-dock m3-bottom-nav magic-dock-bottom"
         ariaLabel="Primary navigation"
         itemRefs={mobileItemRefs}
         enableMagnification={false}
-        style={{ "--nav-index": activeIndex } as CSSProperties}
       >
-        <span className="bottom-nav-glider" aria-hidden />
         {TABS.map((tab, index) => {
           const Icon = ICONS[tab.id];
           const badge = badgeFor(tab.id, stagedCount, pairedCount);
@@ -238,16 +231,15 @@ export function DockNavigation({
             >
               <button
                 type="button"
-                className={`bottom-nav-item ${isActive ? "is-active" : ""}`}
+                className={`dock-button ${isActive ? "is-active" : ""}`}
                 onClick={() => onTabChange(tab.id)}
                 aria-label={tab.label}
                 aria-current={isActive ? "page" : undefined}
               >
-                <span className="bottom-nav-indicator">
-                  <Icon size={18} />
-                  {badge !== null && <span className="nav-badge">{badge}</span>}
+                <span className="dock-icon-glyph">
+                  <Icon size={19} />
                 </span>
-                <span className="bottom-nav-label">{tab.label}</span>
+                {badge !== null && <span className="nav-badge">{badge}</span>}
               </button>
             </DockIcon>
           );
