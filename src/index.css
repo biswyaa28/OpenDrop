@@ -957,6 +957,12 @@ code {
   background: var(--surface-2);
 }
 
+/* Transfer mode switch stays compact instead of spanning the form width. */
+.transfer-view > .m3-segmented {
+  width: 260px;
+  max-width: 100%;
+}
+
 /* Sliding active pill: one slot wide, moved by --seg-index. */
 .segmented-glider {
   position: absolute;

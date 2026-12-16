@@ -1,0 +1,10 @@
+{
+  "description": "Provides the app’s existing functionality and assets from a single, accessible web entry point.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
