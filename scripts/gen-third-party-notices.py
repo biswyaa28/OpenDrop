@@ -58,17 +58,30 @@ def cargo_packages() -> list[tuple[str, str, str]]:
     return rows
 
 
+def npm_dev_paths() -> set[str]:
+    """Paths in `node_modules` that hold dev-only packages, per the lockfile."""
+    try:
+        lock = json.loads((ROOT / "package-lock.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return set()
+    return {path for path, entry in lock.get("packages", {}).items() if entry.get("dev")}
+
+
 def npm_packages() -> list[tuple[str, str, str]]:
     """Walk the installed tree; npm exposes no single licence query."""
     node_modules = ROOT / "node_modules"
     if not node_modules.is_dir():
         return []
+    dev_paths = npm_dev_paths()
     rows = []
     seen: set[Path] = set()
     for manifest in node_modules.rglob("package.json"):
         # Nested node_modules duplicates are common; keep the first occurrence
         # of each name@version so the inventory has no repeats.
         if any(part == ".bin" for part in manifest.parts):
+            continue
+        # Dev-only packages are not part of the shipped bundle.
+        if str(manifest.parent.relative_to(ROOT)) in dev_paths:
             continue
         try:
             data = json.loads(manifest.read_text())

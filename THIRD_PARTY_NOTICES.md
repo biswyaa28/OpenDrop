@@ -9,7 +9,7 @@ dependency update. `--check` fails when this file is stale.
 
 This file is generated; do not edit it by hand.
 
-Totals: 785 Rust crates and 77 production JavaScript packages.
+Totals: 785 Rust crates and 55 production JavaScript packages.
 
 ## Rust dependencies (`src-tauri/Cargo.lock`)
 
@@ -930,15 +930,11 @@ Totals: 785 Rust crates and 77 production JavaScript packages.
 ### Apache-2.0
 
 - `detect-libc` 2.1.2
-- `expect-type` 1.4.0
 - `jsqr` 1.4.0
-- `typescript` 6.0.3
 
 ### Apache-2.0 OR MIT
 
 - `@tauri-apps/api` 2.12.5
-- `@tauri-apps/cli` 2.12.5
-- `@tauri-apps/cli-darwin-arm64` 2.12.5
 
 ### BSD-3-Clause
 
@@ -974,42 +970,24 @@ Totals: 785 Rust crates and 77 production JavaScript packages.
 - `@tailwindcss/oxide-wasm32-wasi` 4.3.5
 - `@tailwindcss/vite` 4.3.5
 - `@tybys/wasm-util` 0.10.3
-- `@types/chai` 5.2.3
-- `@types/deep-eql` 4.0.2
-- `@types/estree` 1.0.11
 - `@types/react` 19.3.0
-- `@types/react-dom` 19.3.0
-- `@vercel/analytics` 2.0.1
-- `@vitejs/plugin-react` 6.3.0
-- `@vitest/mocker` 5.1.2
-- `@vitest/spy` 5.1.2
-- `assertion-error` 2.0.1
-- `chai` 6.3.0
 - `csstype` 3.2.3
 - `enhanced-resolve` 5.27.0
-- `es-module-lexer` 2.3.2
-- `estree-walker` 3.0.3
 - `fdir` 6.5.0
 - `fsevents` 2.3.3
 - `jiti` 2.7.0
 - `magic-string` 1.4.5
 - `nanoid` 3.3.20
-- `obug` 3.0.0
 - `picomatch` 4.0.7
 - `postcss` 8.5.33
 - `react` 19.3.1
 - `react-dom` 19.3.1
 - `rolldown` 1.2.19
 - `scheduler` 0.28.0
-- `std-env` 4.3.0
 - `tailwindcss` 4.3.5
 - `tapable` 2.3.4
-- `tinybench` 6.2.5
-- `tinyexec` 1.5.1
 - `tinyglobby` 0.2.17
 - `vite` 8.3.8
-- `vitest` 5.1.2
-- `why-is-node-running` 3.2.1
 
 ### MIT OR Apache-2.0
 
