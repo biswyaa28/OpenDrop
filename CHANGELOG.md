@@ -6,6 +6,28 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-17
+
+### Added
+
+- macOS menu-bar menu now opens on a plain left click and stays in sync with
+  app state: status line (Quick Share and receiving state, nearby count),
+  Open OpenDrop, New Drop / Send Files…, Nearby devices, Recent drops,
+  Pause/Resume Receiving, Settings…, Launch at Login, About OpenDrop and Quit.
+- **Pause Receiving** setting (`receiving_paused`): incoming file offers are
+  declined immediately while paused, with the same outcome as a manual decline
+  and no approval sheet. Available from both the tray menu and Settings.
+- **Launch at Login** for macOS via `SMAppService`, shown only when the service
+  exists at runtime.
+- `scripts/generate-tray-icon.py` rebuilds the menu-bar template asset from
+  `public/logo-icon-simple.png`.
+
+### Fixed
+
+- macOS menu-bar icon now uses the full-weight OpenDrop mark instead of a thin,
+  hollow outline fragment. The template asset is regenerated as a 36×36 canvas
+  (18 pt at 2x) with transparent corners and solid black silhouettes.
+
 ## [0.3.1] — 2026-12-16
 
 ### Changed
