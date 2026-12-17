@@ -8,9 +8,7 @@ import {
 } from "lucide-react";
 import {
   useCallback,
-  useLayoutEffect,
   useRef,
-  useState,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -144,24 +142,14 @@ function shortcutFor(index: number): string {
   return `${mac ? "⌘" : "Ctrl+"}${index + 1}`;
 }
 
-/** Collapsed item: a 48dp square (the touch-target minimum). */
+/** A fixed 48dp square: the touch-target minimum, same as the desktop rail. */
 const ITEM_SIZE = 48;
 const ITEM_GAP = 2;
-/** Active item: icon inset, 24px icon, gap, label, end padding. */
-const ICON_INSET = 12;
-const ICON_SIZE = 24;
-const LABEL_GAP = 6;
-const END_PAD = 16;
-/** Used until the real label widths have been measured. */
-const FALLBACK_LABEL_WIDTH = 64;
 
 /**
- * Floating bottom pill for phones. Icons only; the active tab expands to show
- * its label. One highlight slides between tabs (transform + width, 200ms).
- *
- * Widths are explicit, not content-driven: every item's width is derived from
- * the measured label widths, so the highlight and the items animate towards the
- * same numbers and stay aligned the whole way.
+ * Floating bottom pill for phones. Icons only, exactly like the Mac rail: the
+ * active tab never expands, so the other icons stay where they are while you
+ * navigate. One highlight slides between fixed-size items.
  */
 function BottomPill({
   activeTab,
@@ -169,64 +157,22 @@ function BottomPill({
   stagedCount,
   pairedCount,
 }: DockNavigationProps) {
-  const labelRefs = useRef<Array<HTMLSpanElement | null>>([]);
-  const [labelWidths, setLabelWidths] = useState<number[]>(() =>
-    TABS.map(() => FALLBACK_LABEL_WIDTH),
-  );
-  const [ready, setReady] = useState(false);
-
-  useLayoutEffect(() => {
-    const measure = () => {
-      const next = TABS.map(
-        (_, index) =>
-          Math.ceil(labelRefs.current[index]?.scrollWidth ?? FALLBACK_LABEL_WIDTH),
-      );
-      setLabelWidths((previous) =>
-        previous.every((value, index) => value === next[index]) ? previous : next,
-      );
-    };
-    measure();
-    // Geist may finish loading after the first measure.
-    let cancelled = false;
-    void document.fonts?.ready.then(() => {
-      if (!cancelled) measure();
-    });
-    // Enable transitions only after the first real layout, so the pill does
-    // not animate from its fallback sizes on launch.
-    const frame = window.requestAnimationFrame(() => setReady(true));
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(frame);
-    };
-  }, []);
-
   const activeIndex = Math.max(
     0,
     TABS.findIndex((tab) => tab.id === activeTab),
   );
-  const widthOf = (index: number) =>
-    index === activeIndex
-      ? ICON_INSET + ICON_SIZE + LABEL_GAP + labelWidths[index] + END_PAD
-      : ITEM_SIZE;
-  const offset = TABS.slice(0, activeIndex).reduce(
-    (sum, _, index) => sum + widthOf(index) + ITEM_GAP,
-    0,
-  );
 
   return (
-    <nav
-      className={`m3-bottom-nav${ready ? " is-ready" : ""}`}
-      aria-label="Primary navigation"
-    >
+    <nav className="m3-bottom-nav is-ready" aria-label="Primary navigation">
       <span
         className="bottom-nav-glider"
         aria-hidden
         style={{
-          width: widthOf(activeIndex),
-          transform: `translateX(${offset}px)`,
+          width: ITEM_SIZE,
+          transform: `translateX(${activeIndex * (ITEM_SIZE + ITEM_GAP)}px)`,
         }}
       />
-      {TABS.map((tab, index) => {
+      {TABS.map((tab) => {
         const Icon = ICONS[tab.id];
         const badge = badgeFor(tab.id, stagedCount, pairedCount);
         const isActive = activeTab === tab.id;
@@ -236,23 +182,14 @@ function BottomPill({
             key={tab.id}
             type="button"
             className={`bottom-nav-item ${isActive ? "is-active" : ""}`}
-            style={{ width: widthOf(index) }}
             onClick={() => onTabChange(tab.id)}
             aria-label={tab.label}
+            title={tab.label}
             aria-current={isActive ? "page" : undefined}
           >
             <span className="bottom-nav-indicator">
               <Icon size={22} aria-hidden />
               {badge !== null && <span className="nav-badge">{badge}</span>}
-            </span>
-            <span
-              className="bottom-nav-label"
-              ref={(el) => {
-                labelRefs.current[index] = el;
-              }}
-              aria-hidden
-            >
-              {tab.label}
             </span>
           </button>
         );

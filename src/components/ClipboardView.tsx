@@ -21,6 +21,8 @@ import { relativeTime, shortEndpoint } from "../utils/format";
 
 interface ClipboardViewProps {
   settings: AppSettings;
+  /** Changes when the global refresh (⌘R / header button) asks for a refetch. */
+  refreshNonce?: number;
   feedback: Feedback;
   /** Opens Settings on the Clipboard category: sync, scope and history live there. */
   onOpenSettings: () => void;
@@ -38,6 +40,7 @@ const MAX_ROWS = 50;
  */
 export default function ClipboardView({
   settings,
+  refreshNonce = 0,
   feedback,
   onOpenSettings,
   onError,
@@ -89,7 +92,7 @@ export default function ClipboardView({
         for (const unlisten of unlisteners) unlisten();
       });
     };
-  }, []);
+  }, [refreshNonce]);
 
   useEffect(() => {
     if (!copiedId) return;

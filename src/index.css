@@ -3519,16 +3519,6 @@ code {
     padding: 11px 24px;
   }
 
-  .app-body {
-    display: grid;
-    grid-template-columns: 92px minmax(0, 1fr);
-    align-items: start;
-  }
-
-
-
-
-
   .view-stack {
     gap: 24px;
   }
@@ -4723,6 +4713,8 @@ html[data-os="macos"] .app-header {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Vertical scrolling stays native; horizontal drags are ours (tab swipe). */
+  touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
   scrollbar-gutter: stable;
   padding: 8px max(24px, var(--safe-right)) 48px max(24px, var(--safe-left));
@@ -4735,6 +4727,11 @@ html[data-os="macos"] .app-header {
 }
 
 @media (min-width: 880px) {
+  /* Rail = the floating dock (64px wide) plus a 30px gutter on each side, so
+     the dock's left edge sits 30px in from the window edge. The rail spans the
+     whole body, and the bottom padding equal to the header height pulls the
+     dock's centre down to the centre of the window rather than the centre of
+     the area below the header. */
   .m3-rail {
     position: relative;
     z-index: 45;
@@ -4742,8 +4739,8 @@ html[data-os="macos"] .app-header {
     flex: none;
     align-items: center;
     justify-content: center;
-    width: 92px;
-    padding: 8px 0 24px;
+    width: 124px;
+    padding: 0 0 var(--header-h);
   }
 
   .app-main {
@@ -4884,10 +4881,10 @@ html[data-os="macos"] .app-header {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  width: 48px;
   height: 48px;
-  min-width: 48px;
-  padding: 0 0 0 12px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -4895,6 +4892,7 @@ html[data-os="macos"] .app-header {
   cursor: pointer;
   overflow: hidden;
   user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .bottom-nav-item.is-active {
@@ -4910,29 +4908,12 @@ html[data-os="macos"] .app-header {
   height: 24px;
 }
 
-.bottom-nav-label {
-  flex: none;
-  font-size: var(--text-helper-size);
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  opacity: 0;
-}
-
-.bottom-nav-item.is-active .bottom-nav-label {
-  opacity: 1;
-}
-
 .m3-bottom-nav.is-ready .bottom-nav-glider {
-  transition: transform 200ms var(--ease-out), width 200ms var(--ease-out);
+  transition: transform 200ms var(--ease-out);
 }
 
 .m3-bottom-nav.is-ready .bottom-nav-item {
-  transition: width 200ms var(--ease-out), color 150ms ease;
-}
-
-.m3-bottom-nav.is-ready .bottom-nav-label {
-  transition: opacity 150ms ease;
+  transition: color 150ms ease;
 }
 
 .bottom-nav-item:active .bottom-nav-indicator {
@@ -4947,8 +4928,7 @@ html[data-os="macos"] .app-header {
 
 @media (prefers-reduced-motion: reduce) {
   .m3-bottom-nav .bottom-nav-glider,
-  .m3-bottom-nav .bottom-nav-item,
-  .m3-bottom-nav .bottom-nav-label {
+  .m3-bottom-nav .bottom-nav-item {
     transition: none !important;
   }
 }

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { resolveBackAction, resolveTabId, resolveTransferMode } from "./navigation";
+import {
+  adjacentTabId,
+  resolveBackAction,
+  resolveSwipeDirection,
+  resolveTabId,
+  resolveTransferMode,
+} from "./navigation";
 
 describe("resolveTabId", () => {
   it.each([
@@ -15,6 +21,38 @@ describe("resolveTabId", () => {
     [undefined, "transfer"],
   ] as const)("maps %s to %s", (value, expected) => {
     expect(resolveTabId(value)).toBe(expected);
+  });
+});
+
+describe("adjacentTabId", () => {
+  it("steps through the pill order left to right", () => {
+    expect(adjacentTabId("transfer", 1)).toBe("activity");
+    expect(adjacentTabId("activity", 1)).toBe("clipboard");
+    expect(adjacentTabId("clipboard", 1)).toBe("devices");
+    expect(adjacentTabId("devices", 1)).toBe("settings");
+  });
+
+  it("steps back in reverse order", () => {
+    expect(adjacentTabId("settings", -1)).toBe("devices");
+    expect(adjacentTabId("activity", -1)).toBe("transfer");
+  });
+
+  it("clamps at both ends instead of wrapping", () => {
+    expect(adjacentTabId("transfer", -1)).toBe("transfer");
+    expect(adjacentTabId("settings", 1)).toBe("settings");
+  });
+});
+
+describe("resolveSwipeDirection", () => {
+  it("maps a left swipe to the next section and a right swipe to previous", () => {
+    expect(resolveSwipeDirection(-96, 8)).toBe(1);
+    expect(resolveSwipeDirection(96, -8)).toBe(-1);
+  });
+
+  it("ignores short drags and mostly vertical scrolls", () => {
+    expect(resolveSwipeDirection(-20, 0)).toBe(0);
+    expect(resolveSwipeDirection(-60, 80)).toBe(0);
+    expect(resolveSwipeDirection(0, -120)).toBe(0);
   });
 });
 

@@ -103,8 +103,8 @@ export default function Header({
           type="button"
           className="m3-icon-button header-refresh"
           onClick={onRefresh}
-          aria-label="Refresh devices"
-          title="Refresh devices"
+          aria-label="Refresh devices and clipboard"
+          title="Refresh devices and clipboard (⌘R)"
         >
           <RefreshCw size={16} className={refreshing ? "spin" : undefined} />
         </button>

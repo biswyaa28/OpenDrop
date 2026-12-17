@@ -48,11 +48,13 @@ import type {
 } from "./types";
 import { resolveThemeId, TABS } from "./themes";
 import {
+  adjacentTabId,
   resolveBackAction,
   resolveTabId,
   resolveTransferMode,
   type TransferMode,
 } from "./navigation";
+import { useSwipeNavigation } from "./utils/useSwipeNavigation";
 import { useUpdater } from "./lib/updater";
 import {
   isDirectoryPath,
@@ -247,6 +249,8 @@ export default function App() {
   const [booted, setBooted] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  /** Bumped by Cmd+R / the header button so view-owned lists refetch too. */
+  const [refreshNonce, setRefreshNonce] = useState(0);
   /** Text handed over by the Android Share Sheet, applied by SendView. */
   const [sharedText, setSharedText] = useState<{
     id: number;
@@ -978,6 +982,26 @@ export default function App() {
 
   const sheetOpen = pairOpen || pairRequests.length > 0 || offers.length > 0;
 
+  // One step along the bottom-pill order. Swiping left advances, swiping right
+  // goes back; both ends clamp instead of wrapping so Settings stays last.
+  const stepTab = useCallback(
+    (direction: -1 | 1) => {
+      const next = adjacentTabId(tab, direction);
+      if (next === tab) return;
+      feedback.tap();
+      if (next === "settings") setSettingsCategory(null);
+      setTab(next);
+    },
+    [feedback, tab],
+  );
+
+  // Horizontal swipe on the content area, disabled while a sheet is up.
+  const mainRef = useSwipeNavigation<HTMLElement>({
+    enabled: !sheetOpen,
+    onSwipeLeft: () => stepTab(1),
+    onSwipeRight: () => stepTab(-1),
+  });
+
   // Desktop shortcuts. Skipped while typing and while a sheet owns the screen,
   // so they can never fire behind a modal or inside the snippet textarea.
   useEffect(() => {
@@ -1626,25 +1650,66 @@ export default function App() {
   const refreshEverything = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [nextIdentity, nextSettings, nextPeers, nextQuickSharePeers] =
-        await Promise.all([
-          invoke<Identity>("get_identity"),
-          invoke<AppSettings>("get_settings"),
-          invoke<PeerDevice[]>("get_peers"),
-          invoke<QuickSharePeer[]>("get_quickshare_peers"),
-        ]);
+      const [
+        nextIdentity,
+        nextSettings,
+        nextPeers,
+        nextQuickSharePeers,
+        nextNotifications,
+      ] = await Promise.all([
+        invoke<Identity>("get_identity"),
+        invoke<AppSettings>("get_settings"),
+        invoke<PeerDevice[]>("get_peers"),
+        invoke<QuickSharePeer[]>("get_quickshare_peers"),
+        invoke<PhoneNotification[]>("get_phone_notifications").catch(
+          () => null,
+        ),
+      ]);
       settingsRef.current = nextSettings;
       setIdentity(nextIdentity);
       setSettings(nextSettings);
       setPeers(nextPeers);
       setQuickSharePeers(nextQuickSharePeers);
+      if (nextNotifications) setPhoneNotifications(nextNotifications);
       await loadHistory();
+      // Views that own their data (Clipboard's recent clips) refetch on this.
+      setRefreshNonce((nonce) => nonce + 1);
+      // Pull the latest system clipboard into the live log as well, so the
+      // Clipboard tab reflects what is on the device right now.
+      if (isAndroid() && getLiveClipboardConfig().enabled) {
+        syncAndroidClipboardNow();
+      }
     } catch (err) {
       pushToast("Refresh failed", humanizeError(String(err)), "danger");
     } finally {
       setRefreshing(false);
     }
   }, [loadHistory, pushToast]);
+
+  // ⌘R / Ctrl+R runs the same refresh as the header's reload button instead of
+  // reloading the WebView. A full reload tears down the event listeners that
+  // keep clipboard sync, devices and transfers live, so it looked like the app
+  // had stopped updating until the user navigated away and back.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
+        return;
+      }
+      if (event.key.toLowerCase() !== "r") return;
+
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) {
+        return;
+      }
+
+      event.preventDefault();
+      if (!refreshing) void refreshEverything();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [refreshEverything, refreshing]);
 
   const retryBoot = useCallback(() => {
     void loadCore();
@@ -1820,7 +1885,7 @@ export default function App() {
           }}
         />
 
-        <main className="app-main" id="main">
+        <main className="app-main" id="main" ref={mainRef}>
           <div className="view-host">
             {tab !== "settings" && (
               <h1 className="page-title">
@@ -1888,6 +1953,7 @@ export default function App() {
             {tab === "clipboard" && (
               <ClipboardView
                 settings={settings}
+                refreshNonce={refreshNonce}
                 feedback={feedback}
                 onOpenSettings={() => {
                   setSettingsCategory("clipboard");
