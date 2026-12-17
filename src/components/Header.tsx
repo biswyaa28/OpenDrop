@@ -22,9 +22,11 @@ export default function Header({
   nearbyCount = 0,
 }: HeaderProps) {
   return (
-    // The macOS overlay title bar floats above this bar, so the bar itself is
-    // the window's drag handle.
-    <header className="app-header" data-tauri-drag-region>
+    // The macOS overlay title bar floats above this bar, so the whole header
+    // is the window's drag handle. "deep" lets empty space and inert pills
+    // drag the window while clickable children (the refresh button) keep
+    // their own clicks; double-click toggles maximize via Tauri's handler.
+    <header className="app-header" data-tauri-drag-region="deep">
       <div className="brand">
         {/* Full lockup (icon + wordmark) on wide screens, icon only on
             narrow ones. Light/dark variants swap with the active theme:
@@ -35,6 +37,7 @@ export default function Header({
           width={1248}
           height={520}
           alt="OpenDrop logo"
+          draggable={false}
         />
         <img
           className="brand-logo brand-logo-full brand-logo-dark"
@@ -43,6 +46,7 @@ export default function Header({
           height={520}
           alt=""
           aria-hidden="true"
+          draggable={false}
         />
         <img
           className="brand-logo brand-logo-icon brand-logo-light"
@@ -50,6 +54,7 @@ export default function Header({
           width={685}
           height={1024}
           alt="OpenDrop logo"
+          draggable={false}
         />
         <img
           className="brand-logo brand-logo-icon brand-logo-dark"
@@ -58,6 +63,7 @@ export default function Header({
           height={1024}
           alt=""
           aria-hidden="true"
+          draggable={false}
         />
       </div>
 

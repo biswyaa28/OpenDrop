@@ -48,6 +48,13 @@ interface SendViewProps {
   onError: (message: string) => void;
 }
 
+export function isPeerOffline(peer: PeerDevice): boolean {
+  // Paired peers stay in the saved list even when discovery cannot see them
+  // (or a saved direct-connect endpoint fails its probe). Everything currently
+  // reachable is marked is_nearby_lan by the engine.
+  return peer.is_paired && !peer.is_nearby_lan;
+}
+
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/);
   if (parts.length === 0) return "?";
@@ -221,13 +228,15 @@ export default function SendView({
   const sendToCount =
     pairedPeers.length + discoveredPeers.length + quickSharePeers.length;
 
-  function renderAction(endpointId: string) {
+  function renderAction(endpointId: string, offline: boolean) {
     const busy = busyPeerId === endpointId;
     return (
-      <span className={`peer-action ${staged.length > 0 ? "is-send" : ""}`}>
+      <span
+        className={`peer-action ${staged.length > 0 && !offline ? "is-send" : ""}`}
+      >
         {busy ? (
           <Loader2 size={16} className="spin" />
-        ) : staged.length > 0 ? (
+        ) : staged.length > 0 && !offline ? (
           <Send size={16} />
         ) : (
           <Plus size={16} />
@@ -237,13 +246,17 @@ export default function SendView({
   }
 
   function renderPeerCard(peer: PeerDevice) {
+    const offline = isPeerOffline(peer);
     return (
       <button
         key={peer.endpoint_id}
         type="button"
-        className="peer-card"
-        disabled={busyPeerId === peer.endpoint_id}
+        className={`peer-card ${offline ? "is-offline" : ""}`}
+        disabled={busyPeerId === peer.endpoint_id || offline}
+        aria-disabled={offline || undefined}
+        title={offline ? `${peer.name} is offline` : undefined}
         onClick={() => {
+          if (offline) return;
           feedback.tap();
           onPeerTap(peer);
         }}
@@ -254,13 +267,17 @@ export default function SendView({
         <span className="peer-copy">
           <span className="peer-name-row">
             <strong>{peer.name}</strong>
-            {peer.is_paired && <span className="mini-badge">Paired</span>}
+            {peer.is_paired && (
+              <span className={`mini-badge ${offline ? "is-offline" : ""}`}>
+                {offline ? "Offline" : "Paired"}
+              </span>
+            )}
           </span>
           <span className="peer-meta">
             {osLabel(peer.os)} · <span className="mono">{shortEndpoint(peer.endpoint_id)}</span>
           </span>
         </span>
-        {renderAction(peer.endpoint_id)}
+        {renderAction(peer.endpoint_id, offline)}
       </button>
     );
   }
@@ -289,7 +306,7 @@ export default function SendView({
             {osLabel(peer.os)} · {peer.device_type}
           </span>
         </span>
-        {renderAction(peer.endpoint_id)}
+        {renderAction(peer.endpoint_id, false)}
       </button>
     );
   }
@@ -321,12 +338,8 @@ export default function SendView({
   return (
     <div className="view-stack send-view">
       <section className={`m3-card staging-card ${dragging ? "is-dragging" : ""}`}>
-        <div className="section-heading">
-          <div className="heading-with-icon">
-            <ArrowUpRight size={18} aria-hidden />
-            <h2>Send</h2>
-          </div>
-          {staged.length > 0 && (
+        {staged.length > 0 && (
+          <div className="section-heading staging-heading">
             <div className="heading-actions">
               {pairedPeers.length >= 2 && onSendAll && (
                 <button
@@ -345,8 +358,8 @@ export default function SendView({
                 Clear all
               </button>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="staging-dropzone">
           <div className="staging-drop-icon" aria-hidden>

@@ -1017,6 +1017,10 @@ code {
   margin-bottom: 0;
 }
 
+.staging-heading {
+  justify-content: flex-end;
+}
+
 .staging-dropzone {
   position: relative;
   display: flex;
@@ -1212,6 +1216,16 @@ code {
   cursor: progress;
 }
 
+.peer-card.is-offline:disabled {
+  cursor: not-allowed;
+}
+
+.peer-card.is-offline:hover {
+  background: var(--surface-2);
+  box-shadow: none;
+  transform: none;
+}
+
 .peer-avatar {
   display: grid;
   place-items: center;
@@ -1264,6 +1278,11 @@ code {
   border-style: dashed;
   border-color: var(--ink-muted);
   color: var(--ink-secondary);
+}
+
+.mini-badge.is-offline {
+  border: 1px dashed var(--ink-muted);
+  color: var(--ink-muted);
 }
 
 .peer-meta {
@@ -5382,4 +5401,63 @@ html[data-os="android"] .view-host {
 
 .staging-dropzone .m3-button-tonal {
   background: var(--surface-3);
+}
+
+/* ==========================================================================
+   macOS window chrome
+   Scoped to macOS so Android keeps its own header, gutters and dock metrics.
+   ========================================================================== */
+
+html[data-os="macos"] {
+  --header-h: 52px;
+}
+
+/* Full-width drag bar. The left inset clears the native traffic lights
+   (positioned at x=20 in tauri.conf.json); the right edge uses the same 24px
+   gutter as the cards and the sidebar. */
+html[data-os="macos"] .app-header {
+  height: 52px;
+  min-height: 52px;
+  padding: 0 24px 0 96px;
+  gap: 12px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html[data-os="macos"] .app-header .brand {
+  flex: none;
+}
+
+html[data-os="macos"] .header-pills {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+html[data-os="macos"] .device-pill {
+  flex: 0 1 auto;
+}
+
+html[data-os="macos"] .device-pill-name {
+  min-width: 0;
+}
+
+/* 24px page gutters at every width, with no centred max-width cap pulling the
+   cards away from the header pills at wider window sizes. */
+html[data-os="macos"] .app-main {
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+html[data-os="macos"] .view-host {
+  max-width: none;
+}
+
+/* Dock = 64px + 24px on each side, so its left edge sits 24px in. */
+html[data-os="macos"] .m3-rail {
+  width: 112px;
+}
+
+html[data-os="macos"] .settings-pane:not(.is-back) > .m3-card {
+  max-width: none;
 }
