@@ -79,25 +79,35 @@ export default function UpdateBanner({
         )}
       </div>
 
-      {phase === "available" && (
+      {phase === "available" ? (
+        <div className="update-banner-actions">
+          <button
+            type="button"
+            className="m3-button m3-button-filled m3-button-small update-install"
+            onClick={() => void updater.installAndRelaunch()}
+          >
+            {installLabel}
+          </button>
+          <button
+            type="button"
+            className="m3-button m3-button-outlined m3-button-small"
+            onClick={updater.remindLater}
+            title="Remind me again in 24 hours"
+          >
+            Remind me later
+          </button>
+        </div>
+      ) : (
         <button
           type="button"
-          className="m3-button m3-button-filled m3-button-small update-install"
-          onClick={() => void updater.installAndRelaunch()}
+          className="m3-icon-button update-dismiss"
+          onClick={updater.dismiss}
+          aria-label="Dismiss update notification"
+          title="Dismiss"
         >
-          {installLabel}
+          <X size={14} />
         </button>
       )}
-
-      <button
-        type="button"
-        className="m3-icon-button update-dismiss"
-        onClick={updater.dismiss}
-        aria-label="Dismiss update notification"
-        title="Dismiss"
-      >
-        <X size={14} />
-      </button>
     </aside>
   );
 }

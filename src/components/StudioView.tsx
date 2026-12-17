@@ -196,7 +196,12 @@ export default function StudioView({
       : "Sync off",
     notifications: settings.notification_sync ? "Mirroring on" : "Mirroring off",
     advanced: settings.show_telemetry ? "Status pill shown" : "Status pill hidden",
-    about: updater.currentVersion ? `Version ${updater.currentVersion}` : "Check for updates",
+    about:
+      updater.phase === "ready"
+        ? "Restart to finish updating"
+        : updater.currentVersion
+          ? `Version ${updater.currentVersion}`
+          : "Check for updates",
   };
 
   function saveName() {
@@ -610,6 +615,12 @@ export default function StudioView({
                     {updater.info.notes}
                   </p>
                 )}
+                {updater.phase === "ready" && (
+                  <p className="update-notes">
+                    OpenDrop {updater.info?.version} is installed. Restart the
+                    app to use it.
+                  </p>
+                )}
                 {updater.phase === "downloading" && (
                   <span
                     className={`update-progress ${
@@ -652,7 +663,8 @@ export default function StudioView({
                     updater.phase === "checking" ||
                     updater.phase === "downloading" ||
                     updater.phase === "installing" ||
-                    updater.phase === "permission"
+                    updater.phase === "permission" ||
+                    updater.phase === "ready"
                   }
                 >
                   {updater.phase === "checking" ? (
@@ -663,6 +675,21 @@ export default function StudioView({
                   Check for updates
                 </button>
               </div>
+            </div>
+
+            <div className="setting-list update-preferences">
+              <SwitchRow
+                title="Auto updates"
+                hint="Download and install new versions automatically when found. The update applies after you restart OpenDrop."
+                checked={settings.auto_updates}
+                onChange={(value) => onSave({ auto_updates: value })}
+              />
+              <SwitchRow
+                title="Remind me about updates"
+                hint="Show a popup when a new update is available."
+                checked={settings.remind_updates}
+                onChange={(value) => onSave({ remind_updates: value })}
+              />
             </div>
           </section>
         );
@@ -779,6 +806,8 @@ function updateTitle(updater: Updater): string {
       return "Installing";
     case "permission":
       return "Permission needed";
+    case "ready":
+      return "Restart to finish updating";
     case "error":
       return "Update failed";
     case "up-to-date":

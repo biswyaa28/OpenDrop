@@ -291,7 +291,13 @@ export default function App() {
   const feedback = useFeedback(settings);
   // One shared controller: the launch check, the banner and Settings all see
   // the same update handle, so a dismissed banner cannot desync a download.
-  const updater = useUpdater();
+  // The update switches arrive as defaults while settings are still loading.
+  const updater = useUpdater({
+    // Hold auto-install until saved settings arrive so a stored "off" is not
+    // overridden by the default before the file is read.
+    autoUpdates: settings?.auto_updates ?? false,
+    remindUpdates: settings?.remind_updates ?? true,
+  });
 
   useEffect(() => {
     settingsRef.current = settings;

@@ -4171,6 +4171,14 @@ code {
   font-size: 0.8125rem;
 }
 
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 100%;
+}
+
 .update-dismiss {
   width: 28px;
   height: 28px;
@@ -4194,6 +4202,10 @@ code {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.update-preferences {
+  margin-top: 14px;
 }
 
 .update-version {
@@ -4265,6 +4277,10 @@ code {
     right: 12px;
     left: 12px;
     width: auto;
+  }
+
+  .update-banner-actions .m3-button {
+    flex: 1;
   }
 
   .update-status-row,

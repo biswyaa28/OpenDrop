@@ -44,6 +44,13 @@ pub struct AppSettings {
     /// Android package names whose notifications are never mirrored.
     #[serde(default)]
     pub muted_notification_apps: Vec<String>,
+    /// Download and install newer releases automatically when the updater
+    /// finds one; the new version takes effect on the next app launch.
+    #[serde(default = "default_true")]
+    pub auto_updates: bool,
+    /// Pop the update notification when a newer release is available.
+    #[serde(default = "default_true")]
+    pub remind_updates: bool,
 }
 
 /// Default for opt-out sync features: existing installations inherit them
@@ -78,6 +85,8 @@ impl Default for AppSettings {
             clipboard_history_ttl_hours: default_clipboard_ttl_hours(),
             notification_sync: true,
             muted_notification_apps: Vec::new(),
+            auto_updates: true,
+            remind_updates: true,
         }
     }
 }
@@ -397,4 +406,16 @@ pub fn now_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppSettings;
+
+    #[test]
+    fn older_settings_enable_update_defaults() {
+        let settings: AppSettings = serde_json::from_str("{}").expect("default settings");
+        assert!(settings.auto_updates);
+        assert!(settings.remind_updates);
+    }
 }

@@ -41,6 +41,10 @@ export interface AppSettings {
   notification_sync: boolean;
   /** Android package names whose notifications are never mirrored. */
   muted_notification_apps: string[];
+  /** Install newer releases automatically; applies after the next restart. */
+  auto_updates: boolean;
+  /** Pop the update notification when a newer release is available. */
+  remind_updates: boolean;
 }
 
 export interface PeerDevice {

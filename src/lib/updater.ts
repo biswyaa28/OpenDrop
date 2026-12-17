@@ -52,6 +52,8 @@ export type UpdatePhase =
   | "installing"
   /** Android is waiting for the user to grant "install unknown apps". */
   | "permission"
+  /** An automatic update is installed and will run after the next restart. */
+  | "ready"
   | "error";
 
 export interface UpdateInfo {
@@ -72,6 +74,77 @@ export interface UpdateProgress {
   percent: number | null;
 }
 
+/** "Remind me later" postpones the update notification by one day. */
+export const REMIND_LATER_MS = 24 * 60 * 60 * 1000;
+
+/** Version-scoped snooze, so a newer release is announced during a snooze. */
+const REMIND_STORAGE_KEY = "opendrop:update-remind";
+
+export interface UpdateReminder {
+  version: string;
+  /** Epoch milliseconds when the notification may pop again. */
+  until: number;
+}
+
+export function parseUpdateReminder(raw: string | null): UpdateReminder | null {
+  if (!raw) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== "object") return null;
+    const { version, until } = value as { version?: unknown; until?: unknown };
+    if (typeof version !== "string" || version.length === 0) return null;
+    if (typeof until !== "number" || !Number.isFinite(until)) return null;
+    return { version, until };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the banner for `version` is still snoozed at `now`. */
+export function isUpdateReminderActive(
+  reminder: UpdateReminder | null,
+  version: string,
+  now: number,
+): boolean {
+  return Boolean(
+    reminder && reminder.version === version && reminder.until > now,
+  );
+}
+
+function readUpdateReminder(): UpdateReminder | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return parseUpdateReminder(window.localStorage.getItem(REMIND_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeUpdateReminder(reminder: UpdateReminder): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(REMIND_STORAGE_KEY, JSON.stringify(reminder));
+  } catch {
+    // Private mode or a full quota must not break the remind action.
+  }
+}
+
+function clearUpdateReminder(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(REMIND_STORAGE_KEY);
+  } catch {
+    // Storage failures are non-fatal.
+  }
+}
+
+export interface UpdaterOptions {
+  /** Download and install found updates automatically (applies on restart). */
+  autoUpdates?: boolean;
+  /** Pop the update notification when a newer release is found. */
+  remindUpdates?: boolean;
+}
+
 export interface Updater {
   phase: UpdatePhase;
   platform: UpdatePlatform;
@@ -79,10 +152,12 @@ export interface Updater {
   info: UpdateInfo | null;
   progress: UpdateProgress | null;
   error: string | null;
-  /** False after the banner is dismissed; the Settings panel still works. */
+  /** False after dismissed or snoozed; the Settings panel still works. */
   bannerVisible: boolean;
   check: (manual?: boolean) => Promise<void>;
   installAndRelaunch: () => Promise<void>;
+  /** Hide the banner and pop the same notification again after a day. */
+  remindLater: () => void;
   dismiss: () => void;
 }
 
@@ -321,7 +396,10 @@ function launchAndroidInstaller(apkPath: string): InstallLaunchResult {
   }
 }
 
-export function useUpdater(): Updater {
+export function useUpdater(options: UpdaterOptions = {}): Updater {
+  const autoUpdates = options.autoUpdates ?? true;
+  const remindUpdates = options.remindUpdates ?? true;
+
   const [phase, setPhase] = useState<UpdatePhase>("idle");
   const [currentVersion, setCurrentVersion] = useState<string | null>(null);
   const [info, setInfo] = useState<UpdateInfo | null>(null);
@@ -335,8 +413,123 @@ export function useUpdater(): Updater {
   const checkingRef = useRef(false);
   const installingRef = useRef(false);
   const infoRef = useRef<UpdateInfo | null>(null);
+  const phaseRef = useRef<UpdatePhase>("idle");
+  const snoozeRef = useRef<UpdateReminder | null>(null);
+  const remindUpdatesRef = useRef(remindUpdates);
+  /** Version whose automatic install already ran, so a failure does not loop. */
+  const autoInstallVersionRef = useRef<string | null>(null);
   /** Drops the return-from-Settings listeners once the install is launched. */
   const pendingInstallCleanupRef = useRef<(() => void) | null>(null);
+  /** Pending "Remind me later" pop while the app stays open. */
+  const remindTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  const cancelRemind = useCallback(() => {
+    if (typeof window === "undefined") return;
+    if (remindTimerRef.current !== null) {
+      window.clearTimeout(remindTimerRef.current);
+      remindTimerRef.current = null;
+    }
+  }, []);
+
+  /**
+   * Re-pop the notification when the snooze expires. System sleep can delay
+   * timers, so re-arm until the deadline has truly passed.
+   */
+  const scheduleRemind = useCallback(
+    (version: string, until: number) => {
+      if (typeof window === "undefined") return;
+      if (remindTimerRef.current !== null) {
+        window.clearTimeout(remindTimerRef.current);
+        remindTimerRef.current = null;
+      }
+      const arm = () => {
+        const remaining = until - Date.now();
+        if (remaining > 0) {
+          remindTimerRef.current = window.setTimeout(arm, remaining);
+          return;
+        }
+        remindTimerRef.current = null;
+        const active = snoozeRef.current;
+        if (!active || active.version !== version || active.until !== until) {
+          return;
+        }
+        snoozeRef.current = null;
+        clearUpdateReminder();
+        if (
+          remindUpdatesRef.current &&
+          infoRef.current?.version === version &&
+          phaseRef.current === "available"
+        ) {
+          setBannerVisible(true);
+        }
+      };
+      arm();
+    },
+    [],
+  );
+
+  /** Show or suppress the available-update banner per the reminder setting. */
+  const applyReminderPolicy = useCallback(
+    (version: string) => {
+      if (!remindUpdatesRef.current) {
+        cancelRemind();
+        setBannerVisible(false);
+        return;
+      }
+      const reminder = readUpdateReminder();
+      if (reminder && isUpdateReminderActive(reminder, version, Date.now())) {
+        snoozeRef.current = reminder;
+        setBannerVisible(false);
+        scheduleRemind(version, reminder.until);
+      } else {
+        snoozeRef.current = null;
+        if (reminder) clearUpdateReminder();
+        setBannerVisible(true);
+      }
+    },
+    [cancelRemind, scheduleRemind],
+  );
+
+  // Re-evaluate the popup when "Remind me about updates" is toggled while an
+  // update is already known. Turning it off hides the banner immediately.
+  const previousRemindUpdates = useRef(remindUpdates);
+  useEffect(() => {
+    remindUpdatesRef.current = remindUpdates;
+    if (previousRemindUpdates.current === remindUpdates) return;
+    previousRemindUpdates.current = remindUpdates;
+    const current = infoRef.current;
+    if (phaseRef.current === "available" && current) {
+      applyReminderPolicy(current.version);
+    } else if (!remindUpdates) {
+      cancelRemind();
+      setBannerVisible(false);
+    }
+  }, [applyReminderPolicy, cancelRemind, remindUpdates]);
+
+  /** Present a newer version, respecting an update prompt setting. */
+  const presentUpdate = useCallback(
+    (next: UpdateInfo) => {
+      infoRef.current = next;
+      setInfo(next);
+      applyReminderPolicy(next.version);
+      setPhase("available");
+    },
+    [applyReminderPolicy],
+  );
+
+  /** No newer release: drop any stale handle, banner and snooze. */
+  const forgetUpdate = useCallback(() => {
+    infoRef.current = null;
+    setInfo(null);
+    setBannerVisible(false);
+    snoozeRef.current = null;
+    clearUpdateReminder();
+    cancelRemind();
+  }, [cancelRemind]);
 
   useEffect(() => {
     let cancelled = false;
@@ -359,6 +552,10 @@ export function useUpdater(): Updater {
       updateRef.current = null;
       void update?.close().catch(() => undefined);
       pendingInstallCleanupRef.current?.();
+      if (remindTimerRef.current !== null) {
+        window.clearTimeout(remindTimerRef.current);
+        remindTimerRef.current = null;
+      }
     },
     [],
   );
@@ -366,6 +563,9 @@ export function useUpdater(): Updater {
   const check = useCallback(
     async (manual = false) => {
       if (checkingRef.current || installingRef.current) return;
+      // The installed bundle is already newer than the running process.
+      if (phaseRef.current === "ready") return;
+      if (manual) autoInstallVersionRef.current = null;
       checkingRef.current = true;
       setError(null);
       setPhase("checking");
@@ -394,9 +594,7 @@ export function useUpdater(): Updater {
           versionRef.current = installed;
 
           if (compareVersions(latest, installed) <= 0) {
-            setInfo(null);
-            infoRef.current = null;
-            setBannerVisible(false);
+            forgetUpdate();
             setPhase(manual ? "up-to-date" : "idle");
             return;
           }
@@ -410,10 +608,7 @@ export function useUpdater(): Updater {
             sha256: readString(androidEntry?.sha256),
             size: readSize(androidEntry?.size),
           };
-          infoRef.current = next;
-          setInfo(next);
-          setBannerVisible(true);
-          setPhase("available");
+          presentUpdate(next);
           return;
         }
 
@@ -445,9 +640,7 @@ export function useUpdater(): Updater {
               .catch(() => null);
             if (installed && latest && compareVersions(latest, installed) <= 0) {
               versionRef.current = installed;
-              infoRef.current = null;
-              setInfo(null);
-              setBannerVisible(false);
+              forgetUpdate();
               setPhase(manual ? "up-to-date" : "idle");
               return;
             }
@@ -456,9 +649,7 @@ export function useUpdater(): Updater {
         }
 
         if (!update) {
-          infoRef.current = null;
-          setInfo(null);
-          setBannerVisible(false);
+          forgetUpdate();
           setPhase(manual ? "up-to-date" : "idle");
           return;
         }
@@ -488,10 +679,7 @@ export function useUpdater(): Updater {
           sha256: null,
           size: readSize(darwinEntry?.size),
         };
-        infoRef.current = next;
-        setInfo(next);
-        setBannerVisible(true);
-        setPhase("available");
+        presentUpdate(next);
       } catch (error) {
         // A silent launch check must never turn startup into an error screen.
         if (!manual) {
@@ -500,12 +688,12 @@ export function useUpdater(): Updater {
         }
         setError(userFacingUpdateError(error));
         setPhase("error");
-        setBannerVisible(true);
+        setBannerVisible(remindUpdatesRef.current);
       } finally {
         checkingRef.current = false;
       }
     },
-    [updatePlatform],
+    [forgetUpdate, presentUpdate, updatePlatform],
   );
 
   /**
@@ -561,7 +749,7 @@ export function useUpdater(): Updater {
           'Allow OpenDrop to install unknown apps, then tap Install again.',
         );
         setPhase("available");
-        setBannerVisible(true);
+        setBannerVisible(remindUpdatesRef.current);
         return;
       }
       launched = true;
@@ -573,7 +761,7 @@ export function useUpdater(): Updater {
       }
       setError(result.message);
       setPhase("error");
-      setBannerVisible(true);
+      setBannerVisible(remindUpdatesRef.current);
     }
 
     function onReturn() {
@@ -590,7 +778,7 @@ export function useUpdater(): Updater {
     pendingInstallCleanupRef.current = cleanup;
   }, []);
 
-  const installAndRelaunch = useCallback(async () => {
+  const installUpdate = useCallback(async (auto = false) => {
     if (installingRef.current) return;
     setError(null);
 
@@ -662,7 +850,7 @@ export function useUpdater(): Updater {
       } catch (error) {
         setError(userFacingUpdateError(error));
         setPhase("error");
-        setBannerVisible(true);
+        setBannerVisible(remindUpdatesRef.current);
       } finally {
         unlisten?.();
         installingRef.current = false;
@@ -716,6 +904,13 @@ export function useUpdater(): Updater {
 
       setPhase("installing");
       updateRef.current = null;
+      if (auto) {
+        // The bundle is replaced in place; the next launch runs the new
+        // version instead of forcing a restart in the middle of a transfer.
+        setPhase("ready");
+        setBannerVisible(false);
+        return;
+      }
       const { relaunch } = await import("@tauri-apps/plugin-process");
       await relaunch();
     } catch (error) {
@@ -733,11 +928,39 @@ export function useUpdater(): Updater {
       }
       setError(message);
       setPhase("available");
-      setBannerVisible(true);
+      setBannerVisible(remindUpdatesRef.current);
     } finally {
       installingRef.current = false;
     }
   }, [armAndroidInstall, check, updatePlatform]);
+
+  const installAndRelaunch = useCallback(
+    () => installUpdate(false),
+    [installUpdate],
+  );
+
+  // Auto updates: once an update is found, download and install it without
+  // asking. Each version is attempted once so a failed download does not loop.
+  useEffect(() => {
+    if (!autoUpdates) return;
+    if (phase !== "available" || !info) return;
+    if (autoInstallVersionRef.current === info.version) return;
+    autoInstallVersionRef.current = info.version;
+    void installUpdate(true);
+  }, [autoUpdates, info, installUpdate, phase]);
+
+  const remindLater = useCallback(() => {
+    const current = infoRef.current;
+    if (!current || !remindUpdatesRef.current) return;
+    const reminder: UpdateReminder = {
+      version: current.version,
+      until: Date.now() + REMIND_LATER_MS,
+    };
+    snoozeRef.current = reminder;
+    writeUpdateReminder(reminder);
+    setBannerVisible(false);
+    scheduleRemind(reminder.version, reminder.until);
+  }, [scheduleRemind]);
 
   const dismiss = useCallback(() => setBannerVisible(false), []);
 
@@ -760,6 +983,7 @@ export function useUpdater(): Updater {
     bannerVisible,
     check,
     installAndRelaunch,
+    remindLater,
     dismiss,
   };
 }

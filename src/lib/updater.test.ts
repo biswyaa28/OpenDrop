@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { androidDownloadUrl } from "./updater";
+import {
+  androidDownloadUrl,
+  isUpdateReminderActive,
+  parseUpdateReminder,
+  REMIND_LATER_MS,
+} from "./updater";
 
 const GITHUB =
   "https://github.com/biswyaa28/OpenDrop/releases/download/v0.4.0/OpenDrop-v0.4.0-android-arm64.apk";
@@ -22,5 +27,30 @@ describe("androidDownloadUrl", () => {
       GITHUB,
     );
     expect(androidDownloadUrl(undefined, "0.4.0")).toBe(GITHUB);
+  });
+});
+
+describe("update reminders", () => {
+  it("snoozes the notification for one day", () => {
+    expect(REMIND_LATER_MS).toBe(24 * 60 * 60 * 1000);
+  });
+
+  it("parses a stored reminder and rejects malformed payloads", () => {
+    expect(
+      parseUpdateReminder(JSON.stringify({ version: "0.4.0", until: 123 })),
+    ).toEqual({ version: "0.4.0", until: 123 });
+    expect(parseUpdateReminder(null)).toBeNull();
+    expect(parseUpdateReminder("not json")).toBeNull();
+    expect(parseUpdateReminder('{"version":"0.4.0"}')).toBeNull();
+    expect(parseUpdateReminder('{"version":"","until":1}')).toBeNull();
+    expect(parseUpdateReminder('{"version":"0.4.0","until":"later"}')).toBeNull();
+  });
+
+  it("keeps the banner hidden only for the same version before the deadline", () => {
+    const reminder = { version: "0.4.0", until: 1_000 };
+    expect(isUpdateReminderActive(reminder, "0.4.0", 999)).toBe(true);
+    expect(isUpdateReminderActive(reminder, "0.4.0", 1_000)).toBe(false);
+    expect(isUpdateReminderActive(reminder, "0.5.0", 999)).toBe(false);
+    expect(isUpdateReminderActive(null, "0.4.0", 999)).toBe(false);
   });
 });
