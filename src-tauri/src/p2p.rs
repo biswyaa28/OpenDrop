@@ -1725,7 +1725,11 @@ impl ControlHandler {
         }
         self.state.broadcast_peers().await;
 
-        let accepted = if auto_accept {
+        // Paused receiving declines straight away: same outcome as a user
+        // decline, without raising the approval sheet or auto-accepting.
+        let accepted = if settings.receiving_paused {
+            false
+        } else if auto_accept {
             true
         } else {
             let (decision_tx, decision_rx) = oneshot::channel();

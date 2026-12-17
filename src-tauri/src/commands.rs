@@ -74,7 +74,7 @@ pub async fn update_settings(
         }
     }
 
-    crate::set_tray_status(&_app, saved.quick_share_enabled);
+    crate::refresh_tray_menu(&_app).await;
 
     Ok(saved)
 }

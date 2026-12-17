@@ -27,6 +27,8 @@ export interface AppSettings {
   haptics: boolean;
   download_dir: string | null;
   quick_share_enabled: boolean;
+  /** Decline incoming file offers without showing the approval sheet. */
+  receiving_paused: boolean;
   /** Mirror the OS clipboard across paired devices, including automatic
    * capture while the app is in the foreground. Single switch: it gates both
    * the inbound write path and the outbound watcher. */

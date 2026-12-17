@@ -1578,9 +1578,20 @@ export default function App() {
         // "Send Files…" in the tray menu asks the WebView to land on the Send
         // tab after the window is revealed.
         listen<string>("tray-navigate", (event) => {
-          if (event.payload !== "send") return;
-          setTab("transfer");
-          setTransferMode("send");
+          switch (event.payload) {
+            case "send":
+              setTab("transfer");
+              setTransferMode("send");
+              break;
+            case "settings":
+              setTab("settings");
+              break;
+            case "devices":
+              setTab("devices");
+              break;
+            default:
+              break;
+          }
         }),
         listen<string>("peer-paired", (event) => {
           if (!event.payload) return;

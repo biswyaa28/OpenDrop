@@ -24,6 +24,9 @@ pub struct AppSettings {
     /// Advertise this desktop as an Android Quick Share receiver.
     #[serde(default = "default_true")]
     pub quick_share_enabled: bool,
+    /// Decline incoming file offers without showing the approval sheet.
+    #[serde(default)]
+    pub receiving_paused: bool,
     /// Mirror the OS clipboard across paired devices.
     #[serde(default = "default_true")]
     pub clipboard_sync: bool,
@@ -69,6 +72,7 @@ impl Default for AppSettings {
             haptics: true,
             download_dir: None,
             quick_share_enabled: true,
+            receiving_paused: false,
             clipboard_sync: true,
             clipboard_history_persist: false,
             clipboard_history_ttl_hours: default_clipboard_ttl_hours(),
