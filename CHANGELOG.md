@@ -6,6 +6,29 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] — 2026-12-18
+
+### Added
+
+- Settings → About & updates now has **Auto updates** (download and install
+  available updates automatically for the next launch) and **Remind me about
+  updates** (show or hide the update popup) switches, both on by default.
+  Existing settings files inherit the enabled defaults.
+- The update banner now offers **Install** and **Remind me later**, with a
+  24-hour snooze scoped to the offered version.
+
+### Changed
+
+- macOS header is now a 52px full-width drag bar; empty space drags the
+  window, buttons remain clickable, and double-click toggles maximize.
+- Native traffic lights sit at 20px from the left edge and are vertically
+  centered with the logo and header pills on the overlay title bar.
+- Sidebar, header pills, cards, and settings detail cards share a consistent
+  24px gutter at every desktop window width.
+- The duplicated **Send** heading inside the staging card was removed.
+- Unreachable paired devices in Send to are now shown as **Offline** with
+  their action disabled.
+
 ## [0.3.2] — 2026-12-17
 
 ### Added
