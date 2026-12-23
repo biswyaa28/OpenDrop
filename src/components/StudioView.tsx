@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Save,
   Share2,
+  ShieldCheck,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
@@ -33,6 +34,7 @@ import {
 import { currentPlatform } from "../utils/open";
 import { normalizeSelection } from "../utils/files";
 import { useLiveClipboardSync } from "../utils/liveClipboard";
+import { useBackgroundSyncStatus } from "../utils/backgroundStatus";
 import M3Switch from "./ui/M3Switch";
 import Modal from "./ui/Modal";
 import NewtonsCradle from "./ui/NewtonsCradle";
@@ -70,6 +72,7 @@ interface StudioViewProps {
   category: SettingsCategory | null;
   onCategoryChange: (category: SettingsCategory | null) => void;
   onSave: (patch: Partial<AppSettings>) => void;
+  onOpenBackgroundSetup?: () => void;
   onError: (message: string) => void;
 }
 
@@ -119,8 +122,10 @@ export default function StudioView({
   category,
   onCategoryChange,
   onSave,
+  onOpenBackgroundSetup,
   onError,
 }: StudioViewProps) {
+  const backgroundStatus = useBackgroundSyncStatus(settings);
   const [deviceName, setDeviceName] = useState(settings?.device_name ?? "");
   const [notificationAccess, setNotificationAccess] = useState(false);
   const [galleryAutoSave, setGalleryAutoSave] = useState(isGalleryAutoSaveEnabled);
@@ -719,34 +724,61 @@ export default function StudioView({
               {current.title}
             </h1>
           </div>
-          {renderCategory(current.id, settings)}
+          <div className="settings-pane-body">
+            {renderCategory(current.id, settings)}
+          </div>
         </div>
       ) : (
         <div className="view-stack settings-pane is-back" key="overview">
           <h1 className="page-title" tabIndex={-1} ref={titleRef}>
             Settings
           </h1>
-          <div className="settings-grid">
-            {CATEGORIES.map(({ id, title, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                className="settings-card"
-                onClick={() => {
-                  feedback.tap();
-                  onCategoryChange(id);
-                }}
-              >
-                <span className="settings-card-icon" aria-hidden>
-                  <Icon size={20} />
+          <div className="settings-pane-body settings-overview">
+            <button
+              type="button"
+              className={`background-status-card is-${backgroundStatus.level}`}
+              onClick={() => {
+                feedback.tap();
+                onOpenBackgroundSetup?.();
+              }}
+              disabled={!onOpenBackgroundSetup}
+            >
+              <span className="background-status-card-icon" aria-hidden>
+                <ShieldCheck size={18} />
+              </span>
+              <span className="setting-copy">
+                <span className="setting-title">
+                  Background sync
+                  <span className={`background-status-tag is-${backgroundStatus.level}`}>
+                    {backgroundStatus.label}
+                  </span>
                 </span>
-                <span className="settings-card-copy">
-                  <span className="settings-card-title">{title}</span>
-                  <span className="setting-hint">{summaries[id]}</span>
-                </span>
-                <ChevronRight size={18} className="settings-card-chevron" aria-hidden />
-              </button>
-            ))}
+                <span className="setting-hint">{backgroundStatus.summary}</span>
+              </span>
+              <ChevronRight size={18} className="settings-card-chevron" aria-hidden />
+            </button>
+            <div className="settings-grid">
+              {CATEGORIES.map(({ id, title, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="settings-card"
+                  onClick={() => {
+                    feedback.tap();
+                    onCategoryChange(id);
+                  }}
+                >
+                  <span className="settings-card-icon" aria-hidden>
+                    <Icon size={20} />
+                  </span>
+                  <span className="settings-card-copy">
+                    <span className="settings-card-title">{title}</span>
+                    <span className="setting-hint">{summaries[id]}</span>
+                  </span>
+                  <ChevronRight size={18} className="settings-card-chevron" aria-hidden />
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}

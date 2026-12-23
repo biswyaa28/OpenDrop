@@ -13,7 +13,10 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -32,7 +35,67 @@ pub const SERVICE_TYPE: &str = "_opendrop._udp.local.";
 const STALE_AFTER_MS: u64 = 10 * 60 * 1000;
 
 /// UDP port for the multicast-proof LAN/hotspot beacon.
-pub const BEACON_PORT: u16 = 53317;
+///
+/// LocalSend owns 53317 (TCP and UDP) and refuses to share it, so OpenDrop
+/// uses the adjacent port to let both apps advertise on one host at once.
+pub const BEACON_PORT: u16 = 53318;
+/// Port LocalSend uses; only referenced by diagnostics.
+pub const LOCALSEND_PORT: u16 = 53317;
+
+/// Live listener state for the Connection check screen. Both listeners bind
+/// asynchronously after boot, so the UI needs to read their outcome rather
+/// than assume discovery is healthy.
+pub struct DiscoveryStatus {
+    mdns_ready: AtomicBool,
+    mdns_error: Mutex<Option<String>>,
+    beacon_ready: AtomicBool,
+    beacon_error: Mutex<Option<String>>,
+}
+
+impl Default for DiscoveryStatus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DiscoveryStatus {
+    pub fn new() -> Self {
+        Self {
+            mdns_ready: AtomicBool::new(false),
+            mdns_error: Mutex::new(None),
+            beacon_ready: AtomicBool::new(false),
+            beacon_error: Mutex::new(None),
+        }
+    }
+
+    pub fn set_mdns(&self, ready: bool, error: Option<String>) {
+        self.mdns_ready.store(ready, Ordering::Relaxed);
+        if let Ok(mut guard) = self.mdns_error.lock() {
+            *guard = error;
+        }
+    }
+
+    pub fn set_beacon(&self, ready: bool, error: Option<String>) {
+        self.beacon_ready.store(ready, Ordering::Relaxed);
+        if let Ok(mut guard) = self.beacon_error.lock() {
+            *guard = error;
+        }
+    }
+
+    pub fn mdns_snapshot(&self) -> (bool, Option<String>) {
+        let error = self.mdns_error.lock().ok().and_then(|guard| guard.clone());
+        (self.mdns_ready.load(Ordering::Relaxed), error)
+    }
+
+    pub fn beacon_snapshot(&self) -> (bool, Option<String>) {
+        let error = self
+            .beacon_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        (self.beacon_ready.load(Ordering::Relaxed), error)
+    }
+}
 /// Fast cadence used while peers are visible. Every tick wakes the Wi-Fi radio,
 /// so this is not a period to pay forever on a phone or a parked laptop.
 const BEACON_INTERVAL: Duration = Duration::from_millis(2500);
@@ -79,15 +142,23 @@ struct Beacon {
 
 pub fn start(state: Arc<AppState>) {
     let mdns_state = state.clone();
+    let mdns_status = state.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(err) = run(mdns_state).await {
             eprintln!("opendrop: mDNS discovery stopped: {err:#}");
+            mdns_status
+                .discovery
+                .set_mdns(false, Some(format!("{err:#}")));
         }
     });
 
+    let beacon_status = state.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(err) = run_beacon(state).await {
             eprintln!("opendrop: LAN beacon stopped: {err:#}");
+            beacon_status
+                .discovery
+                .set_beacon(false, Some(format!("{err:#}")));
         }
     });
 }
@@ -135,6 +206,7 @@ async fn run(state: Arc<AppState>) -> Result<()> {
     let events = daemon
         .browse(SERVICE_TYPE)
         .context("browsing for OpenDrop peers")?;
+    state.discovery.set_mdns(true, None);
 
     let mut fullnames: HashMap<String, String> = HashMap::new();
     let mut sweep = tokio::time::interval(Duration::from_secs(60));
@@ -287,6 +359,9 @@ async fn run(state: Arc<AppState>) -> Result<()> {
         }
     }
 
+    state
+        .discovery
+        .set_mdns(false, Some("mDNS browser stopped".into()));
     let _ = daemon.shutdown();
     Ok(())
 }
@@ -297,11 +372,17 @@ async fn run(state: Arc<AppState>) -> Result<()> {
 
 async fn run_beacon(state: Arc<AppState>) -> Result<()> {
     let listener = match tokio::net::UdpSocket::bind(("0.0.0.0", BEACON_PORT)).await {
-        Ok(socket) => Some(socket),
+        Ok(socket) => {
+            state.discovery.set_beacon(true, None);
+            Some(socket)
+        }
         Err(err) => {
             // A second instance (or a dev build beside the release app) may own
             // the port. Broadcasting still lets peers find this device.
             eprintln!("opendrop: LAN beacon listener unavailable on {BEACON_PORT}: {err}");
+            state
+                .discovery
+                .set_beacon(false, Some(format!("UDP {BEACON_PORT} unavailable: {err}")));
             None
         }
     };

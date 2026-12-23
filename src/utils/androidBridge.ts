@@ -14,7 +14,7 @@ export interface OpenDropAndroidBridge {
    * `window.__opendropTransfers.resolve(id, json)`.
    */
   resolveContentUrisAsync(jsonArrayOfUris: string, callbackId: string): void;
-  /** Drain files and text delivered through the Android Share Sheet. */
+  /** Drain files delivered through the Android Share Sheet. */
   consumePendingShare?(): string;
   /** Drain files delivered through the Android Share Sheet (legacy API). */
   consumePendingSharedFiles(): string;
@@ -89,6 +89,29 @@ export interface OpenDropAndroidBridge {
   isNotificationAccessEnabled?(): boolean;
   /** Open the system Notification Access screen. */
   openNotificationAccessSettings?(): void;
+  /** Start or stop the always-on foreground sync service. */
+  startSyncService?(): void;
+  stopSyncService?(): void;
+  isSyncServiceRunning?(): boolean;
+  isSyncPaused?(): boolean;
+  setSyncPaused?(paused: boolean): void;
+  /** Mirror the persisted notification/clipboard switches into native capture. */
+  setSyncFeaturePreferences?(notificationsEnabled: boolean, clipboardEnabled: boolean): void;
+  /** Retry queued events that arrived before the Rust engine attached. */
+  flushPendingSyncQueue?(): void;
+  /** Read and clear a "Turn off sync" issued from the ongoing notification. */
+  consumePendingSyncDisable?(): boolean;
+  /** Whether Android will show OpenDrop's notifications. */
+  isPostNotificationsEnabled?(): boolean;
+  /** Show the Android 13+ runtime notification permission dialog. */
+  requestPostNotificationsPermission?(): void;
+  /** Open the system app-notification settings screen. */
+  openAppNotificationSettings?(): void;
+  /** Whether OpenDrop is exempt from battery optimization. */
+  isIgnoringBatteryOptimizations?(): boolean;
+  openBatteryOptimizationSettings?(): void;
+  /** Open this app's system details screen (OEM autostart guidance). */
+  openAppDetailsSettings?(): void;
   /** Whether Android will let OpenDrop launch the package installer. */
   canInstallPackages?(): boolean;
   /** Open the per-app "Install unknown apps" screen. */
@@ -309,21 +332,20 @@ export interface AndroidSharedFile {
   mime: string;
 }
 
-/** A single Share Sheet delivery: files, plain text, or both. */
+/** A single Share Sheet delivery: files. */
 export interface AndroidSharedPayload {
   files: AndroidSharedFile[];
-  text: string;
 }
 
 export function emptySharedPayload(): AndroidSharedPayload {
-  return { files: [], text: "" };
+  return { files: [] };
 }
 
 function parseSharedPayload(raw: string): AndroidSharedPayload {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return emptySharedPayload();
-    const record = parsed as { files?: unknown; text?: unknown };
+    const record = parsed as { files?: unknown };
     const files = Array.isArray(record.files)
       ? record.files.flatMap((entry): AndroidSharedFile[] => {
           if (!entry || typeof entry !== "object") return [];
@@ -345,10 +367,7 @@ function parseSharedPayload(raw: string): AndroidSharedPayload {
           ];
         })
       : [];
-    return {
-      files,
-      text: typeof record.text === "string" ? record.text.trim() : "",
-    };
+    return { files };
   } catch (err) {
     console.warn("opendrop: could not read the shared payload", err);
     return emptySharedPayload();
@@ -374,7 +393,6 @@ export function consumePendingShare(): AndroidSharedPayload {
         size: 0,
         mime: "",
       })),
-      text: "",
     };
   } catch (err) {
     console.warn("opendrop: could not read shared items", err);
@@ -409,7 +427,7 @@ export function subscribeToSharedItems(
 
   const listener = () => {
     const payload = consumePendingShare();
-    if (payload.files.length > 0 || payload.text) handler(payload);
+    if (payload.files.length > 0) handler(payload);
   };
 
   window.addEventListener("opendrop-android-share", listener);
@@ -865,6 +883,143 @@ export function consumePendingTransferCancel(): boolean {
     console.warn("opendrop: could not read the pending transfer cancel", err);
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Background sync service & permissions
+// ---------------------------------------------------------------------------
+
+export function startSyncService(): void {
+  try {
+    bridge()?.startSyncService?.();
+  } catch (err) {
+    console.warn("opendrop: could not start the sync service", err);
+  }
+}
+
+export function stopSyncService(): void {
+  try {
+    bridge()?.stopSyncService?.();
+  } catch (err) {
+    console.warn("opendrop: could not stop the sync service", err);
+  }
+}
+
+export function setSyncFeaturePreferences(
+  notificationsEnabled: boolean,
+  clipboardEnabled: boolean,
+): void {
+  try {
+    bridge()?.setSyncFeaturePreferences?.(notificationsEnabled, clipboardEnabled);
+  } catch (err) {
+    console.warn("opendrop: could not sync feature preferences", err);
+  }
+}
+
+export function flushPendingSyncQueue(): void {
+  try {
+    bridge()?.flushPendingSyncQueue?.();
+  } catch (err) {
+    console.warn("opendrop: could not flush pending sync events", err);
+  }
+}
+
+export function isSyncServiceRunning(): boolean {
+  try {
+    return bridge()?.isSyncServiceRunning?.() === true;
+  } catch (err) {
+    console.warn("opendrop: could not read sync service state", err);
+    return false;
+  }
+}
+
+export function isSyncPaused(): boolean {
+  try {
+    return bridge()?.isSyncPaused?.() === true;
+  } catch (err) {
+    console.warn("opendrop: could not read sync pause state", err);
+    return false;
+  }
+}
+
+export function setSyncPaused(paused: boolean): void {
+  try {
+    bridge()?.setSyncPaused?.(paused);
+  } catch (err) {
+    console.warn("opendrop: could not pause/resume sync", err);
+  }
+}
+
+export function consumePendingSyncDisable(): boolean {
+  try {
+    return bridge()?.consumePendingSyncDisable?.() === true;
+  } catch (err) {
+    console.warn("opendrop: could not read pending sync disable", err);
+    return false;
+  }
+}
+
+export function isPostNotificationsEnabled(): boolean {
+  try {
+    return bridge()?.isPostNotificationsEnabled?.() === true;
+  } catch (err) {
+    console.warn("opendrop: could not read notification permission", err);
+    return false;
+  }
+}
+
+export function requestPostNotificationsPermission(): void {
+  try {
+    bridge()?.requestPostNotificationsPermission?.();
+  } catch (err) {
+    console.warn("opendrop: could not request notification permission", err);
+  }
+}
+
+export function openAppNotificationSettings(): void {
+  try {
+    bridge()?.openAppNotificationSettings?.();
+  } catch (err) {
+    console.warn("opendrop: could not open notification settings", err);
+  }
+}
+
+export function isIgnoringBatteryOptimizations(): boolean {
+  try {
+    return bridge()?.isIgnoringBatteryOptimizations?.() === true;
+  } catch (err) {
+    console.warn("opendrop: could not read battery optimization state", err);
+    return false;
+  }
+}
+
+export function openBatteryOptimizationSettings(): void {
+  try {
+    bridge()?.openBatteryOptimizationSettings?.();
+  } catch (err) {
+    console.warn("opendrop: could not open battery optimization settings", err);
+  }
+}
+
+export function openAppDetailsSettings(): void {
+  try {
+    bridge()?.openAppDetailsSettings?.();
+  } catch (err) {
+    console.warn("opendrop: could not open app settings", err);
+  }
+}
+
+/** Run when the phone dismisses a mirrored notification (warm WebView path). */
+export function subscribeToNotificationRemoved(
+  handler: (key: string) => void,
+): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const listener = (event: Event) => {
+    const key = (event as CustomEvent<unknown>).detail;
+    if (typeof key === "string" && key) handler(key);
+  };
+  window.addEventListener("opendrop-notification-removed", listener);
+  return () => window.removeEventListener("opendrop-notification-removed", listener);
 }
 
 /** Whether OpenDrop currently holds Android Notification Access. */

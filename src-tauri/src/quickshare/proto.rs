@@ -425,7 +425,7 @@ pub mod share {
         ContactCard = 6,
     }
 
-    /// A plain-text snippet carried inside an introduction instead of a file.
+    /// A plain-text payload carried inside an introduction instead of a file.
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct TextMetadata {
         #[prost(string, optional, tag = "1")]

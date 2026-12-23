@@ -32,10 +32,11 @@ use crate::{
     p2p::AppState,
 };
 
-/// Default probe port. The UDP beacon already owns 53317; TCP and UDP port
-/// spaces are independent, so the same number doubles as the human-friendly
-/// "OpenDrop port" a user can type after a bare Tailscale/LAN IP.
-pub const DEFAULT_PORT: u16 = 53317;
+/// Default probe port. The UDP beacon uses the same number; TCP and UDP port
+/// spaces are independent, so it doubles as the human-friendly "OpenDrop port"
+/// a user can type after a bare Tailscale/LAN IP. Kept off 53317, which
+/// LocalSend owns.
+pub const DEFAULT_PORT: u16 = 53318;
 const PROBE_MAGIC: &str = "OPENDROP/1 PROBE";
 /// Every step of a manual connection is bounded by this. Four seconds is long
 /// enough for a slow Tailscale handshake but short enough that a mistyped
@@ -397,6 +398,7 @@ mod tests {
 
     #[test]
     fn bare_ips_use_the_default_open_drop_port() {
+        assert_ne!(DEFAULT_PORT, 53317, "53317 belongs to LocalSend");
         assert_eq!(
             parse_manual_address("100.101.102.103").unwrap(),
             ("100.101.102.103".to_string(), DEFAULT_PORT)
@@ -414,8 +416,8 @@ mod tests {
             ("100.64.0.7".to_string(), 41234)
         );
         assert_eq!(
-            parse_manual_address("peer.tailnet.ts.net:53317").unwrap(),
-            ("peer.tailnet.ts.net".to_string(), 53317)
+            parse_manual_address("peer.tailnet.ts.net:53318").unwrap(),
+            ("peer.tailnet.ts.net".to_string(), 53318)
         );
         assert_eq!(
             parse_manual_address(" opendrop://10.0.0.2:4000/ignored ").unwrap(),
@@ -438,8 +440,8 @@ mod tests {
             ("2001:db8::1".to_string(), DEFAULT_PORT)
         );
         assert_eq!(
-            parse_manual_address("[2001:db8::1]:53317").unwrap(),
-            ("2001:db8::1".to_string(), 53317)
+            parse_manual_address("[2001:db8::1]:53318").unwrap(),
+            ("2001:db8::1".to_string(), 53318)
         );
     }
 
@@ -449,7 +451,7 @@ mod tests {
         assert!(parse_manual_address("10.0.0.1:0").is_err());
         assert!(parse_manual_address("10.0.0.1:99999").is_err());
         assert!(parse_manual_address("just-a-host").is_err());
-        assert!(parse_manual_address(":53317").is_err());
+        assert!(parse_manual_address(":53318").is_err());
     }
 
     #[test]

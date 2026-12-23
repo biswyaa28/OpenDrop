@@ -7,6 +7,7 @@ const TAB_IDS: TabId[] = [
   "activity",
   "clipboard",
   "devices",
+  "check",
   "settings",
 ];
 

@@ -53,7 +53,6 @@ describe("SendView offline peers", () => {
         onClearStaged: () => undefined,
         onPeerTap: () => undefined,
         onQuickShareTap: () => undefined,
-        onSendSnippet: async () => true,
         onError: () => undefined,
       }),
     );

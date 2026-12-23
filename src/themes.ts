@@ -72,6 +72,7 @@ export const TABS: TabOption[] = [
   { id: "activity", label: "Activity" },
   { id: "clipboard", label: "Clipboard" },
   { id: "devices", label: "Devices" },
+  { id: "check", label: "Connection check" },
   { id: "settings", label: "Settings" },
 ];
 

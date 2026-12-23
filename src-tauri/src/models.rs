@@ -244,10 +244,6 @@ pub struct TransferRecord {
     /// the download directory. Empty for sends and for old records.
     #[serde(default)]
     pub saved_paths: Vec<String>,
-    /// Short preview for text-snippet transfers. `None` for file transfers and
-    /// masked out entirely when the snippet was marked sensitive.
-    #[serde(default)]
-    pub preview: Option<String>,
     /// `"completed"`, `"declined"`, `"failed"` or `"cancelled"`.
     pub status: String,
     /// Unix epoch milliseconds.
@@ -276,21 +272,6 @@ pub struct TransferProgressEvent {
     /// `"completed"`, `"declined"`, `"cancelled"` or `"failed"`.
     pub status: String,
     pub error: Option<String>,
-}
-
-/// Event payload emitted on the `incoming-text-snippet` Tauri channel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TextSnippetEvent {
-    pub snippet_id: String,
-    pub sender_id: String,
-    pub sender_name: String,
-    /// Full snippet text. The transport is QUIC/TLS encrypted end to end.
-    pub text: String,
-    /// When true the receiver must copy through the OS "secret" clipboard
-    /// path and the history entry keeps no preview.
-    pub is_secret: bool,
-    /// Unix epoch milliseconds.
-    pub timestamp: u64,
 }
 
 /// A Quick Share receiver discovered over mDNS.
@@ -386,7 +367,7 @@ pub enum ClipboardDirection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipboardEntry {
     pub id: String,
-    /// Full clipboard text, capped at the snippet limit when it was recorded.
+    /// Full clipboard text, capped at the clipboard sync limit when it was recorded.
     pub text: String,
     pub direction: ClipboardDirection,
     /// Authenticated endpoint id of the peer involved, when there is one.

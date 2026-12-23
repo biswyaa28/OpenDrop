@@ -4,6 +4,7 @@ import {
   MonitorSmartphone,
   Send,
   SlidersHorizontal,
+  Stethoscope,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -20,6 +21,7 @@ const ICONS: Record<TabId, LucideIcon> = {
   activity: History,
   clipboard: ClipboardList,
   devices: MonitorSmartphone,
+  check: Stethoscope,
   settings: SlidersHorizontal,
 };
 

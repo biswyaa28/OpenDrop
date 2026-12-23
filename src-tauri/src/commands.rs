@@ -119,6 +119,16 @@ pub async fn get_direct_addresses(state: State<'_, Arc<Engine>>) -> CommandResul
     Ok(crate::manual::direct_addresses(&state))
 }
 
+/// Snapshot of listeners, network addresses and peers for the Connection check
+/// screen. Read-only: it reports problems instead of changing any setting.
+#[tauri::command]
+pub async fn get_connection_check(
+    state: State<'_, Arc<Engine>>,
+) -> CommandResult<crate::diagnostics::ConnectionCheckReport> {
+    let state = engine(&state).await?;
+    Ok(crate::diagnostics::report(&state).await)
+}
+
 /// Connect to a peer by direct address instead of multicast discovery.
 ///
 /// `address` accepts `host:port` or a bare IPv4/Tailscale IP (the documented
@@ -248,24 +258,6 @@ pub async fn send_paths(
     Ok(transfer_id)
 }
 
-/// Send a short text or clipboard payload to a peer. It travels over the same
-/// QUIC/TLS control channel as file offers, so it is encrypted in transit.
-#[tauri::command(rename_all = "snake_case")]
-pub async fn send_text_snippet(
-    state: State<'_, Arc<Engine>>,
-    peer_id: String,
-    text: String,
-    is_secret: bool,
-) -> CommandResult<String> {
-    let remote: EndpointId = peer_id
-        .trim()
-        .parse()
-        .map_err(|_| "invalid peer endpoint id".to_string())?;
-    p2p::send_text_snippet(engine(&state).await?, remote, text, is_secret)
-        .await
-        .map_err(display_error)
-}
-
 /// Push a clipboard value captured by the Android focus/tile bridge to every
 /// paired device. The engine records the digest first, so the local watcher
 /// cannot echo the same text straight back.
@@ -349,8 +341,61 @@ pub async fn get_phone_notifications(
 
 #[tauri::command]
 pub async fn clear_phone_notifications(state: State<'_, Arc<Engine>>) -> CommandResult<()> {
-    engine(&state).await?.clear_phone_notifications();
+    engine(&state)
+        .await?
+        .clear_phone_notifications()
+        .await
+        .map_err(display_error)
+}
+
+/// Inbound clipboard text queued on Android while the WebView was not focused.
+/// Returns newest first and clears the bounded queue.
+#[tauri::command]
+pub async fn take_pending_android_clipboard(
+    state: State<'_, Arc<Engine>>,
+) -> CommandResult<Vec<String>> {
+    Ok(engine(&state).await?.take_pending_android_clipboard())
+}
+
+/// Acknowledge that a live `remote-clipboard-sync` event was applied so the
+/// matching queued copy is not applied a second time on the next focus.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn ack_pending_android_clipboard(
+    state: State<'_, Arc<Engine>>,
+    text: String,
+) -> CommandResult<()> {
+    engine(&state).await?.ack_pending_android_clipboard(&text);
     Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> CommandResult<String> {
+    crate::set_launch_at_login(enabled)?;
+    crate::refresh_tray_menu(&app).await;
+    Ok(crate::launch_at_login_status())
+}
+
+/// Current macOS "Launch at Login" state for the background-sync checklist.
+#[tauri::command]
+pub fn get_launch_at_login_status() -> CommandResult<String> {
+    Ok(crate::launch_at_login_status())
+}
+
+/// Open System Settings on the Login Items screen (macOS approval step).
+#[tauri::command]
+pub fn open_login_items_settings() -> CommandResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+            .spawn()
+            .map_err(display_error)?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Login Items settings are only available on macOS".into())
+    }
 }
 
 /// Abort an in-flight send or receive. The task is dropped, Android staging
@@ -468,8 +513,8 @@ pub async fn get_quickshare_peers(_app: tauri::AppHandle) -> CommandResult<Vec<Q
     Ok(Vec::new())
 }
 
-/// Send files (and optionally a text snippet) to a discovered Android Quick
-/// Share device. Unlike `send_paths`, the target is not an iroh endpoint.
+/// Send files (and optionally text) to a discovered Android Quick Share
+/// device. Unlike `send_paths`, the target is not an iroh endpoint.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn send_to_quickshare(
     _app: tauri::AppHandle,

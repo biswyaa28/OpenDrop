@@ -77,19 +77,18 @@ export default function ActivityView({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<HistoryFilter>("all");
 
-  // Search covers everything a user might remember: who sent it, the file
-  // name inside a collection, and the snippet text. Both that haystack and the
-  // per-row name summary walk every item of every record, and an active
-  // transfer repaints this view several times a second. Build them once per
-  // history change instead of on every render, so a folder with thousands of
-  // files costs nothing while a transfer is running.
+  // Search covers everything a user might remember: who sent it and the file
+  // names inside a collection. Both that haystack and the per-row name summary
+  // walk every item of every record, and an active transfer repaints this view
+  // several times a second. Build them once per history change instead of on
+  // every render, so a folder with thousands of files costs nothing while a
+  // transfer is running.
   const rows = useMemo(
     () =>
       history.map((record) => ({
         record,
         haystack: [
           record.peer_name,
-          record.preview ?? "",
           ...record.items.map((item) => item.relative_path),
         ]
           .join(" ")
@@ -370,11 +369,6 @@ export default function ActivityView({
                       <span className="history-item-names" title={itemTitle}>
                         {itemNames}
                         {extraItems > 0 ? ` +${extraItems}` : ""}
-                      </span>
-                    )}
-                    {record.preview && (
-                      <span className="history-preview" title={record.preview}>
-                        “{record.preview}”
                       </span>
                     )}
                   </div>

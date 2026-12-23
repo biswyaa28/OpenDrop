@@ -6,7 +6,8 @@
  * of surfacing a transport error after a round trip.
  */
 
-const DEFAULT_PORT = 53317;
+// Matches manual::DEFAULT_PORT in Rust. LocalSend owns 53317.
+const DEFAULT_PORT = 53318;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const HOST_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 

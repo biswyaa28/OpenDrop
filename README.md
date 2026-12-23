@@ -90,10 +90,11 @@ a fallback for older Android builds.
 - Pairing is mutual: one device shows a short code, the other approves. QR codes
   and `opendrop://pair?...` links work too.
 - Discovery is automatic — mDNS and a UDP beacon on the LAN, relays across the
-  internet when the peers are not on the same network.
+  internet when the peers are not on the same network. LAN discovery and the
+  IP/Tailscale probe use port `53318`, leaving LocalSend's `53317` free so both
+  apps can advertise on the same Mac at once.
 - Transfers are streamed directly between peers over QUIC (TLS 1.3), verified
-  with BLAKE3. Text snippets and clipboard payloads ride the same encrypted
-  channel.
+  with BLAKE3. Clipboard sync rides the same encrypted channel.
 - **Resumable transfers.** The receiver keeps a verified `.opendrop.part` file
   next to the final name plus an atomic `.meta` sidecar. If the link drops, the
   sender retries with exponential backoff (1+2+4+8 s) and resumes from the last
@@ -184,8 +185,9 @@ No `.env` file is needed to build or run OpenDrop. See
 - arm64 only on both platforms.
 - Same-network transfers do not traverse NAT; cross-network transfers rely on
   the iroh relay.
-- Port `53317` is used for LAN discovery and collides with LocalSend, so both
-  cannot advertise on the same host at once.
+- If a device still does not appear, open the **Connection check** screen for a
+  live report of the network address, discovery listeners, direct-connect port
+  and nearby peers, including the next step to try.
 
 ## Contributing
 

@@ -17,6 +17,7 @@ class OpenDropNotificationService : NotificationListenerService() {
   override fun onNotificationPosted(sbn: StatusBarNotification?) {
     val posted = sbn ?: return
     try {
+      if (!SyncForegroundService.isNotificationCaptureEnabled(this)) return
       if (!shouldMirror(posted)) return
 
       val notification = posted.notification ?: return
@@ -44,16 +45,21 @@ class OpenDropNotificationService : NotificationListenerService() {
         put("timestamp", posted.postTime)
         put("dismissed", false)
       }
-      OpenDropBridge.deliverNotification(payload.toString())
+      OpenDropBridge.deliverNotification(this, payload.toString())
     } catch (err: Exception) {
       Log.w(TAG, "Could not mirror a notification", err)
     }
   }
 
+  override fun onListenerConnected() {
+    super.onListenerConnected()
+    PendingSyncQueue.flush(this)
+  }
+
   override fun onNotificationRemoved(sbn: StatusBarNotification?) {
     val removed = sbn ?: return
     // Removals stay local: the mirrored desktop feed is append-only, but the
-    // phone's own WebView can drop a row the user already swiped away.
+    // phone's own Activity feed drops a row the user already swiped away.
     val key = removed.key ?: return
     OpenDropBridge.deliverRemoval(key)
   }

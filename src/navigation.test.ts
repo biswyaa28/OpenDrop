@@ -13,6 +13,7 @@ describe("resolveTabId", () => {
     ["activity", "activity"],
     ["clipboard", "clipboard"],
     ["devices", "devices"],
+    ["check", "check"],
     ["settings", "settings"],
     ["send", "transfer"],
     ["receive", "transfer"],
@@ -29,11 +30,13 @@ describe("adjacentTabId", () => {
     expect(adjacentTabId("transfer", 1)).toBe("activity");
     expect(adjacentTabId("activity", 1)).toBe("clipboard");
     expect(adjacentTabId("clipboard", 1)).toBe("devices");
-    expect(adjacentTabId("devices", 1)).toBe("settings");
+    expect(adjacentTabId("devices", 1)).toBe("check");
+    expect(adjacentTabId("check", 1)).toBe("settings");
   });
 
   it("steps back in reverse order", () => {
-    expect(adjacentTabId("settings", -1)).toBe("devices");
+    expect(adjacentTabId("settings", -1)).toBe("check");
+    expect(adjacentTabId("check", -1)).toBe("devices");
     expect(adjacentTabId("activity", -1)).toBe("transfer");
   });
 

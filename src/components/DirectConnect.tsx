@@ -93,8 +93,7 @@ export default function DirectConnect({ info, onConnect, onConnected }: DirectCo
       </div>
 
       <p className="direct-connect-hint">
-        Use this when multicast discovery is blocked. Share one of this
-        device&apos;s addresses with the other device, then enter theirs below.
+        Share your address, then enter theirs.
       </p>
 
       {addresses.length > 0 ? (
@@ -140,7 +139,7 @@ export default function DirectConnect({ info, onConnect, onConnected }: DirectCo
               setMessage(null);
             }}
             placeholder={
-              info ? `100.64.1.2:${info.default_port}` : "100.64.1.2:53317"
+              info ? `100.64.1.2:${info.default_port}` : "100.64.1.2:53318"
             }
             inputMode="url"
             autoCapitalize="off"

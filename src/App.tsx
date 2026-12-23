@@ -19,12 +19,13 @@ import ActivityView from "./components/ActivityView";
 import ClipboardView from "./components/ClipboardView";
 import type { SettingsCategory } from "./components/StudioView";
 import DevicesView from "./components/DevicesView";
+import ConnectionCheckView from "./components/ConnectionCheckView";
 import PairRequestModal from "./components/PairRequestModal";
 import OfferModal from "./components/OfferModal";
 import TransferBanner from "./components/TransferBanner";
 import UpdateBanner from "./components/UpdateBanner";
-import SnippetCard from "./components/SnippetCard";
 import ToastStack from "./components/ToastStack";
+import BackgroundSyncModal from "./components/BackgroundSyncModal";
 import NewtonsCradle from "./components/ui/NewtonsCradle";
 import type {
   AppSettings,
@@ -40,7 +41,6 @@ import type {
   StagedItem,
   StagedKind,
   TabId,
-  TextSnippetEvent,
   ToastMessage,
   TransferOffer,
   TransferProgressEvent,
@@ -63,9 +63,10 @@ import {
   stagedDraft,
 } from "./utils/files";
 import { basename, formatRate, humanizeError } from "./utils/format";
-import { isAndroid } from "./utils/open";
+import { currentPlatform, isAndroid } from "./utils/open";
 import { useFeedback } from "./utils/feedback";
 import {
+  consumePendingSyncDisable,
   consumePendingTransferCancel,
   consumePendingShare,
   exportReceivedToDownloads,
@@ -74,15 +75,20 @@ import {
   resolveAndroidPaths,
   saveMediaToGallery,
   setAndroidLiveClipboard,
+  setSyncFeaturePreferences,
+  flushPendingSyncQueue,
   applySystemInsets,
   setLightSystemBars,
   setBackHandled,
   setKeepScreenOn,
+  startSyncService as startBackgroundSyncService,
+  stopSyncService as stopBackgroundSyncService,
   startTransferService,
   stopTransferService,
   subscribeToBack,
   subscribeToClipboardChanges,
   subscribeToManualClipboardPushes,
+  subscribeToNotificationRemoved,
   subscribeToPhoneNotifications,
   subscribeToSharedItems,
   subscribeToTransferCancel,
@@ -123,6 +129,7 @@ const MAX_PENDING_OFFERS = 4;
 
 const TAB_STORAGE_KEY = "opendrop:tab";
 const TRANSFER_MODE_STORAGE_KEY = "opendrop:transferMode";
+const BACKGROUND_SETUP_SEEN_KEY = "opendrop:background-setup-seen";
 
 /** Resolve the current/legacy last tab and seed transfer mode on first migration. */
 function readStoredTab(): TabId {
@@ -233,7 +240,6 @@ export default function App() {
   /** How to resend each outgoing transfer, keyed by transfer id (Retry). */
   const retryActions = useRef(new Map<string, () => void>());
   const progressFrame = useRef<number | null>(null);
-  const [snippets, setSnippets] = useState<TextSnippetEvent[]>([]);
   const [phoneNotifications, setPhoneNotifications] = useState<PhoneNotification[]>([]);
   const [offers, setOffers] = useState<TransferOffer[]>([]);
   const [responding, setResponding] = useState(false);
@@ -251,11 +257,6 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   /** Bumped by Cmd+R / the header button so view-owned lists refetch too. */
   const [refreshNonce, setRefreshNonce] = useState(0);
-  /** Text handed over by the Android Share Sheet, applied by SendView. */
-  const [sharedText, setSharedText] = useState<{
-    id: number;
-    text: string;
-  } | null>(null);
 
   // Opt-in live clipboard sync, persisted in localStorage and mirrored into
   // the Rust engine + Android shell. Both views bind to the same store.
@@ -278,7 +279,6 @@ export default function App() {
   // once, even if the completion event is observed more than once.
   const exportedTransfers = useRef(new Set<string>());
   const toastSeq = useRef(0);
-  const sharedTextSeq = useRef(0);
   const timers = useRef<number[]>([]);
   // Read by the notification Cancel listener without re-subscribing on every
   // progress tick.
@@ -287,6 +287,7 @@ export default function App() {
   const transferServiceUpdatedAt = useRef(0);
   // True when a notification Cancel arrived while the activity was destroyed.
   const [coldCancelPending, setColdCancelPending] = useState(false);
+  const [backgroundSetupOpen, setBackgroundSetupOpen] = useState(false);
 
   const feedback = useFeedback(settings);
   // One shared controller: the launch check, the banner and Settings all see
@@ -322,6 +323,22 @@ export default function App() {
     }
   }, [settings?.clipboard_sync]);
 
+  // Keep the always-on Android foreground service in step with the two sync
+  // switches: it owns the process while either feature is enabled.
+  useEffect(() => {
+    if (!isAndroid() || !settings) return;
+    setSyncFeaturePreferences(
+      settings.notification_sync,
+      settings.clipboard_sync,
+    );
+    if (settings.notification_sync || settings.clipboard_sync) {
+      startBackgroundSyncService();
+    } else {
+      stopBackgroundSyncService();
+    }
+    flushPendingSyncQueue();
+  }, [settings?.notification_sync, settings?.clipboard_sync]);
+
   // Restore/refresh the live-sync preference in both native runtimes. Running
   // it on every change keeps the Rust watcher, the Android listener and the UI
   // in lockstep; running it on mount restores what localStorage saved.
@@ -331,18 +348,35 @@ export default function App() {
     if (!liveClipboard.enabled) clearAppliedRemoteClipboard();
   }, [liveClipboard.enabled, liveClipboard.scope]);
 
-  // The desktop watcher only polls while the app is visible; Android
-  // redelivers clipboard changes on focus, but a resume check makes the first
-  // post-background copy visible immediately.
+  // Android redelivers clipboard changes on focus, and inbound clips queued
+  // while the WebView was gone are applied on resume. The desktop watcher now
+  // keeps polling while hidden, so no visibility gate is needed there.
   useEffect(() => {
+    if (!isAndroid()) return;
+    const applyPendingClipboard = () => {
+      if (document.visibilityState !== "visible") return;
+      void invoke<string[]>("take_pending_android_clipboard")
+        .then((texts) => {
+          if (texts.length > 0 && getLiveClipboardConfig().enabled) {
+            writeAndroidClipboard(texts[0]);
+          }
+        })
+        .catch(() => undefined);
+    };
     const report = () => {
       const visible = document.visibilityState === "visible";
-      void invoke("set_clipboard_watcher_active", { active: visible }).catch(
-        () => undefined,
-      );
-      if (visible && isAndroid() && getLiveClipboardConfig().enabled) {
+      if (visible && getLiveClipboardConfig().enabled) {
         syncAndroidClipboardNow();
       }
+      if (visible) {
+        flushPendingSyncQueue();
+        void invoke<PhoneNotification[]>("get_phone_notifications")
+          .then((feed) => {
+            if (Array.isArray(feed)) setPhoneNotifications(feed);
+          })
+          .catch(() => undefined);
+      }
+      applyPendingClipboard();
     };
 
     report();
@@ -561,6 +595,18 @@ export default function App() {
     [pushToast],
   );
 
+  // "Turn off sync" from the Android ongoing notification may arrive while
+  // the WebView was not attached; reconcile the persisted settings on mount.
+  useEffect(() => {
+    if (!isAndroid() || !settings) return;
+    if (
+      consumePendingSyncDisable() &&
+      (settings.notification_sync || settings.clipboard_sync)
+    ) {
+      saveSettings({ notification_sync: false, clipboard_sync: false });
+    }
+  }, [settings?.notification_sync, settings?.clipboard_sync, saveSettings]);
+
   const muteNotificationApp = useCallback(
     (packageName: string) => {
       const current = settingsRef.current;
@@ -688,42 +734,28 @@ export default function App() {
     setStaged([]);
   }, []);
 
-  // Android Share Sheet. The native side queues files and text while the
-  // webview is cold, then dispatches an event or leaves them for this drain.
+  // Android Share Sheet. The native side queues files while the webview is
+  // cold, then dispatches an event or leaves them for this drain.
   useEffect(() => {
     let disposed = false;
 
     const acceptShare = (payload: AndroidSharedPayload) => {
       if (disposed) return;
-      const { files, text } = payload;
-      if (files.length === 0 && !text) return;
+      const { files } = payload;
+      if (files.length === 0) return;
 
       setTab("transfer");
       setTransferMode("send");
       feedbackRef.current?.tap();
 
-      if (files.length > 0) {
-        void addPaths(files.map((file) => file.path));
-        pushToast(
-          "Shared to OpenDrop",
-          files.length === 1
-            ? "1 file is staged and ready to send."
-            : `${files.length} files are staged and ready to send.`,
-          "success",
-        );
-      }
-
-      if (text) {
-        sharedTextSeq.current += 1;
-        setSharedText({ id: sharedTextSeq.current, text });
-        if (files.length === 0) {
-          pushToast(
-            "Shared text to OpenDrop",
-            "Pick a device to send it as a message.",
-            "success",
-          );
-        }
-      }
+      void addPaths(files.map((file) => file.path));
+      pushToast(
+        "Shared to OpenDrop",
+        files.length === 1
+          ? "1 file is staged and ready to send."
+          : `${files.length} files are staged and ready to send.`,
+        "success",
+      );
     };
 
     const poll = () => acceptShare(consumePendingShare());
@@ -903,33 +935,6 @@ export default function App() {
     [pushToast, sendToQuickShare],
   );
 
-  const sendSnippet = useCallback(
-    async (peer: PeerDevice, text: string, isSecret: boolean) => {
-      try {
-        await invoke<string>("send_text_snippet", {
-          peer_id: peer.endpoint_id,
-          text,
-          is_secret: isSecret,
-        });
-        feedbackRef.current?.success();
-        pushToast(
-          "Text sent",
-          isSecret
-            ? `Delivered to ${peer.name} as sensitive text.`
-            : `Delivered to ${peer.name}.`,
-          "success",
-        );
-        schedule(() => void loadHistory(), 700);
-        return true;
-      } catch (err) {
-        feedbackRef.current?.error();
-        pushToast("Could not send the text", humanizeError(String(err)), "danger");
-        return false;
-      }
-    },
-    [loadHistory, pushToast, schedule],
-  );
-
   // Pick files or folders from anywhere (shortcuts included) and stage them on
   // the Transfer view, where the staging tray lives.
   const pickPaths = useCallback(
@@ -1009,7 +1014,7 @@ export default function App() {
   });
 
   // Desktop shortcuts. Skipped while typing and while a sheet owns the screen,
-  // so they can never fire behind a modal or inside the snippet textarea.
+  // so they can never fire behind a modal or inside a text field.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
@@ -1020,9 +1025,15 @@ export default function App() {
         return;
       }
 
-      if (event.key >= "1" && event.key <= "5") {
+      const shortcut = Number(event.key) - 1;
+      if (
+        event.key.length === 1 &&
+        Number.isInteger(shortcut) &&
+        shortcut >= 0 &&
+        shortcut < TABS.length
+      ) {
         event.preventDefault();
-        setTab(TABS[Number(event.key) - 1].id);
+        setTab(TABS[shortcut].id);
         return;
       }
       if (event.key === ",") {
@@ -1177,6 +1188,22 @@ export default function App() {
     [pushToast, refreshPeers],
   );
 
+  // Show the background-sync explainer once after the first successful pair;
+  // Settings can reopen it later.
+  const openBackgroundSetupOnce = useCallback(() => {
+    const platform = currentPlatform();
+    if (platform !== "macos" && platform !== "android") return;
+    try {
+      if (window.localStorage.getItem(BACKGROUND_SETUP_SEEN_KEY) === "true") {
+        return;
+      }
+      window.localStorage.setItem(BACKGROUND_SETUP_SEEN_KEY, "true");
+    } catch {
+      // Storage denied: still show the explainer for this session.
+    }
+    setBackgroundSetupOpen(true);
+  }, []);
+
   const handlePaired = useCallback(
     (peer: PeerDevice, nickname?: string) => {
       setPairOpen(false);
@@ -1196,8 +1223,9 @@ export default function App() {
         `${nickname?.trim() || peer.name} can now receive files on any network.`,
         "success",
       );
+      openBackgroundSetupOnce();
     },
-    [pushToast],
+    [openBackgroundSetupOnce, pushToast],
   );
 
   const respondToPairRequest = useCallback(
@@ -1550,18 +1578,6 @@ export default function App() {
           );
           feedbackRef.current?.tap();
         }),
-        listen<TextSnippetEvent>("incoming-text-snippet", (event) => {
-          if (!event.payload?.snippet_id) return;
-          setSnippets((queue) =>
-            [
-              event.payload,
-              ...queue.filter(
-                (item) => item.snippet_id !== event.payload.snippet_id,
-              ),
-            ].slice(0, 2),
-          );
-          feedbackRef.current?.tap();
-        }),
         listen<PhoneNotification>("phone-notification", (event) => {
           if (!event.payload) return;
           addPhoneNotification(event.payload);
@@ -1571,12 +1587,25 @@ export default function App() {
           );
           feedbackRef.current?.tap();
         }),
+        listen<string>("phone-notification-removed", (event) => {
+          if (!event.payload) return;
+          setPhoneNotifications((current) =>
+            current.filter((item) => item.id !== event.payload),
+          );
+        }),
         listen<ClipboardSyncedEvent>("clipboard-synced", (event) => {
           if (!event.payload) return;
           // Remember the digest before writing so the local watcher cannot
           // echo this remote value back to the peer that sent it.
           void noteAppliedRemoteClipboard(event.payload.text);
-          writeAndroidClipboard(event.payload.text);
+          if (!isAndroid() || document.visibilityState === "visible") {
+            writeAndroidClipboard(event.payload.text);
+            if (isAndroid()) {
+              void invoke("ack_pending_android_clipboard", {
+                text: event.payload.text,
+              }).catch(() => undefined);
+            }
+          }
           pushToast(
             "Clipboard synced",
             previewText(event.payload.text) || "Copied to this device.",
@@ -1584,11 +1613,19 @@ export default function App() {
           feedbackRef.current?.tap();
         }),
         // Android only: Rust cannot touch `ClipboardManager`, so the receiver
-        // asks this WebView bridge to perform the local write.
+        // asks this WebView bridge to perform the local write. While hidden,
+        // the bounded pending queue + notification action handle it instead.
         listen<string>("remote-clipboard-sync", (event) => {
           if (!event.payload) return;
           void noteAppliedRemoteClipboard(event.payload);
-          writeAndroidClipboard(event.payload);
+          if (!isAndroid() || document.visibilityState === "visible") {
+            writeAndroidClipboard(event.payload);
+            if (isAndroid()) {
+              void invoke("ack_pending_android_clipboard", {
+                text: event.payload,
+              }).catch(() => undefined);
+            }
+          }
         }),
         listen<PairRequestEvent>("incoming-pair-request", (event) => {
           if (!event.payload?.request_id) return;
@@ -1633,6 +1670,7 @@ export default function App() {
             "success",
           );
           void refreshPeers();
+          openBackgroundSetupOnce();
         }),
       ]);
 
@@ -1651,7 +1689,7 @@ export default function App() {
       disposed = true;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [addPhoneNotification, handleProgress, pushToast, refreshPeers]);
+  }, [addPhoneNotification, handleProgress, openBackgroundSetupOnce, pushToast, refreshPeers]);
 
   const refreshEverything = useCallback(async () => {
     setRefreshing(true);
@@ -1822,6 +1860,16 @@ export default function App() {
     return subscribeToTransferCancel(cancelActiveTransfers);
   }, [cancelActiveTransfers]);
 
+  // Swiping a notification away on the phone drops it from the visible feed.
+  useEffect(() => {
+    if (!isAndroid()) return;
+    return subscribeToNotificationRemoved((key) => {
+      setPhoneNotifications((current) =>
+        current.filter((item) => item.id !== key),
+      );
+    });
+  }, []);
+
   useEffect(() => {
     if (!isAndroid()) return;
     if (consumePendingTransferCancel()) setColdCancelPending(true);
@@ -1866,6 +1914,14 @@ export default function App() {
     ? `${connectionLabel(activeTransfer.connection_type)} · ${nearbyCount} nearby`
     : `Ready · ${nearbyCount} nearby`;
 
+  // These tabs own a single viewport: their content fills the page and only
+  // the lists inside them scroll. The other tabs keep normal page scrolling.
+  const fitPage =
+    tab === "activity" ||
+    tab === "devices" ||
+    tab === "check" ||
+    tab === "settings";
+
   return (
     <div className="app-shell">
       <Header
@@ -1891,7 +1947,11 @@ export default function App() {
           }}
         />
 
-        <main className="app-main" id="main" ref={mainRef}>
+        <main
+          className={`app-main${fitPage ? " is-fixed" : ""}`}
+          id="main"
+          ref={mainRef}
+        >
           <div className="view-host">
             {tab !== "settings" && (
               <h1 className="page-title">
@@ -1916,10 +1976,13 @@ export default function App() {
                     onClearStaged={clearStaged}
                     onPeerTap={(peer) => void tapPeer(peer)}
                     onQuickShareTap={(peer) => void tapQuickSharePeer(peer)}
-                    onSendSnippet={sendSnippet}
                     onSendAll={() => void sendToAll()}
-                    incomingText={sharedText}
-                    onIncomingTextApplied={() => setSharedText(null)}
+                    onOpenCheck={
+                      peers.some((peer) => peer.is_nearby_lan) ||
+                      quickSharePeers.length > 0
+                        ? undefined
+                        : () => setTab("check")
+                    }
                     onError={(message) =>
                       pushToast("Something went wrong", humanizeError(message), "danger")
                     }
@@ -1992,6 +2055,19 @@ export default function App() {
                 }}
                 onConnectManual={connectManualPeer}
                 onRemove={(peer) => void removePeer(peer)}
+                onOpenCheck={() => setTab("check")}
+              />
+            )}
+
+            {tab === "check" && (
+              <ConnectionCheckView
+                refreshNonce={refreshNonce}
+                feedback={feedback}
+                onOpenDevices={() => setTab("devices")}
+                onOpenSettings={() => {
+                  setSettingsCategory(null);
+                  setTab("settings");
+                }}
               />
             )}
 
@@ -2011,6 +2087,7 @@ export default function App() {
                   category={settingsCategory}
                   onCategoryChange={setSettingsCategory}
                   onSave={saveSettings}
+                  onOpenBackgroundSetup={() => setBackgroundSetupOpen(true)}
                   onError={(message) =>
                     pushToast(
                       "Something went wrong",
@@ -2045,21 +2122,6 @@ export default function App() {
 
       <UpdateBanner updater={updater} raised={Boolean(currentTransfer)} />
 
-      {snippets[0] && (
-        <SnippetCard
-          snippet={snippets[0]}
-          onDismiss={() => {
-            const id = snippets[0]?.snippet_id;
-            setSnippets((queue) =>
-              queue.filter((item) => item.snippet_id !== id),
-            );
-          }}
-          onError={(message) =>
-            pushToast("Could not copy the text", message, "danger")
-          }
-        />
-      )}
-
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
       {pairOpen && (
@@ -2080,6 +2142,13 @@ export default function App() {
             onManualConnect={connectManualPeer}
           />
         </Suspense>
+      )}
+
+      {backgroundSetupOpen && (
+        <BackgroundSyncModal
+          settings={settings}
+          onClose={() => setBackgroundSetupOpen(false)}
+        />
       )}
 
       {pairRequest && (

@@ -75,6 +75,36 @@ export interface DirectInfo {
   addresses: DirectAddress[];
 }
 
+export type ConnectionCheckStatus = "ok" | "warn" | "fail";
+
+/** One diagnostic row returned by `get_connection_check`. */
+export interface ConnectionCheckItem {
+  id: string;
+  title: string;
+  status: ConnectionCheckStatus;
+  detail: string;
+  fix: string | null;
+}
+
+/** Payload of `get_connection_check`; drives the Connection check screen. */
+export interface ConnectionCheckReport {
+  generated_at: number;
+  device_name: string;
+  os: string;
+  endpoint_id: string;
+  quic_port: number;
+  beacon_port: number;
+  probe_port: number;
+  default_probe_port: number;
+  mdns_active: boolean;
+  beacon_active: boolean;
+  addresses: DirectAddress[];
+  nearby_peers: number;
+  paired_peers: number;
+  receiving_paused: boolean;
+  checks: ConnectionCheckItem[];
+}
+
 /** An Android Quick Share receiver found over mDNS. */
 export interface QuickSharePeer {
   endpoint_id: string;
@@ -157,8 +187,6 @@ export interface TransferRecord {
    * the Android mirror copies only this transfer. Missing on older records.
    */
   saved_paths?: string[];
-  /** Short preview for text snippets; masked when the snippet was sensitive. */
-  preview?: string | null;
   status: "completed" | "declined" | "failed" | "cancelled";
   timestamp: number;
 }
@@ -177,16 +205,6 @@ export interface PairRequestEvent {
 export interface PairPendingEvent {
   endpoint_id: string;
   sas_code: string;
-}
-
-/** Payload of the `incoming-text-snippet` event. */
-export interface TextSnippetEvent {
-  snippet_id: string;
-  sender_id: string;
-  sender_name: string;
-  text: string;
-  is_secret: boolean;
-  timestamp: number;
 }
 
 /** One notification mirrored from a paired Android phone. */
@@ -223,7 +241,13 @@ export interface StagedItem {
   isTempArchive?: boolean;
 }
 
-export type TabId = "transfer" | "activity" | "clipboard" | "devices" | "settings";
+export type TabId =
+  | "transfer"
+  | "activity"
+  | "clipboard"
+  | "devices"
+  | "check"
+  | "settings";
 
 export type ClipboardDirection = "sent" | "received";
 

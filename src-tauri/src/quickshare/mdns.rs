@@ -263,7 +263,6 @@ impl QuickShareManager {
             })
             .collect();
         let record_total: u64 = record_items.iter().map(|item| item.size).sum();
-        let record_preview = text.as_deref().map(|text| text.chars().take(120).collect());
 
         let request = SendRequest {
             transfer_id: transfer_id.clone(),
@@ -284,7 +283,6 @@ impl QuickShareManager {
             total_size: record_total,
             saved_path: None,
             saved_paths: Vec::new(),
-            preview: record_preview,
             status: "failed".into(),
             timestamp: now_millis(),
         };
@@ -628,7 +626,6 @@ async fn record_finished(app: &AppHandle, finished: FinishedTransfer) {
         total_size: finished.total_size,
         saved_path,
         saved_paths: finished.saved_paths,
-        preview: None,
         status: finished.status,
         timestamp: now_millis(),
     };

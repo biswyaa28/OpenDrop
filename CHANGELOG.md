@@ -6,6 +6,19 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Connection check** screen (new tab, also linked from Devices and the empty
+  Send view) reports the local network address, mDNS/UDP discovery listeners,
+  direct-connect probe port, nearby peers and receiving state, with an
+  actionable fix for anything that failed and a copyable report.
+
+### Fixed
+
+- OpenDrop now uses port `53318` for the LAN UDP beacon and the TCP
+  direct-connect probe instead of `53317`, so it no longer collides with
+  LocalSend and both apps can advertise on one host at the same time.
+
 ## [0.3.3] — 2026-12-18
 
 ### Added

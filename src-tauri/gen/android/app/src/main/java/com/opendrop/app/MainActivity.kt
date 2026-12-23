@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Parcelable
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -68,7 +69,6 @@ class MainActivity : TauriActivity() {
   /** Tauri's own WebChromeClient, kept so the file picker keeps working. */
   private var chromeDelegate: WebChromeClient? = null
   private val pendingSharedFiles = mutableListOf<SharedFile>()
-  private val pendingSharedText = StringBuilder()
   private val pendingLock = Any()
 
   /** Answers the session-based installer fallback launched by [installApk]. */
@@ -133,6 +133,12 @@ class MainActivity : TauriActivity() {
     // acquireMulticastLock swallows failures so a Wi-Fi quirk cannot crash us.
     acquireMulticastLock()
     super.onCreate(savedInstanceState)
+    try {
+      NativeSync.init(applicationContext, applicationContext.dataDir.absolutePath)
+    } catch (err: Throwable) {
+      Log.w(TAG, "Could not initialize the native sync bridge", err)
+    }
+    PendingSyncQueue.flush(this)
     requestCameraPermission()
     requestLegacyWritePermission()
     registerInstallResultReceiver()
@@ -367,10 +373,18 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    visible = true
+    PendingSyncQueue.flush(this)
     pushSystemInsets()
   }
 
+  override fun onPause() {
+    visible = false
+    super.onPause()
+  }
+
   override fun onDestroy() {
+    visible = false
     OpenDropBridge.detach(this)
     clipboardListener?.let { listener ->
       try {
@@ -537,6 +551,7 @@ class MainActivity : TauriActivity() {
   private fun readClipboardText(): String? {
     return try {
       val clip = clipboardManager?.primaryClip ?: return null
+      if (isSensitiveClip(clip)) return null
       if (clip.itemCount == 0) return null
       clip.getItemAt(0).coerceToText(this)?.toString()
     } catch (err: Exception) {
@@ -546,14 +561,32 @@ class MainActivity : TauriActivity() {
   }
 
   /**
+   * Password managers and apps marking a clip concealed set Android's
+   * sensitive flag (API 33+). Such clips must never cross the sync channel.
+   */
+  private fun isSensitiveClip(clip: ClipData): Boolean {
+    return try {
+      clip.description?.extras?.getBoolean(SENSITIVE_CLIP_EXTRA, false) == true
+    } catch (err: Exception) {
+      false
+    }
+  }
+
+  /**
    * Forward a local clipboard value to the WebView once. Both the focus read
    * and the Quick Settings trampoline land here, so the hash check is the
    * single place that stops a synced clip from being sent straight back.
    */
   internal fun forwardClipboardText(text: String?, force: Boolean = false) {
-    // Automatic captures respect the opt-in switch. The Quick Settings tile
-    // passes force=true because tapping it is an explicit user action.
-    if (!force && !liveClipboardSync) return
+    // Automatic captures respect the opt-in switch and the pause action. The
+    // Quick Settings tile / notification action passes force=true because
+    // tapping it is an explicit user action.
+    if (
+      !force &&
+        (!liveClipboardSync || !SyncForegroundService.isClipboardCaptureEnabled(this@MainActivity))
+    ) {
+      return
+    }
     if (text.isNullOrBlank()) return
     if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) return
 
@@ -783,7 +816,7 @@ class MainActivity : TauriActivity() {
     }
 
     /**
-     * Drain Share Sheet deliveries, files and text alike.
+     * Drain Share Sheet deliveries.
      *
      * The queue is cleared on read: the TypeScript bridge drains it on mount,
      * on the native event, and on every return to the foreground, so an item
@@ -792,7 +825,6 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun consumePendingShare(): String {
       val files = JSONArray()
-      val text: String
       synchronized(pendingLock) {
         val iterator = pendingSharedFiles.iterator()
         while (iterator.hasNext()) {
@@ -808,10 +840,8 @@ class MainActivity : TauriActivity() {
           }
           iterator.remove()
         }
-        text = pendingSharedText.toString().trim()
-        pendingSharedText.setLength(0)
       }
-      return JSONObject().put("files", files).put("text", text).toString()
+      return JSONObject().put("files", files).toString()
     }
 
     /** Drain files that arrived through the Android Share Sheet (legacy API). */
@@ -991,7 +1021,141 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun syncClipboardNow() {
       runOnUiThread {
-        if (liveClipboardSync) forwardClipboardText(readClipboardText())
+        if (
+          liveClipboardSync &&
+            SyncForegroundService.isClipboardCaptureEnabled(this@MainActivity)
+        ) {
+          forwardClipboardText(readClipboardText())
+        }
+      }
+    }
+
+    /** Mirror the persisted sync switches into the native service. */
+    @JavascriptInterface
+    fun setSyncFeaturePreferences(notificationsEnabled: Boolean, clipboardEnabled: Boolean) {
+      SyncForegroundService.setFeaturePreferences(
+        this@MainActivity,
+        notificationsEnabled,
+        clipboardEnabled,
+      )
+    }
+
+    /** Retry any queued notifications/clipboard from before Rust attached. */
+    @JavascriptInterface
+    fun flushPendingSyncQueue() {
+      runOnUiThread { PendingSyncQueue.flush(this@MainActivity) }
+    }
+
+    /** Start/refresh the always-on background sync foreground service. */
+    @JavascriptInterface
+    fun startSyncService() {
+      runOnUiThread { SyncForegroundService.start(this@MainActivity) }
+    }
+
+    @JavascriptInterface
+    fun stopSyncService() {
+      SyncForegroundService.stop(this@MainActivity)
+    }
+
+    @JavascriptInterface
+    fun isSyncServiceRunning(): Boolean = SyncForegroundService.running
+
+    @JavascriptInterface
+    fun isSyncPaused(): Boolean = SyncForegroundService.isPaused(this@MainActivity)
+
+    @JavascriptInterface
+    fun setSyncPaused(paused: Boolean) {
+      SyncForegroundService.setPaused(this@MainActivity, paused)
+    }
+
+    /** Read and clear a "Turn off sync" issued from the ongoing notification. */
+    @JavascriptInterface
+    fun consumePendingSyncDisable(): Boolean =
+      SyncForegroundService.consumePendingDisable(this@MainActivity)
+
+    /** Whether Android will show OpenDrop's notifications (and FGS notice). */
+    @JavascriptInterface
+    fun isPostNotificationsEnabled(): Boolean {
+      return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          ContextCompat.checkSelfPermission(
+            this@MainActivity,
+            Manifest.permission.POST_NOTIFICATIONS,
+          ) == PackageManager.PERMISSION_GRANTED
+        } else {
+          NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()
+        }
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not read notification permission", err)
+        false
+      }
+    }
+
+    /** Show Android's runtime notification permission dialog. */
+    @JavascriptInterface
+    fun requestPostNotificationsPermission() {
+      runOnUiThread { requestNotificationPermissionIfNeeded() }
+    }
+
+    /** Open the system app-notification settings page. */
+    @JavascriptInterface
+    fun openAppNotificationSettings() {
+      runOnUiThread {
+        try {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startActivity(
+              Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, this@MainActivity.packageName)
+              },
+            )
+          } else {
+            openAppDetailsSettings()
+          }
+        } catch (err: Exception) {
+          Log.w(TAG, "Could not open notification settings", err)
+          openAppDetailsSettings()
+        }
+      }
+    }
+
+    /** Whether OpenDrop is exempt from Android battery optimization. */
+    @JavascriptInterface
+    fun isIgnoringBatteryOptimizations(): Boolean {
+      return try {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        power?.isIgnoringBatteryOptimizations(this@MainActivity.packageName) ?: true
+      } catch (err: Exception) {
+        Log.w(TAG, "Could not read battery optimization state", err)
+        false
+      }
+    }
+
+    /** Open the system battery-optimization list so OpenDrop can be unrestricted. */
+    @JavascriptInterface
+    fun openBatteryOptimizationSettings() {
+      runOnUiThread {
+        try {
+          startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (err: Exception) {
+          Log.w(TAG, "Could not open battery optimization settings", err)
+          openAppDetailsSettings()
+        }
+      }
+    }
+
+    /** Open this app's system details page (OEM autostart guidance fallback). */
+    @JavascriptInterface
+    fun openAppDetailsSettings() {
+      runOnUiThread {
+        try {
+          startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+              data = Uri.fromParts("package", this@MainActivity.packageName, null)
+            },
+          )
+        } catch (err: Exception) {
+          Log.w(TAG, "Could not open app details settings", err)
+        }
       }
     }
 
@@ -1492,29 +1656,9 @@ class MainActivity : TauriActivity() {
     val action = intent?.action ?: return
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
 
-    val text = extractSharedText(intent)
-    if (!text.isNullOrBlank()) {
-      synchronized(pendingLock) {
-        if (pendingSharedText.isNotEmpty()) pendingSharedText.append('\n')
-        pendingSharedText.append(text.trim())
-      }
-    }
-
     val uris = extractSharedUris(intent)
     if (uris.isNotEmpty()) {
       copySharedUris(uris)
-    } else if (!text.isNullOrBlank()) {
-      // Text-only shares have nothing to copy; tell the webview right away.
-      dispatchShareEvent()
-    }
-  }
-
-  private fun extractSharedText(intent: Intent): String? {
-    return try {
-      intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-    } catch (err: Exception) {
-      Log.w(TAG, "Could not read shared text", err)
-      null
     }
   }
 
@@ -1731,7 +1875,13 @@ class MainActivity : TauriActivity() {
     return if (cleaned.isBlank()) "file" else cleaned
   }
 
-  private companion object {
+  companion object {
+    /** True while an OpenDrop activity is resumed; used to choose between the
+     *  WebView path and headless Rust delivery. */
+    @Volatile
+    var visible: Boolean = false
+
+    const val SENSITIVE_CLIP_EXTRA = "android.content.extra.IS_SENSITIVE"
     const val TAG = "OpenDropAndroid"
     const val CAMERA_PERMISSION_REQUEST = 4107
     const val LEGACY_WRITE_PERMISSION_REQUEST = 4108

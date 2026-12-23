@@ -70,8 +70,8 @@ impl Storage {
         let peers_path = data_dir.join(PEERS_FILE);
         let paired_peers = match read_json::<Vec<PeerDevice>>(&peers_path).await {
             // Trust is per record: `upsert_peer_metadata` also writes peers
-            // that were merely seen (an offer or snippet sender), and those
-            // must never become trusted just because the app restarted.
+            // that were merely seen, and those must never become trusted just
+            // because the app restarted.
             Ok(Some(peers)) => peers
                 .into_iter()
                 .map(|mut peer| {
@@ -521,7 +521,6 @@ mod tests {
             total_size: 1,
             saved_path: None,
             saved_paths: Vec::new(),
-            preview: None,
             status: "completed".into(),
             timestamp: index as u64,
         }

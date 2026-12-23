@@ -64,8 +64,8 @@ use crate::{
     discovery,
     models::{
         AppSettings, ClipboardDirection, ClipboardEntry, ClipboardSyncedEvent, Identity,
-        PairPendingEvent, PairRequestEvent, PeerDevice, PhoneNotification, TextSnippetEvent,
-        TransferItem, TransferOffer, TransferProgressEvent, TransferRecord, now_millis, os_name,
+        PairPendingEvent, PairRequestEvent, PeerDevice, PhoneNotification, TransferItem,
+        TransferOffer, TransferProgressEvent, TransferRecord, now_millis, os_name,
     },
     resume,
     storage::Storage,
@@ -75,9 +75,6 @@ use crate::{
 pub const CONTROL_ALPN: &[u8] = b"/opendrop/control/1";
 
 const MAX_CONTROL_FRAME: usize = 8 * 1024 * 1024;
-/// Text/clipboard snippets are small by nature; keep the control frame budget
-/// available for legitimate traffic instead of letting one peer fill it.
-const MAX_SNIPPET_BYTES: usize = 64 * 1024;
 /// Opt-in live clipboard sync accepts larger payloads (a pasted document can
 /// be a few hundred kilobytes) but still refuses anything that would bloat
 /// every control frame. Values above this are simply skipped.
@@ -90,18 +87,29 @@ const CLIPBOARD_LOG_LIMIT: usize = 40;
 /// short enough that a user deliberately copying the same text again is still
 /// treated as a local change.
 const REMOTE_CLIPBOARD_ECHO_WINDOW: Duration = Duration::from_secs(15);
-/// How long a sender waits for the receiver's acknowledgement.
-const SNIPPET_ACK_TIMEOUT: Duration = Duration::from_secs(5);
-/// Snippets are labelled this way in transfer history.
-const SNIPPET_LABEL: &str = "Text snippet";
-const SNIPPET_PREVIEW_CHARS: usize = 160;
+/// How long a sync sender waits for the receiver's acknowledgement.
+const SYNC_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the desktop clipboard is polled for changes while live sync is
 /// enabled and the app is active. Fast enough to feel immediate, cheap enough
 /// that an idle poll is invisible in battery/CPU use.
 #[cfg(not(target_os = "android"))]
 const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(800);
-/// Newest mirrored phone notifications kept in memory for the Receive feed.
+/// Newest mirrored phone notifications kept (and persisted) for the Activity
+/// feed.
 const PHONE_NOTIFICATION_LIMIT: usize = 100;
+/// Version gate for the persisted Activity feed and notification outbox.
+const PERSISTED_SYNC_FILE_VERSION: u32 = 1;
+/// Outbound notification retries stay bounded in both count and age. A phone
+/// that is offline for a day does not replay ancient notifications forever.
+const NOTIFICATION_OUTBOX_LIMIT: usize = 100;
+const NOTIFICATION_OUTBOX_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
+const NOTIFICATION_RETRY_BASE_MS: u64 = 5_000;
+const NOTIFICATION_RETRY_MAX_MS: u64 = 5 * 60 * 1_000;
+/// Inbound clipboard text received on Android while the WebView is not
+/// foregrounded is queued for a short bounded window so the next focus can
+/// apply it without leaving secrets on disk indefinitely.
+const ANDROID_CLIPBOARD_PENDING_LIMIT: usize = 4;
+const ANDROID_CLIPBOARD_PENDING_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 /// Per-field caps for mirrored notifications. A notification payload is much
 /// smaller than a control frame, and truncating keeps a pathological app from
 /// bloating every fan-out.
@@ -192,6 +200,44 @@ impl AppliedRemoteClip {
     }
 }
 
+/// One outbound notification still waiting for one or more paired peers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct QueuedNotification {
+    notification: PhoneNotification,
+    pending_peers: Vec<String>,
+    attempts: u32,
+    next_attempt_at: u64,
+    created_at: u64,
+}
+
+/// Versioned on-disk Activity feed.
+#[derive(Debug, Serialize, Deserialize)]
+struct PhoneNotificationFile {
+    version: u32,
+    entries: Vec<PhoneNotification>,
+}
+
+/// Versioned on-disk notification outbox.
+#[derive(Debug, Serialize, Deserialize)]
+struct NotificationOutboxFile {
+    version: u32,
+    entries: Vec<QueuedNotification>,
+}
+
+/// Clipboard text received for this Android device that still needs applying.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingAndroidClipboard {
+    text: String,
+    timestamp: u64,
+}
+
+/// Versioned on-disk Android inbound clipboard queue.
+#[derive(Debug, Serialize, Deserialize)]
+struct PendingAndroidClipboardFile {
+    version: u32,
+    entries: Vec<PendingAndroidClipboard>,
+}
+
 /// Shared state injected into Tauri commands and the control protocol handler.
 pub struct AppState {
     pub app: AppHandle,
@@ -216,6 +262,8 @@ pub struct AppState {
     /// Normally the fixed manual-connect port; an ephemeral fallback when that
     /// port is already taken.
     pub probe_port: u16,
+    /// Live outcome of the asynchronous mDNS and UDP-beacon listeners.
+    pub discovery: discovery::DiscoveryStatus,
     router: OnceLock<Router>,
     pending_offers: Mutex<HashMap<String, PendingOffer>>,
     /// Inbound pairing requests awaiting the local user's explicit approval.
@@ -251,12 +299,25 @@ pub struct AppState {
     live_clipboard: AtomicBool,
     /// Whether live captures also go to discovered (not just paired) peers.
     clipboard_all_peers: AtomicBool,
-    /// Desktop watcher activity. The frontend reports visibility so an app in
-    /// the background does not read the clipboard every 800 ms.
-    clipboard_active: AtomicBool,
     /// Mirrored phone notifications, newest first, capped at
-    /// [`PHONE_NOTIFICATION_LIMIT`].
+    /// [`PHONE_NOTIFICATION_LIMIT`]. Persisted so the Activity feed survives
+    /// closing the app or destroying the Android activity.
     phone_notifications: Mutex<VecDeque<PhoneNotification>>,
+    phone_notifications_path: PathBuf,
+    /// Serialises feed mutations and durable writes. Synchronous because the
+    /// feed must survive an immediate quit/process death after a notification.
+    phone_notifications_write: Mutex<()>,
+    /// Durable store-and-forward queue for notifications headed to paired
+    /// devices, with per-peer acknowledgement and retry backoff.
+    notification_outbox: Mutex<VecDeque<QueuedNotification>>,
+    notification_outbox_path: PathBuf,
+    notification_outbox_write: Mutex<()>,
+    notification_inflight: Mutex<HashSet<(String, String)>>,
+    notification_outbox_wake: Notify,
+    /// Inbound clipboard text waiting to be applied on Android when the
+    /// WebView was not foregrounded.
+    android_clipboard_pending: Mutex<VecDeque<PendingAndroidClipboard>>,
+    android_clipboard_pending_path: PathBuf,
     /// Wakes the desktop clipboard watcher when settings change. The watcher
     /// parks on this while clipboard sync is off, so an idle app does not read
     /// the clipboard or clone the settings object every tick.
@@ -423,6 +484,7 @@ impl AppState {
             u64::from(saved.clipboard_history_ttl_hours),
         )
         .await;
+        crate::set_background_sync_active(saved.notification_sync || saved.clipboard_sync);
         Ok(saved)
     }
 
@@ -544,18 +606,12 @@ impl AppState {
         }
     }
 
-    /// Report whether the app is foregrounded. Desktop polling only reads the
-    /// clipboard while this is true; Android's listener is driven by the
-    /// WebView visibility side of the bridge instead.
+    /// Kept for older frontends that still report visibility. Background
+    /// clipboard sync no longer pauses when the window is hidden, so the
+    /// watcher ignores this flag; the setter remains for IPC compatibility.
     pub fn set_clipboard_active(&self, active: bool) {
-        self.clipboard_active.store(active, Ordering::Relaxed);
+        let _ = active;
         self.clipboard_wake.notify_one();
-    }
-
-    /// Desktop-only: consulted by the polling watcher.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
-    pub fn clipboard_active(&self) -> bool {
-        self.clipboard_active.load(Ordering::Relaxed)
     }
 
     /// Remember the digest of a clip received from a peer and written to the
@@ -737,19 +793,36 @@ impl AppState {
     }
 
     /// Adopt a mirrored notification, replacing an earlier post with the same
-    /// id and keeping the newest [`PHONE_NOTIFICATION_LIMIT`] entries.
-    pub fn push_phone_notification(&self, notification: PhoneNotification) {
-        match self.phone_notifications.lock() {
+    /// id and keeping the newest [`PHONE_NOTIFICATION_LIMIT`] entries. Every
+    /// change is written synchronously so the Activity feed survives a restart
+    /// or immediate process death.
+    pub fn record_phone_notification(&self, notification: PhoneNotification) {
+        let Ok(_guard) = self.phone_notifications_write.lock() else {
+            eprintln!("opendrop: notification feed write lock is poisoned");
+            return;
+        };
+        let entries = match self.phone_notifications.lock() {
             Ok(mut feed) => {
                 feed.retain(|existing| existing.id != notification.id);
                 feed.push_front(notification);
                 feed.truncate(PHONE_NOTIFICATION_LIMIT);
+                feed.iter().cloned().collect::<Vec<_>>()
             }
-            Err(_) => eprintln!("opendrop: notification feed is poisoned"),
+            Err(_) => {
+                eprintln!("opendrop: notification feed is poisoned");
+                return;
+            }
+        };
+        let file = PhoneNotificationFile {
+            version: PERSISTED_SYNC_FILE_VERSION,
+            entries,
+        };
+        if let Err(err) = write_private_json(&self.phone_notifications_path, &file) {
+            eprintln!("opendrop: could not persist notification feed: {err:#}");
         }
     }
 
-    /// Newest-first snapshot for the Receive feed.
+    /// Newest-first snapshot for the Activity feed.
     pub fn phone_notifications(&self) -> Vec<PhoneNotification> {
         self.phone_notifications
             .lock()
@@ -757,10 +830,340 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    pub fn clear_phone_notifications(&self) {
-        match self.phone_notifications.lock() {
-            Ok(mut feed) => feed.clear(),
-            Err(_) => eprintln!("opendrop: notification feed is poisoned"),
+    /// Replace the feed with a persisted snapshot, used once at startup.
+    fn restore_phone_notifications(&self, entries: Vec<PhoneNotification>) {
+        if let Ok(mut feed) = self.phone_notifications.lock() {
+            feed.clear();
+            feed.extend(entries.into_iter().take(PHONE_NOTIFICATION_LIMIT));
+        }
+    }
+
+    /// Remove a notification the phone dismissed, refreshing the persisted
+    /// Activity feed so it stays gone after a restart.
+    #[cfg(target_os = "android")]
+    pub fn dismiss_phone_notification(&self, id: &str) {
+        let Ok(_guard) = self.phone_notifications_write.lock() else {
+            return;
+        };
+        let entries = match self.phone_notifications.lock() {
+            Ok(mut feed) => {
+                let before = feed.len();
+                feed.retain(|entry| entry.id != id);
+                if before == feed.len() {
+                    return;
+                }
+                feed.iter().cloned().collect::<Vec<_>>()
+            }
+            Err(_) => return,
+        };
+        let file = PhoneNotificationFile {
+            version: PERSISTED_SYNC_FILE_VERSION,
+            entries,
+        };
+        if let Err(err) = write_private_json(&self.phone_notifications_path, &file) {
+            eprintln!("opendrop: could not persist dismissed notification: {err:#}");
+        }
+    }
+
+    /// Forget every mirrored notification: the in-memory feed and the file on
+    /// disk.
+    pub async fn clear_phone_notifications(&self) -> Result<()> {
+        let guard = self
+            .phone_notifications_write
+            .lock()
+            .map_err(|_| anyhow!("notification feed write lock is poisoned"))?;
+        if let Ok(mut feed) = self.phone_notifications.lock() {
+            feed.clear();
+        }
+        remove_json_file(&self.phone_notifications_path)?;
+        drop(guard);
+        let _ = self.app.emit("phone-notifications-cleared", ());
+        Ok(())
+    }
+
+    /// Replace the outbox with a persisted snapshot at startup.
+    fn restore_notification_outbox(&self, entries: Vec<QueuedNotification>) {
+        if let Ok(mut outbox) = self.notification_outbox.lock() {
+            outbox.clear();
+            outbox.extend(entries.into_iter().take(NOTIFICATION_OUTBOX_LIMIT));
+        }
+    }
+
+    /// Write the current outbox snapshot. Callers hold `notification_outbox_write`.
+    fn persist_notification_outbox_locked(&self) {
+        let entries: Vec<_> = self
+            .notification_outbox
+            .lock()
+            .map(|outbox| outbox.iter().cloned().collect())
+            .unwrap_or_default();
+        if entries.is_empty() {
+            if let Err(err) = remove_json_file(&self.notification_outbox_path) {
+                eprintln!("opendrop: could not remove the notification outbox: {err:#}");
+            }
+            return;
+        }
+        let file = NotificationOutboxFile {
+            version: PERSISTED_SYNC_FILE_VERSION,
+            entries,
+        };
+        if let Err(err) = write_private_json(&self.notification_outbox_path, &file) {
+            eprintln!("opendrop: could not persist notification outbox: {err:#}");
+        }
+    }
+
+    /// Add one notification to the durable outbox for every currently paired
+    /// peer. Returns how many peer deliveries were queued.
+    pub async fn enqueue_outbound_notification(&self, notification: PhoneNotification) -> usize {
+        let peers: Vec<String> = self
+            .storage
+            .paired_peers()
+            .await
+            .into_iter()
+            .filter(|peer| peer.is_paired)
+            .map(|peer| peer.endpoint_id)
+            .filter(|id| id != &self.endpoint_id().to_string())
+            .collect();
+        if peers.is_empty() {
+            return 0;
+        }
+
+        let now = now_millis();
+        let Ok(write_guard) = self.notification_outbox_write.lock() else {
+            return 0;
+        };
+        let queued = {
+            let Ok(mut outbox) = self.notification_outbox.lock() else {
+                return 0;
+            };
+            if let Some(existing) = outbox
+                .iter_mut()
+                .find(|entry| entry.notification.id == notification.id)
+            {
+                existing.notification = notification;
+                for peer in peers {
+                    if !existing.pending_peers.contains(&peer) {
+                        existing.pending_peers.push(peer);
+                    }
+                }
+                existing.next_attempt_at = now;
+                existing.pending_peers.len()
+            } else {
+                let count = peers.len();
+                outbox.push_back(QueuedNotification {
+                    notification,
+                    pending_peers: peers,
+                    attempts: 0,
+                    next_attempt_at: now,
+                    created_at: now,
+                });
+                prune_notification_outbox(&mut outbox, now);
+                count
+            }
+        };
+        self.persist_notification_outbox_locked();
+        drop(write_guard);
+        self.notification_outbox_wake.notify_one();
+        queued
+    }
+
+    /// Remove stale entries and announce that the outbox changed.
+    fn finish_notification_delivery(&self, notification_id: &str, peer_id: &str, ok: bool) {
+        let now = now_millis();
+        {
+            let Ok(mut inflight) = self.notification_inflight.lock() else {
+                return;
+            };
+            if !inflight.remove(&(notification_id.to_string(), peer_id.to_string())) {
+                return;
+            }
+        }
+        let Ok(write_guard) = self.notification_outbox_write.lock() else {
+            return;
+        };
+        {
+            let Ok(mut outbox) = self.notification_outbox.lock() else {
+                return;
+            };
+            let Some(entry) = outbox
+                .iter_mut()
+                .find(|entry| entry.notification.id == notification_id)
+            else {
+                return;
+            };
+            if ok {
+                entry.pending_peers.retain(|peer| peer != peer_id);
+                entry.attempts = 0;
+                entry.next_attempt_at = now;
+                if entry.pending_peers.is_empty() {
+                    let id = entry.notification.id.clone();
+                    outbox.retain(|item| item.notification.id != id);
+                }
+            } else {
+                entry.attempts = entry.attempts.saturating_add(1);
+                entry.next_attempt_at =
+                    now.saturating_add(notification_retry_delay(entry.attempts));
+            }
+            prune_notification_outbox(&mut outbox, now);
+        }
+        self.persist_notification_outbox_locked();
+        drop(write_guard);
+        self.notification_outbox_wake.notify_one();
+    }
+
+    /// Spawn delivery attempts for every due notification/peer pair.
+    pub fn dispatch_due_notifications(self: &Arc<Self>) {
+        let now = now_millis();
+        let mut tasks: Vec<(PhoneNotification, String)> = Vec::new();
+        let pruned = {
+            let Ok(mut outbox) = self.notification_outbox.lock() else {
+                return;
+            };
+            let before = outbox.len();
+            prune_notification_outbox(&mut outbox, now);
+            let mut inflight = match self.notification_inflight.lock() {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
+            for entry in outbox.iter().filter(|entry| entry.next_attempt_at <= now) {
+                for peer in &entry.pending_peers {
+                    let key = (entry.notification.id.clone(), peer.clone());
+                    if inflight.insert(key) {
+                        tasks.push((entry.notification.clone(), peer.clone()));
+                    }
+                }
+            }
+            outbox.len() != before
+        };
+        if pruned && let Ok(_write_guard) = self.notification_outbox_write.lock() {
+            self.persist_notification_outbox_locked();
+        }
+
+        for (notification, peer) in tasks {
+            let state = self.clone();
+            tauri::async_runtime::spawn(async move {
+                let id = notification.id.clone();
+                let result = match peer.parse::<EndpointId>() {
+                    Ok(remote) => {
+                        send_control_message(
+                            &state,
+                            remote,
+                            &ControlMessage::PhoneNotification { notification },
+                        )
+                        .await
+                    }
+                    Err(err) => Err(anyhow!("invalid paired endpoint id: {err}")),
+                };
+                if let Err(err) = &result {
+                    eprintln!("opendrop: notification sync to {peer} failed: {err:#}");
+                }
+                state.finish_notification_delivery(&id, &peer, result.is_ok());
+            });
+        }
+    }
+
+    /// Persist the inbound clipboard queue for Android. An empty queue removes
+    /// the file so clipboard text does not linger on disk after it is applied.
+    fn write_android_clipboard_pending(&self) {
+        let entries: Vec<_> = self
+            .android_clipboard_pending
+            .lock()
+            .map(|queue| queue.iter().cloned().collect())
+            .unwrap_or_default();
+        if entries.is_empty() {
+            if let Err(err) = remove_json_file(&self.android_clipboard_pending_path) {
+                eprintln!("opendrop: could not remove pending clipboard: {err:#}");
+            }
+            return;
+        }
+        let file = PendingAndroidClipboardFile {
+            version: PERSISTED_SYNC_FILE_VERSION,
+            entries,
+        };
+        if let Err(err) = write_private_json(&self.android_clipboard_pending_path, &file) {
+            eprintln!("opendrop: could not persist pending clipboard: {err:#}");
+        }
+    }
+
+    /// Queue inbound clipboard text for Android focus-time application.
+    #[cfg(target_os = "android")]
+    pub fn queue_android_clipboard(&self, text: &str) {
+        if !clipboard_payload_ok(text) {
+            return;
+        }
+        let now = now_millis();
+        let queued = match self.android_clipboard_pending.lock() {
+            Ok(mut queue) => {
+                queue.retain(|entry| entry.timestamp + ANDROID_CLIPBOARD_PENDING_TTL_MS >= now);
+                if queue.front().is_some_and(|entry| entry.text == text) {
+                    if let Some(entry) = queue.front_mut() {
+                        entry.timestamp = now;
+                    }
+                } else {
+                    queue.push_front(PendingAndroidClipboard {
+                        text: text.to_string(),
+                        timestamp: now,
+                    });
+                    queue.truncate(ANDROID_CLIPBOARD_PENDING_LIMIT);
+                }
+                true
+            }
+            Err(_) => false,
+        };
+        if queued {
+            self.write_android_clipboard_pending();
+        }
+    }
+
+    /// Newest-first snapshot of queued Android clipboard text.
+    pub fn pending_android_clipboard(&self) -> Vec<String> {
+        let now = now_millis();
+        let mut changed = false;
+        let texts = match self.android_clipboard_pending.lock() {
+            Ok(mut queue) => {
+                let before = queue.len();
+                queue.retain(|entry| entry.timestamp + ANDROID_CLIPBOARD_PENDING_TTL_MS >= now);
+                changed = before != queue.len();
+                queue.iter().map(|entry| entry.text.clone()).collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        if changed {
+            self.write_android_clipboard_pending();
+        }
+        texts
+    }
+
+    /// Remove every queued copy of `text`, called after the WebView applied a
+    /// live `remote-clipboard-sync` event.
+    pub fn ack_pending_android_clipboard(&self, text: &str) {
+        let changed = match self.android_clipboard_pending.lock() {
+            Ok(mut queue) => {
+                let before = queue.len();
+                queue.retain(|entry| entry.text != text);
+                before != queue.len()
+            }
+            Err(_) => false,
+        };
+        if changed {
+            self.write_android_clipboard_pending();
+        }
+    }
+
+    /// Apply and clear the newest queued clipboard value.
+    pub fn take_pending_android_clipboard(&self) -> Vec<String> {
+        let texts = self.pending_android_clipboard();
+        if let Ok(mut queue) = self.android_clipboard_pending.lock() {
+            queue.clear();
+        }
+        self.write_android_clipboard_pending();
+        texts
+    }
+
+    /// Replace the queued clipboard snapshot at startup.
+    fn restore_pending_android_clipboard(&self, entries: Vec<PendingAndroidClipboard>) {
+        if let Ok(mut queue) = self.android_clipboard_pending.lock() {
+            queue.clear();
+            queue.extend(entries.into_iter().take(ANDROID_CLIPBOARD_PENDING_LIMIT));
         }
     }
 
@@ -960,7 +1363,6 @@ impl AppState {
                 total_size: active.total_size,
                 saved_path: None,
                 saved_paths: Vec::new(),
-                preview: None,
                 status: "cancelled".into(),
                 timestamp: now_millis(),
             },
@@ -1074,6 +1476,9 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         .with_context(|| format!("opening blob store at {}", cache_dir.display()))?;
     let store: Store = fs_store.into();
     let clipboard_history_path = data_dir.join("clipboard-history.json");
+    let phone_notifications_path = data_dir.join("phone-notifications.json");
+    let notification_outbox_path = data_dir.join("notification-outbox.json");
+    let android_clipboard_pending_path = data_dir.join("android-clipboard-pending.json");
 
     // Bind the manual-connect probe before the state exists so the advertised
     // address in the UI always points at a live listener.
@@ -1090,6 +1495,7 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         lan_peers: RwLock::new(HashMap::new()),
         manual_peers: RwLock::new(HashMap::new()),
         probe_port,
+        discovery: discovery::DiscoveryStatus::new(),
         router: OnceLock::new(),
         pending_offers: Mutex::new(HashMap::new()),
         pending_pairs: Mutex::new(HashMap::new()),
@@ -1104,8 +1510,16 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         // localStorage preference and calls `set_live_clipboard_sync`.
         live_clipboard: AtomicBool::new(false),
         clipboard_all_peers: AtomicBool::new(false),
-        clipboard_active: AtomicBool::new(true),
         phone_notifications: Mutex::new(VecDeque::new()),
+        phone_notifications_path,
+        phone_notifications_write: Mutex::new(()),
+        notification_outbox: Mutex::new(VecDeque::new()),
+        notification_outbox_path,
+        notification_outbox_write: Mutex::new(()),
+        notification_inflight: Mutex::new(HashSet::new()),
+        notification_outbox_wake: Notify::new(),
+        android_clipboard_pending: Mutex::new(VecDeque::new()),
+        android_clipboard_pending_path,
         clipboard_wake: Notify::new(),
         clipboard_log: Mutex::new(VecDeque::new()),
         clipboard_history_path,
@@ -1145,6 +1559,29 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
     #[cfg(not(target_os = "android"))]
     spawn_clipboard_watcher(state.clone());
 
+    // Restore the persisted Activity feed, durable notification outbox and any
+    // clipboard text that arrived on Android while the WebView was gone.
+    let saved_feed = read_phone_notifications_file(&state.phone_notifications_path);
+    state.restore_phone_notifications(saved_feed);
+    let saved_outbox = read_notification_outbox_file(&state.notification_outbox_path, now_millis());
+    state.restore_notification_outbox(saved_outbox);
+    let saved_pending_clips =
+        read_pending_android_clipboard_file(&state.android_clipboard_pending_path, now_millis());
+    state.restore_pending_android_clipboard(saved_pending_clips);
+    // Rewrite both queues once so expired entries loaded from disk are purged
+    // immediately (and empty outbox/pending-clipboard files are removed).
+    if state.notification_outbox_path.exists()
+        && let Ok(_guard) = state.notification_outbox_write.lock()
+    {
+        state.persist_notification_outbox_locked();
+    }
+    if state.android_clipboard_pending_path.exists() {
+        state.write_android_clipboard_pending();
+    }
+    spawn_notification_outbox(state.clone());
+    #[cfg(target_os = "android")]
+    crate::android_bridge::attach_app_state(&state);
+
     // Opt-in clipboard history: restore the last snapshot, drop entries past
     // the retention window, or remove a file left behind after the setting was
     // switched off (or never enabled).
@@ -1163,12 +1600,14 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         let _ = remove_clipboard_file(&state.clipboard_history_path);
     }
     spawn_clipboard_expiry(state.clone());
+    crate::set_background_sync_active(settings.notification_sync || settings.clipboard_sync);
 
     Ok(state)
 }
 
 /// Best-effort graceful shutdown, called on application exit.
 pub async fn shutdown(state: &AppState) {
+    crate::set_background_sync_active(false);
     if let Some(router) = state.router.get() {
         let _ = router.shutdown().await;
     }
@@ -1215,15 +1654,6 @@ enum ControlMessage {
     TransferFailed {
         transfer_id: String,
         error: String,
-    },
-    /// A small text/clipboard payload. Snippets ride the encrypted control
-    /// stream instead of the blob store because they are tiny and ephemeral.
-    TextSnippet {
-        snippet_id: String,
-        sender_id: String,
-        sender_name: String,
-        text: String,
-        is_secret: bool,
     },
     /// A clipboard value pushed automatically between paired devices.
     ClipboardSync {
@@ -1405,109 +1835,6 @@ impl ControlHandler {
             ControlMessage::Offer { offer } => {
                 self.handle_offer(connection.clone(), send, offer).await?;
             }
-            ControlMessage::TextSnippet {
-                snippet_id,
-                sender_id,
-                sender_name,
-                text,
-                is_secret,
-            } => {
-                // Authenticate the payload: the advertised sender must be the
-                // endpoint that actually terminated this QUIC connection.
-                let claimed: EndpointId = sender_id
-                    .parse()
-                    .context("text snippet carried an invalid sender id")?;
-                if claimed != remote {
-                    bail!("text snippet sender id does not match the authenticated peer");
-                }
-                if text.trim().is_empty() {
-                    bail!("peer sent an empty text snippet");
-                }
-                if text.len() > MAX_SNIPPET_BYTES {
-                    bail!("peer sent a text snippet larger than the limit");
-                }
-
-                // Snippets are rendered immediately and persisted to history,
-                // so unlike file offers they must never come from an untrusted
-                // endpoint that merely knows this device's address.
-                let paired = self.state.storage.is_paired(&sender_id).await;
-                if let Err(err) = ensure_paired_for_snippet(paired, &sender_id) {
-                    let _ = write_message(
-                        &mut send,
-                        &ControlMessage::TransferFailed {
-                            transfer_id: snippet_id.clone(),
-                            error: err.to_string(),
-                        },
-                    )
-                    .await;
-                    let _ = send.finish();
-                    return Ok(());
-                }
-
-                if !sender_name.trim().is_empty() {
-                    if let Err(err) = self
-                        .state
-                        .storage
-                        .upsert_peer_metadata(&sender_id, &sender_name, "")
-                        .await
-                    {
-                        eprintln!("opendrop: failed to persist snippet sender metadata: {err:#}");
-                    }
-                    self.state.broadcast_peers().await;
-                }
-
-                let display_name = if sender_name.trim().is_empty() {
-                    peer_display_name(&self.state, remote).await
-                } else {
-                    sender_name.trim().chars().take(64).collect()
-                };
-                let size = text.len() as u64;
-                let preview = snippet_preview(&text, is_secret);
-
-                let _ = self.state.app.emit(
-                    "incoming-text-snippet",
-                    TextSnippetEvent {
-                        snippet_id: snippet_id.clone(),
-                        sender_id: sender_id.clone(),
-                        sender_name: display_name.clone(),
-                        text,
-                        is_secret,
-                        timestamp: now_millis(),
-                    },
-                );
-                // A window hidden in the tray must surface the snippet now.
-                crate::reveal_window(&self.state.app);
-
-                record_transfer(
-                    &self.state,
-                    TransferRecord {
-                        transfer_id: snippet_id.clone(),
-                        direction: "receive".into(),
-                        peer_name: display_name,
-                        items: vec![TransferItem {
-                            relative_path: SNIPPET_LABEL.into(),
-                            size,
-                        }],
-                        total_size: size,
-                        saved_path: None,
-                        saved_paths: Vec::new(),
-                        preview,
-                        status: "completed".into(),
-                        timestamp: now_millis(),
-                    },
-                )
-                .await;
-
-                // Acknowledge so the sender can report success confidently.
-                let _ = write_message(
-                    &mut send,
-                    &ControlMessage::TransferComplete {
-                        transfer_id: snippet_id,
-                    },
-                )
-                .await;
-                let _ = send.finish();
-            }
             ControlMessage::ClipboardSync {
                 clip_id,
                 text,
@@ -1605,8 +1932,13 @@ impl ControlHandler {
                     .muted_notification_apps
                     .iter()
                     .any(|package| package == &notification.package_name);
-                if settings.notification_sync && !muted {
-                    self.state.push_phone_notification(notification.clone());
+                let notification = normalize_notification(notification);
+                let notification_id = notification.id.clone();
+                if settings.notification_sync
+                    && !muted
+                    && !(notification.title.is_empty() && notification.text.is_empty())
+                {
+                    self.state.record_phone_notification(notification.clone());
                     let _ = self
                         .state
                         .app
@@ -1616,7 +1948,7 @@ impl ControlHandler {
                 let _ = write_message(
                     &mut send,
                     &ControlMessage::TransferComplete {
-                        transfer_id: notification.id,
+                        transfer_id: notification_id,
                     },
                 )
                 .await;
@@ -1823,7 +2155,6 @@ impl ControlHandler {
                     total_size: offer.total_size,
                     saved_path: None,
                     saved_paths: Vec::new(),
-                    preview: None,
                     status: "declined".into(),
                     timestamp: now_millis(),
                 },
@@ -1867,7 +2198,6 @@ impl ControlHandler {
                             total_size: task_offer.total_size,
                             saved_path: saved.saved_path,
                             saved_paths: saved.saved_paths,
-                            preview: None,
                             status: "completed".into(),
                             timestamp: now_millis(),
                         },
@@ -1911,7 +2241,6 @@ impl ControlHandler {
                             total_size: task_offer.total_size,
                             saved_path: None,
                             saved_paths: Vec::new(),
-                            preview: None,
                             status: "failed".into(),
                             timestamp: now_millis(),
                         },
@@ -1988,7 +2317,6 @@ impl ControlHandler {
                     total_size: offer.total_size,
                     saved_path: None,
                     saved_paths: Vec::new(),
-                    preview: None,
                     status: "failed".into(),
                     timestamp: now_millis(),
                 },
@@ -2384,7 +2712,6 @@ fn message_name(message: &ControlMessage) -> &'static str {
         ControlMessage::TransferProgress { .. } => "transfer_progress",
         ControlMessage::TransferComplete { .. } => "transfer_complete",
         ControlMessage::TransferFailed { .. } => "transfer_failed",
-        ControlMessage::TextSnippet { .. } => "text_snippet",
         ControlMessage::ClipboardSync { .. } => "clipboard_sync",
         ControlMessage::PhoneNotification { .. } => "phone_notification",
     }
@@ -2600,7 +2927,6 @@ pub async fn send_transfer(
                     total_size: 0,
                     saved_path: None,
                     saved_paths: Vec::new(),
-                    preview: None,
                     status: "failed".into(),
                     timestamp: now_millis(),
                 },
@@ -2669,7 +2995,6 @@ pub async fn send_transfer(
                     total_size: offer.total_size,
                     saved_path: None,
                     saved_paths: Vec::new(),
-                    preview: None,
                     status: "failed".into(),
                     timestamp: now_millis(),
                 },
@@ -2842,7 +3167,6 @@ async fn send_offer_once(
                             total_size: offer.total_size,
                             saved_path: None,
                             saved_paths: Vec::new(),
-                            preview: None,
                             status: "declined".into(),
                             timestamp: now_millis(),
                         },
@@ -2928,7 +3252,6 @@ async fn send_offer_once(
                         total_size: offer.total_size,
                         saved_path: None,
                         saved_paths: Vec::new(),
-                        preview: None,
                         status: "completed".into(),
                         timestamp: now_millis(),
                     },
@@ -2953,7 +3276,6 @@ async fn send_offer_once(
                         total_size: offer.total_size,
                         saved_path: None,
                         saved_paths: Vec::new(),
-                        preview: None,
                         status: "failed".into(),
                         timestamp: now_millis(),
                     },
@@ -2969,116 +3291,6 @@ async fn send_offer_once(
             ),
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// Text snippets
-// ---------------------------------------------------------------------------
-
-/// Send a short text/clipboard payload over the encrypted control channel and
-/// persist it in transfer history. Returns the snippet id.
-pub async fn send_text_snippet(
-    state: Arc<AppState>,
-    remote: EndpointId,
-    text: String,
-    is_secret: bool,
-) -> Result<String> {
-    if text.trim().is_empty() {
-        bail!("nothing to send: the text is empty");
-    }
-    if text.len() > MAX_SNIPPET_BYTES {
-        bail!(
-            "text is larger than the {} KB limit",
-            MAX_SNIPPET_BYTES / 1024
-        );
-    }
-    if remote == state.endpoint_id() {
-        bail!("cannot send a snippet to this same device");
-    }
-
-    let identity = state.identity().await;
-    let peer_name = peer_display_name(&state, remote).await;
-    let snippet_id = new_transfer_id();
-
-    let connection = timeout(
-        CONNECT_TIMEOUT,
-        state.endpoint.connect(remote, CONTROL_ALPN),
-    )
-    .await
-    .context("snippet connection timed out")?
-    .context("connecting to peer")?;
-    let (mut send, mut recv) = connection
-        .open_bi()
-        .await
-        .context("opening snippet stream")?;
-
-    write_message(
-        &mut send,
-        &ControlMessage::TextSnippet {
-            snippet_id: snippet_id.clone(),
-            sender_id: identity.endpoint_id,
-            sender_name: identity.device_name,
-            text: text.clone(),
-            is_secret,
-        },
-    )
-    .await?;
-    let _ = send.finish();
-
-    // Delivery only counts as complete once the receiver acknowledges it. A
-    // rejection, a closed stream or a timeout is recorded as a failure instead
-    // of claiming the text arrived.
-    let failure: Option<String> = match timeout(
-        SNIPPET_ACK_TIMEOUT,
-        read_message::<ControlMessage>(&mut recv),
-    )
-    .await
-    {
-        Ok(Ok(ControlMessage::TransferComplete { transfer_id })) if transfer_id == snippet_id => {
-            None
-        }
-        Ok(Ok(ControlMessage::TransferFailed { error, .. })) => Some(error),
-        Ok(Ok(_)) => Some("peer sent an unexpected acknowledgement".to_string()),
-        Ok(Err(err)) => Some(format!(
-            "the peer closed the stream before acknowledging: {err:#}"
-        )),
-        Err(_) => Some("the peer did not acknowledge the text in time".to_string()),
-    };
-
-    if failure.is_none() {
-        connection.close(0u32.into(), b"snippet");
-    }
-
-    let size = text.len() as u64;
-    record_transfer(
-        &state,
-        TransferRecord {
-            transfer_id: snippet_id.clone(),
-            direction: "send".into(),
-            peer_name,
-            items: vec![TransferItem {
-                relative_path: SNIPPET_LABEL.into(),
-                size,
-            }],
-            total_size: size,
-            saved_path: None,
-            saved_paths: Vec::new(),
-            preview: snippet_preview(&text, is_secret),
-            status: if failure.is_some() {
-                "failed".into()
-            } else {
-                "completed".into()
-            },
-            timestamp: now_millis(),
-        },
-    )
-    .await;
-
-    if let Some(error) = failure {
-        bail!("{error}");
-    }
-
-    Ok(snippet_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -3208,11 +3420,132 @@ fn read_clipboard_file(path: &Path) -> Vec<ClipboardEntry> {
 
 /// Delete the persisted log, tolerating its absence.
 fn remove_clipboard_file(path: &Path) -> Result<()> {
+    remove_json_file(path)
+}
+
+/// Delete a persisted JSON file, tolerating its absence.
+fn remove_json_file(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err).with_context(|| format!("deleting {}", path.display())),
     }
+}
+
+/// Atomically write a private JSON snapshot (owner-only on Unix via a sibling
+/// temp file and rename). Shared by the notification feed, outbox and pending
+/// Android clipboard queue.
+fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let payload = serde_json::to_vec_pretty(value).context("serializing persisted state")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let temp = path.with_extension("json.tmp");
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temp)
+            .with_context(|| format!("opening {}", temp.display()))?;
+        file.write_all(&payload)
+            .with_context(|| format!("writing {}", temp.display()))?;
+    }
+    std::fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Read the persisted Activity feed, dropping entries whose normalized shape
+/// is unusable and capping at the current in-memory limit.
+fn read_phone_notifications_file(path: &Path) -> Vec<PhoneNotification> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(file) = serde_json::from_slice::<PhoneNotificationFile>(&bytes) else {
+        return Vec::new();
+    };
+    if file.version != PERSISTED_SYNC_FILE_VERSION {
+        return Vec::new();
+    }
+    file.entries
+        .into_iter()
+        .take(PHONE_NOTIFICATION_LIMIT)
+        .collect()
+}
+
+/// Read the persisted notification outbox, pruning expired entries.
+fn read_notification_outbox_file(path: &Path, now: u64) -> Vec<QueuedNotification> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(file) = serde_json::from_slice::<NotificationOutboxFile>(&bytes) else {
+        return Vec::new();
+    };
+    if file.version != PERSISTED_SYNC_FILE_VERSION {
+        return Vec::new();
+    }
+    let mut entries: VecDeque<QueuedNotification> = file.entries.into();
+    prune_notification_outbox(&mut entries, now);
+    entries.into_iter().collect()
+}
+
+/// Drop notifications past their retention window, with no pending peers, or
+/// beyond the bounded outbox size.
+fn prune_notification_outbox(outbox: &mut VecDeque<QueuedNotification>, now: u64) {
+    outbox.retain(|entry| {
+        !entry.pending_peers.is_empty()
+            && now.saturating_sub(entry.created_at) < NOTIFICATION_OUTBOX_TTL_MS
+    });
+    while outbox.len() > NOTIFICATION_OUTBOX_LIMIT {
+        outbox.pop_front();
+    }
+}
+
+/// Exponential retry delay for an outbound notification, capped so a phone
+/// that stays offline keeps retrying occasionally instead of hammering.
+fn notification_retry_delay(attempts: u32) -> u64 {
+    let shift = attempts.min(6);
+    let delay = NOTIFICATION_RETRY_BASE_MS.saturating_mul(1u64 << shift);
+    delay.min(NOTIFICATION_RETRY_MAX_MS)
+}
+
+/// Read queued Android clipboard text, pruning expired entries.
+fn read_pending_android_clipboard_file(path: &Path, now: u64) -> Vec<PendingAndroidClipboard> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(file) = serde_json::from_slice::<PendingAndroidClipboardFile>(&bytes) else {
+        return Vec::new();
+    };
+    if file.version != PERSISTED_SYNC_FILE_VERSION {
+        return Vec::new();
+    }
+    file.entries
+        .into_iter()
+        .filter(|entry| {
+            clipboard_payload_ok(&entry.text)
+                && now.saturating_sub(entry.timestamp) < ANDROID_CLIPBOARD_PENDING_TTL_MS
+        })
+        .take(ANDROID_CLIPBOARD_PENDING_LIMIT)
+        .collect()
+}
+
+/// Read the newest pending Android clipboard text directly from disk, used by
+/// the JNI notification action when no WebView is attached. Returns `None`
+/// when nothing valid is queued and clears only the newest entry's queue once
+/// consumed.
+#[cfg(target_os = "android")]
+pub fn take_pending_android_clipboard_file(data_dir: &Path) -> Option<String> {
+    let path = data_dir.join("android-clipboard-pending.json");
+    let now = now_millis();
+    let entries = read_pending_android_clipboard_file(&path, now);
+    let newest = entries.first()?.text.clone();
+    let _ = remove_json_file(&path);
+    Some(newest)
 }
 
 /// Record `hash` as the newest clipboard digest and report whether it differs
@@ -3249,7 +3582,13 @@ fn ensure_paired_for_sync(is_paired: bool, sender: &str) -> Result<()> {
 async fn write_local_clipboard(state: &AppState, text: &str) -> Result<()> {
     #[cfg(target_os = "android")]
     {
-        let _ = state.app.emit("remote-clipboard-sync", text.to_string());
+        // Always persist a bounded pending copy: the WebView may be hidden or
+        // destroyed, and Android only lets a focused app write the clipboard.
+        state.queue_android_clipboard(text);
+        if !crate::android_bridge::sync_paused() {
+            let _ = state.app.emit("remote-clipboard-sync", text.to_string());
+            crate::android_bridge::notify_clipboard_available();
+        }
         Ok(())
     }
     #[cfg(not(target_os = "android"))]
@@ -3264,10 +3603,68 @@ async fn write_local_clipboard(state: &AppState, text: &str) -> Result<()> {
     }
 }
 
+/// macOS password managers and apps that ask the OS to hide a pasteboard
+/// value mark it with a conventional pasteboard type. `arboard` only exposes
+/// the text, so inspect `NSPasteboard.types` first and skip those values.
+#[cfg(target_os = "macos")]
+fn clipboard_has_concealed_marker() -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    const MARKERS: &[&str] = &[
+        "org.nspasteboard.ConcealedType",
+        "org.nspasteboard.TransientType",
+        "org.nspasteboard.AutoGeneratedType",
+        "com.agilebits.onepassword",
+        "de.petermaurer.TransientPasteboardType",
+        "com.typeit4me.clipping",
+        "Pasteboard generator type",
+    ];
+
+    unsafe {
+        let Some(cls) = AnyClass::get(c"NSPasteboard") else {
+            return false;
+        };
+        let pasteboard: *mut AnyObject = msg_send![cls, generalPasteboard];
+        if pasteboard.is_null() {
+            return false;
+        }
+        let types: *mut AnyObject = msg_send![pasteboard, types];
+        if types.is_null() {
+            return false;
+        }
+        let count: usize = msg_send![types, count];
+        for index in 0..count {
+            let item: *mut AnyObject = msg_send![types, objectAtIndex: index];
+            if item.is_null() {
+                continue;
+            }
+            let utf8: *const std::os::raw::c_char = msg_send![item, UTF8String];
+            if utf8.is_null() {
+                continue;
+            }
+            if let Ok(name) = std::ffi::CStr::from_ptr(utf8).to_str()
+                && MARKERS
+                    .iter()
+                    .any(|marker| name.eq_ignore_ascii_case(marker))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Read plain text from the desktop clipboard, or `None` when it is empty,
-/// holds a non-text payload, or the platform refuses access.
+/// holds a non-text payload, is concealed/sensitive, or the platform refuses
+/// access.
 #[cfg(not(target_os = "android"))]
 fn read_system_clipboard_text(state: &AppState) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if clipboard_has_concealed_marker() {
+        return None;
+    }
+
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
     state.app.clipboard().read_text().ok()
@@ -3286,20 +3683,6 @@ fn clipboard_payload_ok(text: &str) -> bool {
 /// Empty, oversized and already-seen values are rejected. An accepted value's
 /// digest is recorded, so the next poll — and a peer echoing the same clip
 /// back — cannot announce it twice.
-///
-/// Only the unit tests still exercise the 64 KB snippet budget directly; the
-/// live watcher uses [`take_fresh_live_clipboard`] below.
-#[cfg(test)]
-fn take_fresh_clipboard(last: &mut Option<String>, text: &str) -> Option<String> {
-    if text.trim().is_empty() || text.len() > MAX_SNIPPET_BYTES {
-        return None;
-    }
-    let hash = sha256_hex(text);
-    note_clipboard_hash(last, &hash).then_some(hash)
-}
-
-/// Live clipboard variant of [`take_fresh_clipboard`], using the larger
-/// opt-in payload budget.
 fn take_fresh_live_clipboard(last: &mut Option<String>, text: &str) -> Option<String> {
     if !clipboard_payload_ok(text) {
         return None;
@@ -3308,8 +3691,9 @@ fn take_fresh_live_clipboard(last: &mut Option<String>, text: &str) -> Option<St
     note_clipboard_hash(last, &hash).then_some(hash)
 }
 
-/// Poll the desktop clipboard while live sync is enabled and the app is active,
-/// then fan each new value out to the selected peers.
+/// Poll the desktop clipboard while live sync is enabled, then fan each new
+/// value out to the selected peers. Polling continues while the window or app
+/// is hidden so clipboard history keeps syncing in the background.
 ///
 /// `arboard` exposes no cross-platform change notification, so a poll is the
 /// portable option. While live sync is off the task parks on `clipboard_wake`
@@ -3346,12 +3730,6 @@ fn spawn_clipboard_watcher(state: Arc<AppState>) {
 
             tokio::select! {
                 _ = ticker.tick() => {
-                    // The frontend reports visibility; a background window must
-                    // not read the clipboard every 800 ms.
-                    if !state.clipboard_active() {
-                        continue;
-                    }
-
                     let Some(text) = read_system_clipboard_text(&state) else {
                         continue;
                     };
@@ -3399,44 +3777,9 @@ async fn send_control_message(
     let _ = send.finish();
     // The payload already arrived; the acknowledgement only lets the peer
     // close cleanly, so a slow reader must not hold this task open.
-    let _ = timeout(
-        SNIPPET_ACK_TIMEOUT,
-        read_message::<ControlMessage>(&mut recv),
-    )
-    .await;
+    let _ = timeout(SYNC_ACK_TIMEOUT, read_message::<ControlMessage>(&mut recv)).await;
     connection.close(0u32.into(), b"sync");
     Ok(())
-}
-
-/// Fan `message` out to every paired peer over iroh. Each peer gets its own
-/// task so one unreachable device cannot delay the rest; failures are logged
-/// and otherwise ignored because sync is best-effort.
-async fn broadcast_to_paired(state: &Arc<AppState>, message: ControlMessage) -> usize {
-    let peers = state.storage.paired_peers().await;
-    // One shared payload for every peer: a clipboard value is copied into the
-    // message once instead of once per paired device.
-    let message = std::sync::Arc::new(message);
-    let mut sent = 0;
-
-    for peer in peers.into_iter().filter(|peer| peer.is_paired) {
-        let Ok(remote) = peer.endpoint_id.parse::<EndpointId>() else {
-            continue;
-        };
-        if remote == state.endpoint_id() {
-            continue;
-        }
-
-        sent += 1;
-        let state = state.clone();
-        let message = message.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(err) = send_control_message(&state, remote, message.as_ref()).await {
-                eprintln!("opendrop: sync push to {} failed: {err:#}", remote);
-            }
-        });
-    }
-
-    sent
 }
 
 /// Fan a clipboard value out to the peers selected by the live-sync scope.
@@ -3476,6 +3819,22 @@ async fn broadcast_clipboard(
     }
 
     sent
+}
+
+/// Keep retrying queued outbound notifications. Entries wake immediately when
+/// a new notification is queued; the ticker retries failed peers with backoff.
+fn spawn_notification_outbox(state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(5));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = state.notification_outbox_wake.notified() => {}
+            }
+            state.dispatch_due_notifications();
+        }
+    });
 }
 
 /// Drop clips past the retention window while the app stays open, so neither
@@ -3568,11 +3927,21 @@ fn normalize_notification(mut notification: PhoneNotification) -> PhoneNotificat
     notification
 }
 
-/// Push one Android notification to every paired desktop.
+/// Record and reliably forward one notification produced on this phone.
+///
+/// The local Activity feed is updated and persisted even when mirroring is
+/// switched off; the outbound copy goes through the durable retrying outbox
+/// for every paired peer.
 pub async fn push_phone_notification(
     state: &Arc<AppState>,
     notification: PhoneNotification,
 ) -> Result<usize> {
+    let notification = normalize_notification(notification);
+    if notification.title.is_empty() && notification.text.is_empty() {
+        return Ok(0);
+    }
+    state.record_phone_notification(notification.clone());
+
     let settings = state.storage.settings().await;
     if !settings.notification_sync {
         return Ok(0);
@@ -3585,12 +3954,42 @@ pub async fn push_phone_notification(
         return Ok(0);
     }
 
+    Ok(state.enqueue_outbound_notification(notification).await)
+}
+
+/// Deliver one notification captured by the headless Android listener: record
+/// it in the persisted local feed, enqueue outbound retries, and announce it
+/// to a WebView if one is attached.
+#[cfg(target_os = "android")]
+pub async fn android_deliver_notification(
+    state: &Arc<AppState>,
+    notification: PhoneNotification,
+) -> Result<()> {
     let notification = normalize_notification(notification);
     if notification.title.is_empty() && notification.text.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
+    state.record_phone_notification(notification.clone());
 
-    Ok(broadcast_to_paired(state, ControlMessage::PhoneNotification { notification }).await)
+    let settings = state.storage.settings().await;
+    let muted = settings
+        .muted_notification_apps
+        .iter()
+        .any(|package| package == &notification.package_name);
+    if settings.notification_sync && !muted {
+        state
+            .enqueue_outbound_notification(notification.clone())
+            .await;
+    }
+    let _ = state.app.emit("phone-notification", notification.clone());
+    Ok(())
+}
+
+/// Remove a notification the phone dismissed from the persisted feed.
+#[cfg(target_os = "android")]
+pub fn android_dismiss_notification(state: &AppState, id: &str) {
+    state.dismiss_phone_notification(id);
+    let _ = state.app.emit("phone-notification-removed", id.to_string());
 }
 
 async fn prepare_transfer(state: &AppState, paths: &[String]) -> Result<PreparedTransfer> {
@@ -3800,21 +4199,6 @@ fn items_label(items: &[TransferItem]) -> String {
         [] => "Transfer".to_string(),
         many => format!("{} files", many.len()),
     }
-}
-
-/// History preview for a snippet. Sensitive snippets are never written to disk
-/// in readable form, and long text is truncated so history stays small.
-fn snippet_preview(text: &str, is_secret: bool) -> Option<String> {
-    if is_secret {
-        return Some("[hidden]".to_string());
-    }
-
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut preview: String = collapsed.chars().take(SNIPPET_PREVIEW_CHARS).collect();
-    if collapsed.chars().count() > SNIPPET_PREVIEW_CHARS {
-        preview.push('…');
-    }
-    Some(preview)
 }
 
 // ---------------------------------------------------------------------------
@@ -4058,15 +4442,6 @@ fn connection_type(connection: &Connection) -> String {
     }
 }
 
-/// Text snippets are auto-rendered and persisted, so they are only accepted
-/// from an endpoint the local user has explicitly paired with.
-fn ensure_paired_for_snippet(is_paired: bool, sender: &str) -> Result<()> {
-    if !is_paired {
-        bail!("text snippets are only accepted from paired devices ({sender})");
-    }
-    Ok(())
-}
-
 /// The ticket must belong to the peer that sent the offer, otherwise the
 /// payload could be pulled from an unrelated endpoint.
 fn verify_ticket_sender(ticket_id: EndpointId, sender: EndpointId) -> Result<()> {
@@ -4219,24 +4594,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repeated_clipboard_values_are_announced_once() {
-        let mut last = None;
-
-        assert!(
-            take_fresh_clipboard(&mut last, "first clip").is_some(),
-            "a new value is announced"
-        );
-        assert!(
-            take_fresh_clipboard(&mut last, "first clip").is_none(),
-            "the same value is not announced twice"
-        );
-        assert!(
-            take_fresh_clipboard(&mut last, "second clip").is_some(),
-            "a changed value is announced"
-        );
-    }
-
-    #[test]
     fn clipboard_log_is_bounded_and_collapses_repeats() {
         let mut log = VecDeque::new();
         let limit = CLIPBOARD_LOG_LIMIT;
@@ -4383,19 +4740,6 @@ mod tests {
         // Everything can expire, leaving an empty view.
         assert_eq!(expire_clips(&mut log, 1, now + 48 * hour), 1);
         assert!(log.is_empty());
-    }
-
-    #[test]
-    fn empty_and_oversized_clipboard_values_are_ignored() {
-        let mut last = None;
-
-        assert!(take_fresh_clipboard(&mut last, "   \n").is_none());
-        let oversized = "x".repeat(MAX_SNIPPET_BYTES + 1);
-        assert!(take_fresh_clipboard(&mut last, &oversized).is_none());
-        assert!(
-            last.is_none(),
-            "a rejected value must not become the baseline"
-        );
     }
 
     #[test]
@@ -4564,12 +4908,6 @@ mod tests {
     }
 
     #[test]
-    fn unpaired_senders_cannot_push_text_snippets() {
-        assert!(ensure_paired_for_snippet(true, "peer").is_ok());
-        assert!(ensure_paired_for_snippet(false, "peer").is_err());
-    }
-
-    #[test]
     fn clipboard_and_notification_sync_reject_unpaired_senders() {
         // Both inbound arms (ClipboardSync and PhoneNotification) call this
         // guard with the authenticated sender id before touching the clipboard
@@ -4653,6 +4991,188 @@ mod tests {
             sha256_hex("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn persisted_notification_feed_round_trips_and_ignores_bad_files() {
+        let dir = std::env::temp_dir().join(format!("opendrop-feed-{}", Uuid::new_v4()));
+        let path = dir.join("phone-notifications.json");
+
+        let entries = vec![
+            PhoneNotification {
+                id: "newest".into(),
+                package_name: "com.example.chat".into(),
+                app_name: "Chat".into(),
+                title: "Newest".into(),
+                text: "hello".into(),
+                timestamp: 2,
+                dismissed: false,
+            },
+            PhoneNotification {
+                id: "older".into(),
+                package_name: "com.example.mail".into(),
+                app_name: "Mail".into(),
+                title: "Older".into(),
+                text: "world".into(),
+                timestamp: 1,
+                dismissed: false,
+            },
+        ];
+        write_private_json(
+            &path,
+            &PhoneNotificationFile {
+                version: PERSISTED_SYNC_FILE_VERSION,
+                entries: entries.clone(),
+            },
+        )
+        .expect("feed is written");
+        let loaded = read_phone_notifications_file(&path);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].id, "newest");
+
+        // Future versions are ignored instead of misread.
+        write_private_json(
+            &path,
+            &PhoneNotificationFile {
+                version: PERSISTED_SYNC_FILE_VERSION + 1,
+                entries: entries.clone(),
+            },
+        )
+        .unwrap();
+        assert!(read_phone_notifications_file(&path).is_empty());
+
+        // A huge file is capped.
+        let many: Vec<_> = (0..PHONE_NOTIFICATION_LIMIT + 10)
+            .map(|index| PhoneNotification {
+                id: format!("id-{index}"),
+                package_name: "pkg".into(),
+                app_name: "App".into(),
+                title: "t".into(),
+                text: "x".into(),
+                timestamp: index as u64,
+                dismissed: false,
+            })
+            .collect();
+        write_private_json(
+            &path,
+            &PhoneNotificationFile {
+                version: PERSISTED_SYNC_FILE_VERSION,
+                entries: many,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read_phone_notifications_file(&path).len(),
+            PHONE_NOTIFICATION_LIMIT
+        );
+
+        // Corrupt JSON does not take the engine down.
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(read_phone_notifications_file(&path).is_empty());
+        remove_json_file(&path).expect("feed is removed");
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notification_outbox_prunes_and_backoff_is_bounded() {
+        let now = 1_800_000_000_000u64;
+        let make = |id: &str, created: u64, pending: Vec<String>| QueuedNotification {
+            notification: PhoneNotification {
+                id: id.into(),
+                package_name: "pkg".into(),
+                app_name: "App".into(),
+                title: "t".into(),
+                text: "x".into(),
+                timestamp: created,
+                dismissed: false,
+            },
+            pending_peers: pending,
+            attempts: 0,
+            next_attempt_at: now,
+            created_at: created,
+        };
+        let mut outbox = VecDeque::from(vec![
+            make("fresh", now, vec!["peer".into()]),
+            make(
+                "expired",
+                now - NOTIFICATION_OUTBOX_TTL_MS - 1,
+                vec!["peer".into()],
+            ),
+            make("no-peers", now, vec![]),
+        ]);
+        prune_notification_outbox(&mut outbox, now);
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].notification.id, "fresh");
+
+        let mut many = VecDeque::new();
+        for index in 0..(NOTIFICATION_OUTBOX_LIMIT + 5) {
+            many.push_back(make(&format!("id-{index}"), now, vec!["peer".into()]));
+        }
+        prune_notification_outbox(&mut many, now);
+        assert_eq!(many.len(), NOTIFICATION_OUTBOX_LIMIT);
+
+        assert_eq!(notification_retry_delay(0), NOTIFICATION_RETRY_BASE_MS);
+        assert!(notification_retry_delay(2) > notification_retry_delay(0));
+        assert_eq!(
+            notification_retry_delay(20),
+            NOTIFICATION_RETRY_MAX_MS,
+            "backoff must cap"
+        );
+    }
+
+    #[test]
+    fn pending_android_clipboard_file_is_bounded_and_expires() {
+        let dir = std::env::temp_dir().join(format!("opendrop-pending-{}", Uuid::new_v4()));
+        let path = dir.join("android-clipboard-pending.json");
+        let now = 1_800_000_000_000u64;
+
+        let entries = vec![
+            PendingAndroidClipboard {
+                text: "newest".into(),
+                timestamp: now,
+            },
+            PendingAndroidClipboard {
+                text: "old".into(),
+                timestamp: now - ANDROID_CLIPBOARD_PENDING_TTL_MS - 1,
+            },
+            PendingAndroidClipboard {
+                text: "   ".into(),
+                timestamp: now,
+            },
+        ];
+        write_private_json(
+            &path,
+            &PendingAndroidClipboardFile {
+                version: PERSISTED_SYNC_FILE_VERSION,
+                entries,
+            },
+        )
+        .unwrap();
+        let loaded = read_pending_android_clipboard_file(&path, now);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].text, "newest");
+
+        // More than the limit only keeps the first few.
+        let many = (0..ANDROID_CLIPBOARD_PENDING_LIMIT + 3)
+            .map(|index| PendingAndroidClipboard {
+                text: format!("clip-{index}"),
+                timestamp: now,
+            })
+            .collect();
+        write_private_json(
+            &path,
+            &PendingAndroidClipboardFile {
+                version: PERSISTED_SYNC_FILE_VERSION,
+                entries: many,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read_pending_android_clipboard_file(&path, now).len(),
+            ANDROID_CLIPBOARD_PENDING_LIMIT
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

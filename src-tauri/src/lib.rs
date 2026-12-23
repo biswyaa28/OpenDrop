@@ -1,4 +1,7 @@
+#[cfg(target_os = "android")]
+mod android_bridge;
 mod commands;
+mod diagnostics;
 mod discovery;
 mod engine;
 mod file_names;
@@ -67,10 +70,29 @@ mod login_item {
     /// `Some(true)` when the app is registered as a login item, `Some(false)`
     /// for any other SMAppService status, `None` when the class is missing.
     pub fn is_enabled() -> Option<bool> {
-        let service = main_app_service()?;
+        let status = status();
+        if status == "unavailable" {
+            None
+        } else {
+            Some(status == "enabled")
+        }
+    }
+
+    /// Machine-readable state for the onboarding checklist: `enabled`,
+    /// `not_registered`, `requires_approval`, `not_found` or `unavailable`.
+    pub fn status() -> &'static str {
+        let Some(service) = main_app_service() else {
+            return "unavailable";
+        };
         // 0 = notRegistered, 1 = enabled, 2 = requiresApproval, 3 = notFound.
         let status: isize = unsafe { msg_send![service, status] };
-        Some(status == 1)
+        match status {
+            0 => "not_registered",
+            1 => "enabled",
+            2 => "requires_approval",
+            3 => "not_found",
+            _ => "unknown",
+        }
     }
 
     pub fn set_enabled(enabled: bool) -> Result<(), String> {
@@ -96,6 +118,102 @@ mod login_item {
         } else {
             Err(unsafe { (*description).to_string() })
         }
+    }
+}
+
+/// App Nap would otherwise throttle timers and network work shortly after the
+/// window is hidden to the tray, which is exactly when background sync must
+/// keep running. Hold a user-initiated activity (still allowing idle system
+/// sleep) while notification or clipboard sync is enabled.
+#[cfg(target_os = "macos")]
+mod app_nap {
+    use std::sync::Mutex;
+
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
+
+    static ACTIVITY: Mutex<Option<usize>> = Mutex::new(None);
+    // NSActivityUserInitiatedAllowingIdleSystemSleep.
+    const OPTIONS: u64 = 0x00EF_FFFF;
+
+    pub fn set_prevented(enabled: bool) {
+        let Ok(mut guard) = ACTIVITY.lock() else {
+            return;
+        };
+        if enabled {
+            if guard.is_some() {
+                return;
+            }
+            unsafe {
+                let Some(cls) = AnyClass::get(c"NSProcessInfo") else {
+                    return;
+                };
+                let info: *mut AnyObject = msg_send![cls, processInfo];
+                if info.is_null() {
+                    return;
+                }
+                let reason = NSString::from_str("OpenDrop background sync");
+                let token: *mut AnyObject = msg_send![
+                    info,
+                    beginActivityWithOptions: OPTIONS,
+                    reason: &*reason
+                ];
+                if token.is_null() {
+                    return;
+                }
+                let token: *mut AnyObject = msg_send![token, retain];
+                *guard = Some(token as usize);
+            }
+        } else if let Some(token) = guard.take() {
+            unsafe {
+                let Some(cls) = AnyClass::get(c"NSProcessInfo") else {
+                    return;
+                };
+                let info: *mut AnyObject = msg_send![cls, processInfo];
+                if info.is_null() {
+                    return;
+                }
+                let token = token as *mut AnyObject;
+                let _: () = msg_send![info, endActivity: token];
+                let _: () = msg_send![token, release];
+            }
+        }
+    }
+}
+
+/// Keep the process awake from App Nap while background sync is enabled.
+/// A no-op off macOS.
+pub(crate) fn set_background_sync_active(active: bool) {
+    #[cfg(target_os = "macos")]
+    app_nap::set_prevented(active);
+    #[cfg(not(target_os = "macos"))]
+    let _ = active;
+}
+
+/// Current Launch at Login state, or `"unavailable"` off macOS.
+pub(crate) fn launch_at_login_status() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        login_item::status().to_string()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "unavailable".to_string()
+    }
+}
+
+/// Register/unregister the macOS login item. Other platforms report that the
+/// control is unsupported rather than pretending it worked.
+pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        login_item::set_enabled(enabled)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = enabled;
+        Err("Launch at Login is only available on macOS".to_string())
     }
 }
 
@@ -174,7 +292,7 @@ fn recent_drop_label(record: &crate::models::TransferRecord) -> String {
         .map(|item| item.relative_path.rsplit(['/', '\\']).next().unwrap_or(""))
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .unwrap_or("Text snippet");
+        .unwrap_or("Transfer");
     let direction = match record.direction.as_str() {
         "receive" => "Received",
         "send" => "Sent",
@@ -514,11 +632,11 @@ pub fn run() {
                 commands::pair_with_peer,
                 commands::get_local_addrs,
                 commands::get_direct_addresses,
+                commands::get_connection_check,
                 commands::connect_manual_peer,
                 commands::respond_to_pair_request,
                 commands::remove_paired_peer,
                 commands::send_paths,
-                commands::send_text_snippet,
                 commands::push_clipboard_text,
                 commands::set_live_clipboard_sync,
                 commands::set_clipboard_watcher_active,
@@ -527,6 +645,11 @@ pub fn run() {
                 commands::push_phone_notification,
                 commands::get_phone_notifications,
                 commands::clear_phone_notifications,
+                commands::take_pending_android_clipboard,
+                commands::ack_pending_android_clipboard,
+                commands::get_launch_at_login_status,
+                commands::set_launch_at_login,
+                commands::open_login_items_settings,
                 commands::cancel_transfer,
                 commands::respond_to_offer,
                 commands::decline_offer,
@@ -655,6 +778,32 @@ pub fn run() {
                         EXIT_HANDSHAKE.store(2, Ordering::SeqCst);
                         handle.exit(0);
                     });
+                }
+            }
+            // While the background sync service is running, closing the app
+            // task destroys the activity but must not tear down the Rust
+            // engine: notifications, retries and clipboard sync keep running in
+            // the same process. A later launch recreates the window below.
+            #[cfg(target_os = "android")]
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                if crate::android_bridge::service_active() {
+                    api.prevent_exit();
+                }
+            }
+            #[cfg(target_os = "android")]
+            tauri::RunEvent::ActivityRequested { activity_id, .. } => {
+                if app_handle.get_webview_window("main").is_none() {
+                    let created = tauri::WebviewWindowBuilder::new(
+                        app_handle,
+                        "main",
+                        tauri::WebviewUrl::App("index.html".into()),
+                    )
+                    .title("OpenDrop")
+                    .activity_id(activity_id)
+                    .build();
+                    if let Err(err) = created {
+                        eprintln!("opendrop: could not recreate the Android window: {err}");
+                    }
                 }
             }
             tauri::RunEvent::Exit => {

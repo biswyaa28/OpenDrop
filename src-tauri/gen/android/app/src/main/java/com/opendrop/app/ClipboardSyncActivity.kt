@@ -40,7 +40,7 @@ class ClipboardSyncActivity : Activity() {
     handled = true
 
     val text = readClipboardText()
-    if (!text.isNullOrBlank()) OpenDropBridge.deliverClipboard(text)
+    if (!text.isNullOrBlank()) OpenDropBridge.deliverClipboard(this, text)
     finishSafely()
   }
 
@@ -53,6 +53,9 @@ class ClipboardSyncActivity : Activity() {
     return try {
       val manager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
       val clip = manager?.primaryClip ?: return null
+      if (clip.description?.extras?.getBoolean(SENSITIVE_CLIP_EXTRA, false) == true) {
+        return null
+      }
       if (clip.itemCount == 0) return null
       clip.getItemAt(0).coerceToText(this)?.toString()
     } catch (err: Exception) {
@@ -67,5 +70,6 @@ class ClipboardSyncActivity : Activity() {
 
   private companion object {
     const val TAG = "OpenDropClipboard"
+    const val SENSITIVE_CLIP_EXTRA = "android.content.extra.IS_SENSITIVE"
   }
 }
