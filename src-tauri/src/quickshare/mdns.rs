@@ -27,8 +27,8 @@ use tokio::{
 use crate::{
     engine::Engine,
     models::{
-        OutboundPinEvent, QuickSharePeer, TransferItem, TransferOffer, TransferProgressEvent,
-        TransferRecord, now_millis,
+        ConflictPolicy, OfferDecision, OutboundPinEvent, QuickSharePeer, TransferItem,
+        TransferOffer, TransferProgressEvent, TransferRecord, now_millis,
     },
 };
 
@@ -66,7 +66,7 @@ pub struct QuickShareManager {
     /// Offers shown in `OfferModal`, keyed by the transfer id the UI answers
     /// with. Separate from the P2P engine's map because the two transports can
     /// coincidentally mint the same-looking ids.
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<OfferDecision>>>>,
 }
 
 impl QuickShareManager {
@@ -362,7 +362,12 @@ impl QuickShareManager {
 
     /// Answer an offer emitted by this receiver. Returns `false` when the id
     /// belongs to a P2P offer instead, so the command can fall through.
-    pub fn resolve_offer(&self, transfer_id: &str, accept: bool) -> bool {
+    pub fn resolve_offer(
+        &self,
+        transfer_id: &str,
+        accept: bool,
+        conflict_policy: ConflictPolicy,
+    ) -> bool {
         let decision = self
             .pending
             .lock()
@@ -370,7 +375,10 @@ impl QuickShareManager {
             .and_then(|mut pending| pending.remove(transfer_id));
         match decision {
             Some(decision) => {
-                let _ = decision.send(accept);
+                let _ = decision.send(OfferDecision {
+                    accepted: accept,
+                    conflict_policy,
+                });
                 true
             }
             None => false,
@@ -528,7 +536,7 @@ async fn connect_any(target: &Target) -> Result<tokio::net::TcpStream> {
 async fn accept_loop(
     listener: TcpListener,
     app: AppHandle,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<OfferDecision>>>>,
 ) {
     loop {
         let (stream, addr) = match listener.accept().await {
@@ -552,7 +560,7 @@ async fn accept_loop(
 async fn handle_connection(
     stream: tokio::net::TcpStream,
     app: AppHandle,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<OfferDecision>>>>,
 ) -> Result<()> {
     // The configured download directory lives behind the lazily booted engine.
     // A Quick Share connection is the one path that could arrive before the UI
@@ -634,9 +642,9 @@ async fn record_finished(app: &AppHandle, finished: FinishedTransfer) {
 
 fn publish_offer(
     app: &AppHandle,
-    pending: &Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    pending: &Arc<Mutex<HashMap<String, oneshot::Sender<OfferDecision>>>>,
     offer: OfferInfo,
-    decision: oneshot::Sender<bool>,
+    decision: oneshot::Sender<OfferDecision>,
 ) {
     let transfer_id = offer.transfer_id.clone();
     if let Ok(mut pending) = pending.lock() {
@@ -663,6 +671,7 @@ fn publish_offer(
         // key from the authenticated sender and manifest if it ever needs one.
         resume_key: String::new(),
         resume: false,
+        conflicts: offer.conflicts,
     };
     let _ = app.emit("incoming-offer", event);
     crate::reveal_window(app);

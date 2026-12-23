@@ -1,6 +1,6 @@
 import { Activity, CircleCheck, Laptop, RefreshCw, Smartphone, Wifi, Zap } from "lucide-react";
 import type { AppSettings, Identity } from "../types";
-import { formatRate, osLabel } from "../utils/format";
+import { formatMbps, osLabel } from "../utils/format";
 
 interface HeaderProps {
   identity: Identity | null;
@@ -101,7 +101,7 @@ export default function Header({
         {speedBps > 0 && (
           <span className="speed-pill">
             <Zap size={14} aria-hidden />
-            {formatRate(speedBps)}
+            {formatMbps(speedBps)}
           </span>
         )}
 

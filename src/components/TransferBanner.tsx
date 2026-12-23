@@ -4,13 +4,15 @@ import {
   CircleAlert,
   CircleCheck,
   CircleSlash,
+  Globe,
   Loader2,
   RotateCcw,
   X,
+  Zap,
 } from "lucide-react";
 import { useRef } from "react";
 import type { TransferProgressEvent } from "../types";
-import { formatBytes, formatPercent, formatRate } from "../utils/format";
+import { formatBytes, formatMbps, formatPercent } from "../utils/format";
 
 interface TransferBannerProps {
   transfer: TransferProgressEvent | null;
@@ -162,6 +164,11 @@ export default function TransferBanner({
             : ArrowUpRight;
 
   const route = incoming ? "from" : "to";
+  const connection =
+    transfer.connection_type === "direct" ||
+    transfer.connection_type === "relay"
+      ? transfer.connection_type
+      : null;
 
   return (
     <aside
@@ -213,6 +220,29 @@ export default function TransferBanner({
         )}
       </div>
 
+      {connection && (
+        <p className="transfer-card-route">
+          <span
+            className={`transfer-route is-${connection}`}
+            title={
+              connection === "direct"
+                ? "Direct peer-to-peer connection"
+                : "Encrypted connection relayed through a server"
+            }
+          >
+            {connection === "direct" ? (
+              <Zap size={12} aria-hidden />
+            ) : (
+              <Globe size={12} aria-hidden />
+            )}
+            {connection === "direct" ? "Direct" : "Relay"}
+          </span>
+          <span>
+            {connection === "direct" ? "Peer-to-peer path" : "Relayed path"}
+          </span>
+        </p>
+      )}
+
       {pin && transfer.status === "offering" && (
         <div className="transfer-pin" role="note">
           <span>Quick Share PIN</span>
@@ -258,7 +288,7 @@ export default function TransferBanner({
           </div>
           <div>
             <dt className="sr-only">Speed</dt>
-            <dd className="mono">{speed > 0 ? formatRate(speed) : "Measuring speed…"}</dd>
+            <dd className="mono">{speed > 0 ? formatMbps(speed) : "Measuring speed…"}</dd>
           </div>
           <div>
             <dt className="sr-only">Time left</dt>

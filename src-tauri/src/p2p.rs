@@ -63,9 +63,10 @@ use walkdir::WalkDir;
 use crate::{
     discovery,
     models::{
-        AppSettings, ClipboardDirection, ClipboardEntry, ClipboardSyncedEvent, Identity,
-        PairPendingEvent, PairRequestEvent, PeerDevice, PhoneNotification, TransferItem,
-        TransferOffer, TransferProgressEvent, TransferRecord, now_millis, os_name,
+        AppSettings, ClipboardDirection, ClipboardEntry, ClipboardSyncedEvent, ConflictPolicy,
+        Identity, OfferDecision, PairPendingEvent, PairRequestEvent, PartialCleanup, PeerDevice,
+        PhoneNotification, StorageInfo, TransferItem, TransferOffer, TransferProgressEvent,
+        TransferRecord, now_millis, os_name,
     },
     resume,
     storage::Storage,
@@ -360,7 +361,7 @@ pub struct ActiveTransfer {
 }
 
 struct PendingOffer {
-    decision: oneshot::Sender<bool>,
+    decision: oneshot::Sender<OfferDecision>,
 }
 
 struct PendingPair {
@@ -1169,7 +1170,12 @@ impl AppState {
 
     /// Resolve a pending incoming offer. Returns an error if the offer is no
     /// longer waiting (already answered, expired, or auto-accepted).
-    pub fn resolve_offer(&self, transfer_id: &str, accept: bool) -> Result<()> {
+    pub fn resolve_offer(
+        &self,
+        transfer_id: &str,
+        accept: bool,
+        conflict_policy: ConflictPolicy,
+    ) -> Result<()> {
         let pending = self
             .pending_offers
             .lock()
@@ -1181,8 +1187,60 @@ impl AppState {
         };
         pending
             .decision
-            .send(accept)
+            .send(OfferDecision {
+                accepted: accept,
+                conflict_policy,
+            })
             .map_err(|_| anyhow!("offer {transfer_id} expired before it was answered"))
+    }
+
+    /// Current disk usage for the download folder plus leftover partial files.
+    pub async fn storage_info(&self) -> Result<StorageInfo> {
+        let destination = self.download_dir().await;
+        tokio::fs::create_dir_all(&destination)
+            .await
+            .with_context(|| format!("creating download dir {}", destination.display()))?;
+        let total = fs2::total_space(&destination).unwrap_or(0);
+        let available = fs2::available_space(&destination).unwrap_or(0);
+        let scan_dir = destination.clone();
+        let scan = tokio::task::spawn_blocking(move || resume::scan_partials(&scan_dir))
+            .await
+            .context("scanning partial transfer files")?;
+        Ok(StorageInfo {
+            path: destination.to_string_lossy().to_string(),
+            total_bytes: total,
+            used_bytes: total.saturating_sub(available),
+            available_bytes: available,
+            partial_files: scan.files,
+            partial_bytes: scan.bytes,
+        })
+    }
+
+    /// Remove leftover `.part` / `.meta` artifacts while preserving the resume
+    /// state of transfers that are still running.
+    pub async fn cleanup_partials(&self) -> Result<PartialCleanup> {
+        let destination = self.download_dir().await;
+        let mut protected: HashSet<PathBuf> = HashSet::new();
+        if let Ok(transfers) = self.transfers.lock() {
+            for active in transfers.values() {
+                if active.direction != "receive" || active.resume_key.is_empty() {
+                    continue;
+                }
+                if let Ok(meta) = resume::meta_path(&destination, &active.resume_key) {
+                    protected.insert(meta);
+                }
+                for item in &active.items {
+                    protected.insert(resume::part_path_for_item(
+                        &destination,
+                        &item.relative_path,
+                    ));
+                }
+            }
+        }
+        let scan_dir = destination.clone();
+        tokio::task::spawn_blocking(move || resume::cleanup_partials(&scan_dir, &protected))
+            .await
+            .context("cleaning up partial transfer files")
     }
 
     /// Charge one inbound pairing attempt to `remote` and report whether it is
@@ -1992,7 +2050,12 @@ impl ControlHandler {
         let stored_meta = resume::load_meta(&destination, &resume_key, &offer.items).await;
         let has_resume_state = stored_meta.is_some();
         let resuming = offer.resume && has_resume_state;
-        let auto_accept = (settings.auto_accept_trusted && trusted) || resuming;
+        offer.conflicts = find_conflicts(&destination, &offer.items);
+        // A trusted sender still needs an explicit Replace/Keep/Skip choice if
+        // the incoming names clash, so only skip the sheet when there is no
+        // conflict (or when this is just resuming an already approved offer).
+        let auto_accept =
+            resuming || (settings.auto_accept_trusted && trusted && offer.conflicts.is_empty());
         offer.resume_key = resume_key.clone();
 
         // A peer chooses the transfer id, so a second offer reusing a live one
@@ -2059,10 +2122,17 @@ impl ControlHandler {
 
         // Paused receiving declines straight away: same outcome as a user
         // decline, without raising the approval sheet or auto-accepting.
-        let accepted = if settings.receiving_paused {
-            false
+        let declined = OfferDecision {
+            accepted: false,
+            conflict_policy: ConflictPolicy::Keep,
+        };
+        let decision = if settings.receiving_paused {
+            declined
         } else if auto_accept {
-            true
+            OfferDecision {
+                accepted: true,
+                conflict_policy: ConflictPolicy::Keep,
+            }
         } else {
             let (decision_tx, decision_rx) = oneshot::channel();
             {
@@ -2094,10 +2164,12 @@ impl ControlHandler {
                         .pending_offers
                         .lock()
                         .map(|mut map| map.remove(&offer.transfer_id));
-                    false
+                    declined
                 }
             }
         };
+        let accepted = decision.accepted;
+        let conflict_policy = decision.conflict_policy;
 
         let resume_offset = if accepted {
             let durable = resume::part_offset(&destination, &offer.items);
@@ -2177,7 +2249,12 @@ impl ControlHandler {
         let task_control = control.clone();
         let task = tokio::spawn(async move {
             match task_handler
-                .receive_transfer(&task_connection, &task_control, &task_offer)
+                .receive_transfer(
+                    &task_connection,
+                    &task_control,
+                    &task_offer,
+                    conflict_policy,
+                )
                 .await
             {
                 Ok(saved) => {
@@ -2334,6 +2411,7 @@ impl ControlHandler {
         connection: &Connection,
         control: &ControlStream,
         offer: &TransferOffer,
+        conflict_policy: ConflictPolicy,
     ) -> Result<ReceivedFiles> {
         let ticket: BlobTicket = offer
             .ticket
@@ -2616,6 +2694,17 @@ impl ControlHandler {
                 continue;
             }
 
+            // Skip means never touching an existing target; do this before
+            // exporting so the skipped bytes are not written to disk at all.
+            if conflict_policy == ConflictPolicy::Skip
+                && tokio::fs::symlink_metadata(&base).await.is_ok()
+            {
+                acknowledged = acknowledged.saturating_add(size).min(offer.total_size);
+                meta.last_acknowledged_offset = acknowledged;
+                let _ = resume::save_meta(&destination, &meta).await;
+                continue;
+            }
+
             if !resume::part_is_complete(&part, size, &expected).await {
                 let _ = tokio::fs::remove_file(&part).await;
                 self.state
@@ -2631,8 +2720,45 @@ impl ControlHandler {
             }
 
             // Atomic promotion: the final name only exists once the whole file
-            // is present and verified in the same directory.
-            let target = unique_path(base);
+            // is present and verified in the same directory. The clash policy
+            // decides whether an existing target is kept, replaced or skipped.
+            let target = match conflict_policy {
+                ConflictPolicy::Keep => unique_path(base.clone()),
+                ConflictPolicy::Replace => {
+                    match tokio::fs::symlink_metadata(&base).await {
+                        Ok(meta) if meta.is_dir() => {
+                            let _ = tokio::fs::remove_file(&part).await;
+                            bail!(
+                                "cannot replace existing folder {} with an incoming file",
+                                base.display()
+                            );
+                        }
+                        Ok(_) => {
+                            tokio::fs::remove_file(&base).await.with_context(|| {
+                                format!("replacing existing file {}", base.display())
+                            })?;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => {
+                            return Err(err).with_context(|| {
+                                format!("checking existing file {}", base.display())
+                            });
+                        }
+                    }
+                    base.clone()
+                }
+                ConflictPolicy::Skip => {
+                    // A concurrent writer created the path while exporting.
+                    if tokio::fs::symlink_metadata(&base).await.is_ok() {
+                        let _ = tokio::fs::remove_file(&part).await;
+                        acknowledged = acknowledged.saturating_add(size).min(offer.total_size);
+                        meta.last_acknowledged_offset = acknowledged;
+                        let _ = resume::save_meta(&destination, &meta).await;
+                        continue;
+                    }
+                    base.clone()
+                }
+            };
             tokio::fs::rename(&part, &target)
                 .await
                 .with_context(|| format!("publishing {}", target.display()))?;
@@ -2645,9 +2771,11 @@ impl ControlHandler {
         resume::cleanup_best_effort(&destination, &resume_key, &offer.items).await;
 
         // A single received file can be opened directly; a collection points
-        // at its destination folder.
+        // at its destination folder. If every clashing file was skipped there
+        // is nothing new to open or mirror.
         let saved_path = match written.as_slice() {
             [only] => Some(only.to_string_lossy().to_string()),
+            [] => None,
             _ => Some(destination.to_string_lossy().to_string()),
         };
 
@@ -2961,6 +3089,7 @@ pub async fn send_transfer(
         pin: None,
         resume_key,
         resume: false,
+        conflicts: Vec::new(),
     };
 
     let label = offer_label(&offer);
@@ -4541,6 +4670,22 @@ fn safe_relative_path(name: &str) -> Result<PathBuf> {
     Ok(relative)
 }
 
+/// Offered paths that already exist in `destination`, in manifest order.
+fn find_conflicts(destination: &Path, items: &[TransferItem]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut conflicts = Vec::new();
+    for item in items {
+        let Ok(relative) = safe_relative_path(&item.relative_path) else {
+            continue;
+        };
+        let target = destination.join(relative);
+        if std::fs::symlink_metadata(&target).is_ok() && seen.insert(target) {
+            conflicts.push(item.relative_path.clone());
+        }
+    }
+    conflicts
+}
+
 fn unique_path(path: PathBuf) -> PathBuf {
     if !path.exists() {
         return path;
@@ -4788,6 +4933,26 @@ mod tests {
         assert!(safe_relative_path(".").is_err());
         assert!(safe_relative_path("./").is_err());
         assert!(safe_relative_path("folder/\0file").is_err());
+    }
+
+    #[test]
+    fn find_conflicts_reports_only_existing_offered_paths() {
+        let dir = std::env::temp_dir().join(format!("opendrop-conflicts-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("folder/existing.txt"), b"old").unwrap();
+        std::fs::write(dir.join("other.txt"), b"other").unwrap();
+
+        let items = vec![
+            item("new.txt", 3),
+            item("folder/existing.txt", 5),
+            item("folder/new.txt", 3),
+            item("folder\\existing.txt", 5),
+        ];
+        assert_eq!(
+            find_conflicts(&dir, &items),
+            vec!["folder/existing.txt".to_string()]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

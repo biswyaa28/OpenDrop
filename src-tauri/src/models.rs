@@ -222,6 +222,50 @@ pub struct TransferOffer {
     /// without showing a second approval sheet for the same files.
     #[serde(default)]
     pub resume: bool,
+    /// Offered paths that already exist in the receiver's download folder.
+    /// Filled in locally by the receiver before the offer is shown; empty on
+    /// the wire from the sender.
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
+/// What to do when an incoming file would overwrite an existing path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    /// Keep the existing file and write the incoming one under a `(n)` suffix.
+    #[default]
+    Keep,
+    /// Overwrite the existing file with the incoming contents.
+    Replace,
+    /// Leave the existing file alone and do not write the clashing incoming file.
+    Skip,
+}
+
+/// A user's answer to an incoming offer, including any clash policy chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfferDecision {
+    pub accepted: bool,
+    pub conflict_policy: ConflictPolicy,
+}
+
+/// Disk usage for the download folder, plus any leftover partial artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageInfo {
+    pub path: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    /// Leftover `.opendrop.part` and `.opendrop-*.meta` files.
+    pub partial_files: usize,
+    pub partial_bytes: u64,
+}
+
+/// Result of removing leftover partial artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartialCleanup {
+    pub files: usize,
+    pub bytes: u64,
 }
 
 /// One completed (or declined/failed) transfer, persisted for the history

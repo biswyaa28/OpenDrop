@@ -147,6 +147,25 @@ export interface TransferOffer {
   ticket: string;
   /** Four-digit Quick Share PIN; absent for OpenDrop's own P2P offers. */
   pin?: string | null;
+  /** Offered paths that already exist in the download folder. */
+  conflicts?: string[];
+}
+
+export type ConflictPolicy = "keep" | "replace" | "skip";
+
+export interface StorageInfo {
+  path: string;
+  total_bytes: number;
+  used_bytes: number;
+  available_bytes: number;
+  /** Leftover `.opendrop.part` and `.opendrop-*.meta` files. */
+  partial_files: number;
+  partial_bytes: number;
+}
+
+export interface PartialCleanup {
+  files: number;
+  bytes: number;
 }
 
 export type TransferStatus =

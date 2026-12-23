@@ -14,8 +14,9 @@ use tokio::sync::{Mutex as TokioMutex, oneshot};
 use crate::{
     engine::Engine,
     models::{
-        AppSettings, ClipboardEntry, DirectInfo, Identity, PeerDevice, PhoneNotification,
-        PreparedStagedPath, QuickSharePeer, TransferRecord,
+        AppSettings, ClipboardEntry, ConflictPolicy, DirectInfo, Identity, PartialCleanup,
+        PeerDevice, PhoneNotification, PreparedStagedPath, QuickSharePeer, StorageInfo,
+        TransferRecord,
     },
     p2p::{self, AppState, ClipboardSyncScope},
 };
@@ -418,18 +419,20 @@ pub async fn respond_to_offer(
     state: State<'_, Arc<Engine>>,
     transfer_id: String,
     accept: bool,
+    conflict_policy: Option<ConflictPolicy>,
 ) -> CommandResult<()> {
+    let conflict_policy = conflict_policy.unwrap_or_default();
     // A Quick Share offer is owned by the receiver, not the P2P engine; the ids
     // are opaque, so ask the receiver first and fall through when it says no.
     #[cfg(desktop)]
     if let Some(manager) = _app.try_state::<Arc<crate::quickshare::QuickShareManager>>()
-        && manager.resolve_offer(&transfer_id, accept)
+        && manager.resolve_offer(&transfer_id, accept, conflict_policy)
     {
         return Ok(());
     }
     engine(&state)
         .await?
-        .resolve_offer(&transfer_id, accept)
+        .resolve_offer(&transfer_id, accept, conflict_policy)
         .map_err(display_error)
 }
 
@@ -441,13 +444,34 @@ pub async fn decline_offer(
 ) -> CommandResult<()> {
     #[cfg(desktop)]
     if let Some(manager) = _app.try_state::<Arc<crate::quickshare::QuickShareManager>>()
-        && manager.resolve_offer(&transfer_id, false)
+        && manager.resolve_offer(&transfer_id, false, ConflictPolicy::Keep)
     {
         return Ok(());
     }
     engine(&state)
         .await?
-        .resolve_offer(&transfer_id, false)
+        .resolve_offer(&transfer_id, false, ConflictPolicy::Keep)
+        .map_err(display_error)
+}
+
+/// Disk usage for the download folder plus leftover partial transfer files.
+#[tauri::command]
+pub async fn get_storage_info(state: State<'_, Arc<Engine>>) -> CommandResult<StorageInfo> {
+    engine(&state)
+        .await?
+        .storage_info()
+        .await
+        .map_err(display_error)
+}
+
+/// Remove leftover `.part` / `.meta` artifacts without touching active
+/// transfers.
+#[tauri::command]
+pub async fn cleanup_partial_files(state: State<'_, Arc<Engine>>) -> CommandResult<PartialCleanup> {
+    engine(&state)
+        .await?
+        .cleanup_partials()
+        .await
         .map_err(display_error)
 }
 

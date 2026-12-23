@@ -633,6 +633,8 @@ pub fn run() {
                 commands::get_local_addrs,
                 commands::get_direct_addresses,
                 commands::get_connection_check,
+                commands::get_storage_info,
+                commands::cleanup_partial_files,
                 commands::connect_manual_peer,
                 commands::respond_to_pair_request,
                 commands::remove_paired_peer,

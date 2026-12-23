@@ -17,6 +17,15 @@ export function formatRate(bytesPerSecond: number): string {
   return `${formatBytes(bytesPerSecond)}/s`;
 }
 
+/** Live transfer speed in MB/s, e.g. `4.2 MB/s` or `0.50 MB/s`. */
+export function formatMbps(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "0 MB/s";
+  const mbps = bytesPerSecond / (1024 * 1024);
+  if (mbps >= 10) return `${mbps.toFixed(0)} MB/s`;
+  if (mbps >= 1) return `${mbps.toFixed(1)} MB/s`;
+  return `${mbps.toFixed(2)} MB/s`;
+}
+
 export function formatPercent(done: number, total: number): number {
   if (total <= 0) return 0;
   return Math.min(100, Math.max(0, Math.round((done / total) * 100)));

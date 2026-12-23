@@ -21,7 +21,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::models::{TransferItem, TransferProgressEvent};
+use crate::models::{ConflictPolicy, OfferDecision, TransferItem, TransferProgressEvent};
 
 use super::{
     proto::{self, nc, share},
@@ -64,6 +64,8 @@ pub struct OfferInfo {
     pub total_size: u64,
     /// The four digits derived from the UKEY2 authentication string.
     pub pin: String,
+    /// Incoming names that already exist in the download folder.
+    pub conflicts: Vec<String>,
 }
 
 /// Terminal state of one Quick Share receive, emitted once the offer has been
@@ -83,7 +85,7 @@ pub struct FinishedTransfer {
 pub enum ReceiverEvent {
     Offer {
         offer: OfferInfo,
-        decision: oneshot::Sender<bool>,
+        decision: oneshot::Sender<OfferDecision>,
     },
     Progress(TransferProgressEvent),
     Finished(FinishedTransfer),
@@ -280,6 +282,11 @@ where
         progress_event(&transfer_id, &label, 0, total_size, 0, "offering", None),
     );
 
+    let conflicts: Vec<String> = files
+        .iter()
+        .filter(|file| std::fs::symlink_metadata(config.downloads_dir.join(&file.name)).is_ok())
+        .map(|file| file.name.clone())
+        .collect();
     let (decision_tx, mut decision_rx) = oneshot::channel();
     if events
         .send(ReceiverEvent::Offer {
@@ -291,6 +298,7 @@ where
                 files: files.clone(),
                 total_size,
                 pin,
+                conflicts,
             },
             decision: decision_tx,
         })
@@ -307,8 +315,8 @@ where
         return Ok(());
     }
 
-    let accepted = wait_for_decision(&mut decision_rx, &mut writer, &keys, &mut send_seq).await?;
-    if !accepted {
+    let decision = wait_for_decision(&mut decision_rx, &mut writer, &keys, &mut send_seq).await?;
+    if !decision.accepted {
         let _ = send_sharing_frame(
             &mut writer,
             &keys,
@@ -335,42 +343,44 @@ where
         return Ok(());
     }
 
-    let mut sinks = match prepare_files(&config.downloads_dir, &files).await {
-        Ok(sinks) => sinks,
-        Err(err) => {
-            let _ = send_sharing_frame(
-                &mut writer,
-                &keys,
-                &mut send_seq,
-                &sharing_connection_response(share::ResponseStatus::NotEnoughSpace),
-            )
-            .await;
-            emit_progress(
-                &events,
-                progress_event(
-                    &transfer_id,
-                    &label,
-                    0,
-                    total_size,
-                    0,
-                    "failed",
-                    Some(err.to_string()),
-                ),
-            );
-            emit_finished(
-                &events,
-                FinishedTransfer {
-                    transfer_id,
-                    peer_name,
-                    items,
-                    total_size,
-                    saved_paths: Vec::new(),
-                    status: "failed".to_string(),
-                },
-            );
-            return Err(err);
-        }
-    };
+    let prepared =
+        match prepare_files(&config.downloads_dir, &files, decision.conflict_policy).await {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                let _ = send_sharing_frame(
+                    &mut writer,
+                    &keys,
+                    &mut send_seq,
+                    &sharing_connection_response(share::ResponseStatus::NotEnoughSpace),
+                )
+                .await;
+                emit_progress(
+                    &events,
+                    progress_event(
+                        &transfer_id,
+                        &label,
+                        0,
+                        total_size,
+                        0,
+                        "failed",
+                        Some(err.to_string()),
+                    ),
+                );
+                emit_finished(
+                    &events,
+                    FinishedTransfer {
+                        transfer_id,
+                        peer_name,
+                        items,
+                        total_size,
+                        saved_paths: Vec::new(),
+                        status: "failed".to_string(),
+                    },
+                );
+                return Err(err);
+            }
+        };
+    let (mut sinks, skipped) = prepared;
 
     send_sharing_frame(
         &mut writer,
@@ -382,8 +392,14 @@ where
 
     // --- file payloads -------------------------------------------------------
     let mut transfer_bytes = HashMap::<i64, Vec<u8>>::new();
+    let mut skipped_done = std::collections::HashSet::new();
     let started = Instant::now();
     let mut received = 0u64;
+    let complete = |sinks: &HashMap<i64, ReceivedFile>,
+                    skipped: &std::collections::HashSet<i64>,
+                    skipped_done: &std::collections::HashSet<i64>| {
+        sinks.values().all(|sink| sink.done) && skipped.iter().all(|id| skipped_done.contains(id))
+    };
     let outcome: Result<()> = async {
         loop {
             let frame = read_secure_offline(&mut reader, &keys, &mut recv_seq, None).await?;
@@ -394,7 +410,7 @@ where
                 continue;
             }
             if v1.disconnection.is_some() {
-                if sinks.values().all(|sink| sink.done) {
+                if complete(&sinks, &skipped, &skipped_done) {
                     return Ok(());
                 }
                 bail!("sender disconnected mid-transfer");
@@ -445,6 +461,15 @@ where
             let Some(chunk) = transfer.payload_chunk else {
                 continue;
             };
+            if skipped.contains(&id) {
+                // The user chose Skip for this clashing file; drain its chunks
+                // without creating or touching anything on disk, but wait for
+                // its final chunk before closing the transfer.
+                if chunk.flags.unwrap_or(0) & nc::LAST_CHUNK != 0 {
+                    skipped_done.insert(id);
+                }
+                continue;
+            }
             let offset = chunk
                 .offset
                 .ok_or_else(|| anyhow!("file chunk without an offset"))?;
@@ -488,7 +513,7 @@ where
                 sink.done = true;
             }
 
-            if sinks.values().all(|sink| sink.done) {
+            if complete(&sinks, &skipped, &skipped_done) {
                 return Ok(());
             }
         }
@@ -955,14 +980,18 @@ fn emit_finished(events: &mpsc::UnboundedSender<ReceiverEvent>, finished: Finish
 }
 
 async fn wait_for_decision<W>(
-    decision: &mut oneshot::Receiver<bool>,
+    decision: &mut oneshot::Receiver<OfferDecision>,
     writer: &mut W,
     keys: &SessionKeys,
     sequence: &mut i32,
-) -> Result<bool>
+) -> Result<OfferDecision>
 where
     W: AsyncWrite + Unpin,
 {
+    let declined = OfferDecision {
+        accepted: false,
+        conflict_policy: ConflictPolicy::Keep,
+    };
     let mut ticker = tokio::time::interval(KEEPALIVE_INTERVAL);
     ticker.tick().await; // the first tick is immediate; skip it
     let deadline = tokio::time::sleep(DECISION_TIMEOUT);
@@ -970,13 +999,13 @@ where
 
     loop {
         tokio::select! {
-            answer = &mut *decision => return Ok(answer.unwrap_or(false)),
+            answer = &mut *decision => return Ok(answer.unwrap_or(declined)),
             _ = ticker.tick() => {
                 if send_offline_frame(writer, keys, sequence, &keep_alive_ack()).await.is_err() {
-                    return Ok(false);
+                    return Ok(declined);
                 }
             }
-            _ = &mut deadline => return Ok(false),
+            _ = &mut deadline => return Ok(declined),
         }
     }
 }
@@ -988,7 +1017,8 @@ where
 async fn prepare_files(
     directory: &Path,
     files: &[IncomingFile],
-) -> Result<HashMap<i64, ReceivedFile>> {
+    conflict_policy: ConflictPolicy,
+) -> Result<(HashMap<i64, ReceivedFile>, std::collections::HashSet<i64>)> {
     tokio::fs::create_dir_all(directory)
         .await
         .with_context(|| format!("creating {}", directory.display()))?;
@@ -1010,10 +1040,45 @@ async fn prepare_files(
     }
 
     let mut sinks = HashMap::with_capacity(files.len());
+    let mut skipped = std::collections::HashSet::new();
     let mut claimed = std::collections::HashSet::new();
     let prepared: Result<()> = async {
         for file in files {
-            let target = unique_path(directory, &file.name, &mut claimed).await;
+            let base = directory.join(&file.name);
+            let base_exists = tokio::fs::symlink_metadata(&base).await.is_ok();
+            let target = match conflict_policy {
+                ConflictPolicy::Keep => unique_path(directory, &file.name, &mut claimed).await,
+                ConflictPolicy::Replace => {
+                    if claimed.contains(&base) {
+                        unique_path(directory, &file.name, &mut claimed).await
+                    } else if base_exists {
+                        let meta = tokio::fs::symlink_metadata(&base).await?;
+                        if meta.is_dir() {
+                            bail!(
+                                "cannot replace existing folder {} with an incoming file",
+                                base.display()
+                            );
+                        }
+                        tokio::fs::remove_file(&base).await.with_context(|| {
+                            format!("replacing existing file {}", base.display())
+                        })?;
+                        claimed.insert(base.clone());
+                        base
+                    } else {
+                        claimed.insert(base.clone());
+                        base
+                    }
+                }
+                ConflictPolicy::Skip => {
+                    if base_exists || claimed.contains(&base) {
+                        skipped.insert(file.payload_id);
+                        continue;
+                    }
+                    claimed.insert(base.clone());
+                    base
+                }
+            };
+            claimed.insert(target.clone());
             let handle = tokio::fs::File::create(&target)
                 .await
                 .with_context(|| format!("creating {}", target.display()))?;
@@ -1039,7 +1104,7 @@ async fn prepare_files(
         cleanup_sinks(&mut sinks).await;
         return Err(err);
     }
-    Ok(sinks)
+    Ok((sinks, skipped))
 }
 
 /// `name`, then `name (1).ext`, `name (2).ext`, ... Neither an existing file on

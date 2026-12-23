@@ -21,6 +21,15 @@ use super::{
     ukey2::ClientHandshake,
 };
 
+use crate::models::{ConflictPolicy, OfferDecision};
+
+fn accept_offer() -> OfferDecision {
+    OfferDecision {
+        accepted: true,
+        conflict_policy: ConflictPolicy::Keep,
+    }
+}
+
 const FILE_NAME: &str = "note.txt";
 
 #[tokio::test]
@@ -45,7 +54,7 @@ async fn receiver_accepts_a_loopback_quick_share_transfer() {
                 assert_eq!(offer.files[0].name, FILE_NAME);
                 assert_eq!(offer.pin.len(), 4);
                 assert!(offer.pin.chars().all(|digit| digit.is_ascii_digit()));
-                let _ = decision.send(true);
+                let _ = decision.send(accept_offer());
             }
         });
 
@@ -112,7 +121,7 @@ async fn sender_and_receiver_complete_a_loopback_transfer() {
                 assert_eq!(offer.files[0].name, "payload.bin");
                 assert_eq!(offer.pin.len(), 4);
                 let _ = offer_tx.send(offer.pin.clone());
-                let _ = decision.send(true);
+                let _ = decision.send(accept_offer());
             }
         });
 

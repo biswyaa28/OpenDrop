@@ -30,16 +30,19 @@ import NewtonsCradle from "./components/ui/NewtonsCradle";
 import type {
   AppSettings,
   ClipboardSyncedEvent,
+  ConflictPolicy,
   Identity,
   OutboundPinEvent,
   PairPendingEvent,
   PairRequestEvent,
+  PartialCleanup,
   PeerDevice,
   PhoneNotification,
   PreparedStagedPath,
   QuickSharePeer,
   StagedItem,
   StagedKind,
+  StorageInfo,
   TabId,
   ToastMessage,
   TransferOffer,
@@ -62,7 +65,7 @@ import {
   normalizeSelection,
   stagedDraft,
 } from "./utils/files";
-import { basename, formatRate, humanizeError } from "./utils/format";
+import { basename, formatBytes, formatMbps, humanizeError } from "./utils/format";
 import { currentPlatform, isAndroid } from "./utils/open";
 import { useFeedback } from "./utils/feedback";
 import {
@@ -230,6 +233,8 @@ export default function App() {
   const [staged, setStaged] = useState<StagedItem[]>([]);
   const [measuringCount, setMeasuringCount] = useState(0);
   const [busyPeerId, setBusyPeerId] = useState<string | null>(null);
+  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
   const [transfers, setTransfers] = useState<TransferProgressEvent[]>([]);
   /**
    * Progress events arrive per chunk. Buffering them until the next animation
@@ -460,6 +465,14 @@ export default function App() {
     }
   }, []);
 
+  const loadStorage = useCallback(async () => {
+    try {
+      setStorageInfo(await invoke<StorageInfo>("get_storage_info"));
+    } catch (err) {
+      console.error("opendrop: storage", err);
+    }
+  }, []);
+
   const loadCore = useCallback(async () => {
     setBootError(null);
     try {
@@ -486,6 +499,10 @@ export default function App() {
     void loadCore();
     void loadHistory(true);
   }, [loadCore, loadHistory]);
+
+  useEffect(() => {
+    void loadStorage();
+  }, [loadStorage, settings?.download_dir]);
 
   // The feed lives in the engine, so a window reload keeps the mirrored
   // notifications that arrived while the WebView was being rebuilt.
@@ -1279,8 +1296,34 @@ export default function App() {
     }
   }, [pushToast]);
 
+  const cleanupPartials = useCallback(async () => {
+    if (cleanupBusy) return;
+    setCleanupBusy(true);
+    try {
+      const cleaned = await invoke<PartialCleanup>("cleanup_partial_files");
+      await loadStorage();
+      feedbackRef.current?.success();
+      pushToast(
+        "Partial files cleaned up",
+        cleaned.files > 0
+          ? `Removed ${cleaned.files} leftover ${cleaned.files === 1 ? "file" : "files"} (${formatBytes(cleaned.bytes)}).`
+          : "No leftover partial files were found.",
+        "success",
+      );
+    } catch (err) {
+      feedbackRef.current?.error();
+      pushToast(
+        "Could not clean up partial files",
+        humanizeError(String(err)),
+        "danger",
+      );
+    } finally {
+      setCleanupBusy(false);
+    }
+  }, [cleanupBusy, loadStorage, pushToast]);
+
   const respondToOffer = useCallback(
-    async (accept: boolean) => {
+    async (accept: boolean, conflictPolicy: ConflictPolicy = "keep") => {
       const offer = offersRef.current[0];
       // A second click can land before the disabled button re-renders; answer
       // the offer once, or the backend reports it as already answered.
@@ -1292,6 +1335,7 @@ export default function App() {
           await invoke("respond_to_offer", {
             transfer_id: offer.transfer_id,
             accept: true,
+            conflict_policy: conflictPolicy,
           });
           feedbackRef.current?.success();
           pushToast(
@@ -1491,6 +1535,7 @@ export default function App() {
         pushToast("Offer declined", event.file_name);
       }
 
+      void loadStorage();
       schedule(() => void loadHistory(), 700);
       schedule(() => {
         setTransfers((current) =>
@@ -1504,7 +1549,15 @@ export default function App() {
         );
       }, 6500);
     },
-    [applyProgress, exportReceived, flushProgress, loadHistory, pushToast, schedule],
+    [
+      applyProgress,
+      exportReceived,
+      flushProgress,
+      loadHistory,
+      loadStorage,
+      pushToast,
+      schedule,
+    ],
   );
 
   useEffect(() => {
@@ -1552,6 +1605,7 @@ export default function App() {
         }),
         listen<TransferOffer>("incoming-offer", (event) => {
           if (!event.payload?.transfer_id) return;
+          void loadStorage();
           const pending = offersRef.current;
           if (
             pending.some(
@@ -1689,7 +1743,14 @@ export default function App() {
       disposed = true;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [addPhoneNotification, handleProgress, openBackgroundSetupOnce, pushToast, refreshPeers]);
+  }, [
+    addPhoneNotification,
+    handleProgress,
+    loadStorage,
+    openBackgroundSetupOnce,
+    pushToast,
+    refreshPeers,
+  ]);
 
   const refreshEverything = useCallback(async () => {
     setRefreshing(true);
@@ -1716,6 +1777,7 @@ export default function App() {
       setQuickSharePeers(nextQuickSharePeers);
       if (nextNotifications) setPhoneNotifications(nextNotifications);
       await loadHistory();
+      await loadStorage();
       // Views that own their data (Clipboard's recent clips) refetch on this.
       setRefreshNonce((nonce) => nonce + 1);
       // Pull the latest system clipboard into the live log as well, so the
@@ -1728,7 +1790,7 @@ export default function App() {
     } finally {
       setRefreshing(false);
     }
-  }, [loadHistory, pushToast]);
+  }, [loadHistory, loadStorage, pushToast]);
 
   // ⌘R / Ctrl+R runs the same refresh as the header's reload button instead of
   // reloading the WebView. A full reload tears down the event listeners that
@@ -1815,7 +1877,7 @@ export default function App() {
     const count = activeTransfer.item_count ?? 0;
     const speed =
       activeTransfer.status === "transferring" && activeTransfer.speed_bps > 0
-        ? ` · ${formatRate(activeTransfer.speed_bps)}`
+        ? ` · ${formatMbps(activeTransfer.speed_bps)}`
         : "";
     const detail = `${activeTransfer.file_name}${
       count > 1 ? ` · ${count} items` : ""
@@ -1993,6 +2055,9 @@ export default function App() {
                     identity={identity}
                     theme={settings.theme}
                     feedback={feedback}
+                    storage={storageInfo}
+                    cleanupBusy={cleanupBusy}
+                    onCleanupPartials={() => void cleanupPartials()}
                     onError={(message) =>
                       pushToast("Something went wrong", humanizeError(message), "danger")
                     }
@@ -2162,9 +2227,11 @@ export default function App() {
 
       {offers[0] && (
         <OfferModal
+          key={offers[0].transfer_id}
           offer={offers[0]}
           responding={responding}
-          onAccept={() => void respondToOffer(true)}
+          storage={storageInfo}
+          onAccept={(policy) => void respondToOffer(true, policy)}
           onDecline={() => void respondToOffer(false)}
         />
       )}

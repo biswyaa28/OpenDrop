@@ -1,27 +1,74 @@
-import { Check, File, Folder, Loader2, ShieldCheck, X } from "lucide-react";
-import type { TransferOffer } from "../types";
+import { useEffect, useState } from "react";
+import {
+  Check,
+  File,
+  Folder,
+  HardDrive,
+  Loader2,
+  ShieldCheck,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import type { ConflictPolicy, StorageInfo, TransferOffer } from "../types";
 import { formatBytes, itemSummary, osLabel } from "../utils/format";
 import Modal from "./ui/Modal";
 
 interface OfferModalProps {
   offer: TransferOffer;
   responding: boolean;
-  onAccept: () => void;
+  storage?: StorageInfo | null;
+  onAccept: (policy: ConflictPolicy) => void;
   onDecline: () => void;
 }
+
+const CONFLICT_OPTIONS: {
+  id: ConflictPolicy;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    id: "replace",
+    label: "Replace",
+    hint: "Overwrite the existing files with the incoming copies.",
+  },
+  {
+    id: "keep",
+    label: "Keep",
+    hint: "Keep the existing files and save the incoming copies with a suffix.",
+  },
+  {
+    id: "skip",
+    label: "Skip",
+    hint: "Leave the existing files untouched and skip the clashing incoming files.",
+  },
+];
 
 export default function OfferModal({
   offer,
   responding,
+  storage,
   onAccept,
   onDecline,
 }: OfferModalProps) {
+  const conflicts = offer.conflicts ?? [];
+  const [policy, setPolicy] = useState<ConflictPolicy | null>(
+    conflicts.length > 0 ? null : "keep",
+  );
+
+  useEffect(() => {
+    setPolicy(conflicts.length > 0 ? null : "keep");
+  }, [offer.transfer_id, conflicts.length]);
+
   const totalFiles = offer.items.length;
   const folders = new Set(
     offer.items
       .filter((item) => item.relative_path.includes("/"))
       .map((item) => item.relative_path.split("/")[0]),
   ).size;
+  const notEnoughSpace =
+    Boolean(storage && storage.total_bytes > 0) &&
+    offer.total_size > (storage?.available_bytes ?? 0);
+  const selectedHint = CONFLICT_OPTIONS.find((option) => option.id === policy)?.hint;
 
   return (
     <Modal
@@ -44,8 +91,8 @@ export default function OfferModal({
           <button
             type="button"
             className="m3-button m3-button-filled"
-            onClick={onAccept}
-            disabled={responding}
+            onClick={() => onAccept(policy ?? "keep")}
+            disabled={responding || (conflicts.length > 0 && policy === null)}
           >
             {responding ? <Loader2 size={16} className="spin" /> : <Check size={16} />}
             Accept
@@ -92,6 +139,66 @@ export default function OfferModal({
           <small>total size</small>
         </span>
       </div>
+
+      {storage && (
+        <p className={`offer-storage${notEnoughSpace ? " is-warning" : ""}`}>
+          <HardDrive size={14} aria-hidden />
+          <span>
+            <span className="mono">{formatBytes(storage.available_bytes)}</span> available
+            {storage.total_bytes > 0 && (
+              <>
+                {" "}
+                · <span className="mono">{formatBytes(storage.used_bytes)}</span> used
+              </>
+            )}
+          </span>
+          {notEnoughSpace && <strong>May not fit</strong>}
+        </p>
+      )}
+
+      {conflicts.length > 0 && (
+        <div className="offer-conflicts">
+          <div className="offer-conflicts-head">
+            <TriangleAlert size={15} aria-hidden />
+            <span>
+              <strong>
+                {conflicts.length} name {conflicts.length === 1 ? "clash" : "clashes"}
+              </strong>{" "}
+              in your download folder
+            </span>
+          </div>
+          <ul className="offer-conflict-list" aria-label="Clashing files">
+            {conflicts.map((name) => (
+              <li key={name} title={name}>
+                {name}
+              </li>
+            ))}
+          </ul>
+          <div
+            className="offer-conflict-options"
+            role="group"
+            aria-label="How to handle name clashes"
+          >
+            {CONFLICT_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={`m3-button m3-button-outlined offer-conflict-option${
+                  policy === option.id ? " is-selected" : ""
+                }`}
+                aria-pressed={policy === option.id}
+                onClick={() => setPolicy(option.id)}
+                disabled={responding}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <p className="offer-conflict-hint">
+            {selectedHint ?? "Choose Replace, Keep or Skip before accepting."}
+          </p>
+        </div>
+      )}
 
       <div className="offer-list" role="list" aria-label="Offered files">
         {offer.items.map((item, index) => {

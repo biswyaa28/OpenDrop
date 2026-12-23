@@ -1,8 +1,15 @@
 import { useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { ArrowDownLeft, Check, Copy } from "lucide-react";
-import type { Identity } from "../types";
-import { osLabel } from "../utils/format";
+import {
+  ArrowDownLeft,
+  Check,
+  Copy,
+  HardDrive,
+  Loader2,
+  Trash2,
+} from "lucide-react";
+import type { Identity, StorageInfo } from "../types";
+import { formatBytes, osLabel } from "../utils/format";
 import { pairingUri } from "../utils/pairing";
 import { useLocalAddrs } from "../utils/useLocalAddrs";
 import { qrPalette } from "../themes";
@@ -13,6 +20,9 @@ interface ReceiveViewProps {
   /** Active theme id, resolved to literal QR colors. */
   theme: string;
   feedback: Feedback;
+  storage?: StorageInfo | null;
+  cleanupBusy?: boolean;
+  onCleanupPartials?: () => void;
   onError: (message: string) => void;
 }
 
@@ -20,6 +30,9 @@ export default function ReceiveView({
   identity,
   theme,
   feedback,
+  storage,
+  cleanupBusy = false,
+  onCleanupPartials,
   onError,
 }: ReceiveViewProps) {
   const [copied, setCopied] = useState(false);
@@ -96,6 +109,80 @@ export default function ReceiveView({
           {copied ? "Copied" : "Copy ID"}
         </button>
       </section>
+
+      {storage && (
+        <section className="m3-card storage-card" aria-label="Download storage">
+          <div className="storage-card-head">
+            <div className="heading-with-icon">
+              <HardDrive size={16} aria-hidden />
+              <h2>Storage</h2>
+            </div>
+            <span className="storage-available mono">
+              {formatBytes(storage.available_bytes)} free
+            </span>
+          </div>
+
+          <div
+            className="storage-meter"
+            role="meter"
+            aria-label="Disk space used"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={
+              storage.total_bytes > 0
+                ? Math.round((storage.used_bytes / storage.total_bytes) * 100)
+                : 0
+            }
+          >
+            <span
+              style={{
+                transform: `scaleX(${
+                  storage.total_bytes > 0
+                    ? Math.min(1, storage.used_bytes / storage.total_bytes)
+                    : 0
+                })`,
+              }}
+            />
+          </div>
+
+          <p className="storage-detail">
+            <span className="mono">{formatBytes(storage.used_bytes)}</span> used
+            {storage.total_bytes > 0 && (
+              <>
+                {" "}
+                of <span className="mono">{formatBytes(storage.total_bytes)}</span>
+              </>
+            )}
+            {" "}· <span className="mono">{formatBytes(storage.available_bytes)}</span>{" "}
+            available
+          </p>
+
+          {storage.partial_files > 0 && onCleanupPartials && (
+            <div className="storage-partials">
+              <div>
+                <strong>
+                  {storage.partial_files} leftover partial{" "}
+                  {storage.partial_files === 1 ? "file" : "files"}
+                </strong>
+                <span className="mono">{formatBytes(storage.partial_bytes)}</span>
+              </div>
+              <button
+                type="button"
+                className="m3-button m3-button-outlined m3-button-small"
+                onClick={onCleanupPartials}
+                disabled={cleanupBusy}
+              >
+                {cleanupBusy ? (
+                  <Loader2 size={14} className="spin" aria-hidden />
+                ) : (
+                  <Trash2 size={14} aria-hidden />
+                )}
+                {cleanupBusy ? "Cleaning…" : "Clean up"}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

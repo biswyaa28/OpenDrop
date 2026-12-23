@@ -21,6 +21,7 @@
 //! cannot leave half a JSON document behind.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -28,8 +29,9 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use walkdir::WalkDir;
 
-use crate::models::TransferItem;
+use crate::models::{PartialCleanup, TransferItem};
 
 /// Suffix appended to the final file name while its bytes are incomplete.
 pub const PART_SUFFIX: &str = ".opendrop.part";
@@ -162,6 +164,11 @@ pub async fn save_meta(destination: &Path, meta: &ResumeMeta) -> Result<()> {
     Ok(())
 }
 
+/// The `.part` path for one manifest item under `destination`.
+pub fn part_path_for_item(destination: &Path, relative_path: &str) -> PathBuf {
+    part_path(&destination.join(safe_item_path(relative_path)))
+}
+
 /// Total number of bytes already durable in `.part` files for this manifest.
 ///
 /// A part larger than its manifest entry is ignored: the user may have edited
@@ -170,7 +177,7 @@ pub async fn save_meta(destination: &Path, meta: &ResumeMeta) -> Result<()> {
 pub fn part_offset(destination: &Path, items: &[TransferItem]) -> u64 {
     let mut done = 0u64;
     for item in items {
-        let path = part_path(&destination.join(safe_item_path(&item.relative_path)));
+        let path = part_path_for_item(destination, &item.relative_path);
         if let Ok(metadata) = std::fs::metadata(&path)
             && metadata.is_file()
             && metadata.len() <= item.size
@@ -179,6 +186,89 @@ pub fn part_offset(destination: &Path, items: &[TransferItem]) -> u64 {
         }
     }
     done
+}
+
+/// Locate leftover `.opendrop.part` files and resume sidecars under a folder.
+pub struct PartialScan {
+    pub files: usize,
+    pub bytes: u64,
+    paths: Vec<PathBuf>,
+}
+
+/// True for a sidecar name of the exact shape this module writes.
+fn is_meta_file_name(name: &str) -> bool {
+    let Some(key) = name
+        .strip_prefix(".opendrop-")
+        .and_then(|rest| rest.strip_suffix(".meta"))
+    else {
+        return false;
+    };
+    validate_resume_key(key).is_ok()
+}
+
+fn is_partial_artifact(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name.ends_with(PART_SUFFIX) || is_meta_file_name(name)
+}
+
+/// Walk `destination` for partial transfer artifacts. Unreadable entries are
+/// skipped rather than failing the scan; symlinks are never followed.
+pub fn scan_partials(destination: &Path) -> PartialScan {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    let mut paths = Vec::new();
+
+    for entry in WalkDir::new(destination)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.into_path();
+        if !is_partial_artifact(&path) {
+            continue;
+        }
+        let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        files += 1;
+        bytes = bytes.saturating_add(size);
+        paths.push(path);
+    }
+
+    PartialScan {
+        files,
+        bytes,
+        paths,
+    }
+}
+
+/// Delete leftover partial artifacts except paths in `protected` (used for
+/// transfers that are still running and must keep their resume state).
+pub fn cleanup_partials(destination: &Path, protected: &HashSet<PathBuf>) -> PartialCleanup {
+    let scan = scan_partials(destination);
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for path in scan.paths {
+        if protected.contains(&path) {
+            continue;
+        }
+        let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                files += 1;
+                bytes = bytes.saturating_add(size);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => eprintln!(
+                "opendrop: could not remove partial file {}: {err}",
+                path.display()
+            ),
+        }
+    }
+    PartialCleanup { files, bytes }
 }
 
 /// Rebuild a safe relative path from the manifest. The offer is authenticated
@@ -361,6 +451,39 @@ mod tests {
         let mut changed = items();
         changed[0].size += 1;
         assert!(load_meta(&dir, &key, &changed).await.is_none());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn partial_scan_and_cleanup_skip_protected_and_foreign_files() {
+        let dir = temp_dir();
+        let live_meta = meta_path(&dir, &"0".repeat(64)).unwrap();
+        let stale_meta = dir.join(format!(".opendrop-{}.meta", "1".repeat(64)));
+        let live_part = part_path_for_item(&dir, "a.bin");
+        let stale_part = part_path_for_item(&dir, "folder/b.bin");
+        std::fs::create_dir_all(stale_part.parent().unwrap()).unwrap();
+        std::fs::write(&stale_meta, b"meta").unwrap();
+        std::fs::write(&live_meta, b"live meta").unwrap();
+        std::fs::write(&live_part, b"live part").unwrap();
+        std::fs::write(&stale_part, b"stale part").unwrap();
+        // Unrelated hidden files and folders must never be counted.
+        std::fs::write(dir.join("notes.txt"), b"keep").unwrap();
+        std::fs::write(dir.join(".opendrop-not-a-key.meta"), b"keep").unwrap();
+
+        let scan = scan_partials(&dir);
+        assert_eq!(scan.files, 4);
+        assert_eq!(scan.bytes, 4 + 9 + 9 + 10);
+
+        let protected = HashSet::from([live_meta.clone(), live_part.clone()]);
+        let cleaned = cleanup_partials(&dir, &protected);
+        assert_eq!(cleaned.files, 2);
+        assert_eq!(cleaned.bytes, 4 + 10);
+        assert!(live_meta.exists());
+        assert!(live_part.exists());
+        assert!(!stale_meta.exists());
+        assert!(!stale_part.exists());
+        assert!(dir.join("notes.txt").exists());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
