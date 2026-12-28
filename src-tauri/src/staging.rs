@@ -197,9 +197,6 @@ fn zip_directory(root: &Path, archive: &Path) -> Result<()> {
     let file =
         fs::File::create(archive).with_context(|| format!("creating {}", archive.display()))?;
     let mut writer = ZipWriter::new(file);
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .unix_permissions(0o644);
     let root_name = display_name(root);
 
     for entry in WalkDir::new(root).follow_links(false).sort_by_file_name() {
@@ -224,11 +221,14 @@ fn zip_directory(root: &Path, archive: &Path) -> Result<()> {
         }
         if file_type.is_dir() {
             writer
-                .add_directory(format!("{name}/"), options)
+                .add_directory(
+                    format!("{name}/"),
+                    SimpleFileOptions::default().unix_permissions(0o644),
+                )
                 .with_context(|| format!("adding directory {}", path.display()))?;
         } else if file_type.is_file() {
             writer
-                .start_file(name, options)
+                .start_file(name, zip_file_options(path))
                 .with_context(|| format!("adding {}", path.display()))?;
             let mut source =
                 fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
@@ -239,6 +239,65 @@ fn zip_directory(root: &Path, archive: &Path) -> Result<()> {
 
     writer.finish().context("finishing the folder archive")?;
     Ok(())
+}
+
+/// Extensions whose contents are already compressed. Re-deflating them burns
+/// CPU and delays the offer while saving almost nothing, so they are stored
+/// verbatim; everything else uses the fastest deflate level rather than the
+/// default level 6, which has a much worse speed/ratio trade-off for a
+/// temporary archive that is deleted after one transfer.
+fn is_already_compressed(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "jpg"
+            | "jpeg"
+            | "png"
+            | "gif"
+            | "webp"
+            | "heic"
+            | "heif"
+            | "avif"
+            | "mp4"
+            | "m4v"
+            | "mov"
+            | "mkv"
+            | "webm"
+            | "avi"
+            | "mp3"
+            | "m4a"
+            | "aac"
+            | "ogg"
+            | "oga"
+            | "opus"
+            | "flac"
+            | "zip"
+            | "gz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "7z"
+            | "rar"
+            | "apk"
+            | "jar"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "pdf"
+    )
+}
+
+fn zip_file_options(path: &Path) -> SimpleFileOptions {
+    let options = SimpleFileOptions::default().unix_permissions(0o644);
+    if is_already_compressed(path) {
+        options.compression_method(CompressionMethod::Stored)
+    } else {
+        options
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(1))
+    }
 }
 
 #[cfg(test)]
@@ -276,5 +335,30 @@ mod tests {
         assert!(!Path::new(&prepared[0].path).exists());
 
         tokio::fs::remove_dir_all(&base).await.ok();
+    }
+
+    #[test]
+    fn stores_already_compressed_files_and_deflates_text() {
+        let base =
+            std::env::temp_dir().join(format!("opendrop-staging-test-{}", uuid::Uuid::new_v4()));
+        let folder = base.join("Media");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("photo.jpg"), vec![0u8; 1024]).unwrap();
+        fs::write(folder.join("notes.txt"), b"hello hello hello hello").unwrap();
+
+        let prepared = prepare(vec![folder.to_string_lossy().into_owned()], &base).unwrap();
+        let file = fs::File::open(&prepared[0].path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert_eq!(
+            archive.by_name("Media/photo.jpg").unwrap().compression(),
+            CompressionMethod::Stored
+        );
+        assert_eq!(
+            archive.by_name("Media/notes.txt").unwrap().compression(),
+            CompressionMethod::Deflated
+        );
+
+        remove(&[prepared[0].path.clone()]);
+        fs::remove_dir_all(&base).ok();
     }
 }

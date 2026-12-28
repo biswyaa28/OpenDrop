@@ -51,6 +51,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 /**
  * OpenDrop's Android shell.
@@ -722,32 +723,59 @@ class MainActivity : TauriActivity() {
       }
 
       ioExecutor.execute {
-        val resolved = JSONArray()
-        for (index in 0 until input.length()) {
-          val raw = input.optString(index, "")
-          if (raw.isBlank()) continue
-
-          val uri = Uri.parse(raw)
-          when {
-            uri.scheme == "content" -> {
-              val copied = copyToCache(uri, cacheDir, "staged_")
-              if (copied != null) {
-                resolved.put(copied.absolutePath)
-              } else {
-                Log.w(TAG, "Could not stage content URI: $raw")
+        // Snapshot the JSON array on this thread before handing entries to
+        // workers; org.json collections are not safe for concurrent reads.
+        val rawUris = Array(input.length()) { index -> input.optString(index, "") }
+        // Copy independent URIs concurrently (bounded so a 100-file share does
+        // not thrash the disk) while keeping the original selection order.
+        val results = arrayOfNulls<String>(rawUris.size)
+        val indices = rawUris.indices.filter { index -> rawUris[index].isNotBlank() }
+        val workers = Executors.newFixedThreadPool(
+          minOf(indices.size, COPY_CONCURRENCY).coerceAtLeast(1)
+        )
+        try {
+          val futures = mutableListOf<Future<*>>()
+          for (index in indices) {
+            futures.add(workers.submit {
+              val raw = rawUris[index]
+              val uri = Uri.parse(raw)
+              results[index] = when {
+                uri.scheme == "content" -> {
+                  val copied = copyToCache(uri, cacheDir, "staged_")
+                  if (copied != null) {
+                    copied.absolutePath
+                  } else {
+                    Log.w(TAG, "Could not stage content URI: $raw")
+                    null
+                  }
+                }
+                uri.scheme == "file" -> {
+                  val path = uri.path ?: raw
+                  val confined = confine(path, filesDir, cacheDir)
+                  if (confined != null) {
+                    confined.path
+                  } else {
+                    Log.w(TAG, "Rejected out-of-scope file path: $raw")
+                    null
+                  }
+                }
+                else -> raw
               }
-            }
-            uri.scheme == "file" -> {
-              val path = uri.path ?: raw
-              val confined = confine(path, filesDir, cacheDir)
-              if (confined != null) {
-                resolved.put(confined.path)
-              } else {
-                Log.w(TAG, "Rejected out-of-scope file path: $raw")
-              }
-            }
-            else -> resolved.put(raw)
+            })
           }
+          futures.forEach { future ->
+            try {
+              future.get()
+            } catch (err: Exception) {
+              Log.w(TAG, "Could not stage a selected file", err)
+            }
+          }
+        } finally {
+          workers.shutdown()
+        }
+        val resolved = JSONArray()
+        for (path in results) {
+          if (path != null) resolved.put(path)
         }
         respondToResolver(callbackId, resolved)
       }
@@ -924,7 +952,7 @@ class MainActivity : TauriActivity() {
         ?: return "The gallery could not create an entry for $name."
       try {
         resolver.openOutputStream(uri)?.use { output ->
-          FileInputStream(source).use { input -> input.copyTo(output) }
+          FileInputStream(source).use { input -> input.copyTo(output, COPY_BUFFER_BYTES) }
         } ?: run {
           resolver.delete(uri, null, null)
           return "The gallery could not open $name for writing."
@@ -958,7 +986,7 @@ class MainActivity : TauriActivity() {
         return "The gallery folder could not be created."
       }
       val target = File(base, name)
-      FileInputStream(source).use { input -> target.outputStream().use { input.copyTo(it) } }
+      FileInputStream(source).use { input -> target.outputStream().use { input.copyTo(it, COPY_BUFFER_BYTES) } }
       scanFile(target)
       return "ok"
     }
@@ -1528,7 +1556,7 @@ class MainActivity : TauriActivity() {
     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return ""
     try {
       resolver.openOutputStream(uri)?.use { output ->
-        FileInputStream(file).use { input -> input.copyTo(output) }
+        FileInputStream(file).use { input -> input.copyTo(output, COPY_BUFFER_BYTES) }
       } ?: run {
         resolver.delete(uri, null, null)
         return ""
@@ -1615,7 +1643,7 @@ class MainActivity : TauriActivity() {
       source.walkTopDown().filter { it.isFile }.forEach { file ->
         val target = File(base, file.relativeTo(source).path)
         target.parentFile?.mkdirs()
-        FileInputStream(file).use { input -> target.outputStream().use { input.copyTo(it) } }
+        FileInputStream(file).use { input -> target.outputStream().use { input.copyTo(it, COPY_BUFFER_BYTES) } }
         scanFile(target)
       }
       return base.absolutePath
@@ -1623,7 +1651,7 @@ class MainActivity : TauriActivity() {
 
     if (!base.exists() && !base.mkdirs()) return ""
     val target = File(base, source.name)
-    FileInputStream(source).use { input -> target.outputStream().use { input.copyTo(it) } }
+    FileInputStream(source).use { input -> target.outputStream().use { input.copyTo(it, COPY_BUFFER_BYTES) } }
     scanFile(target)
     return target.absolutePath
   }
@@ -1720,21 +1748,40 @@ class MainActivity : TauriActivity() {
 
     Thread {
       pruneSharedInbound(sharedDir)
-      val copied = sources.mapNotNull { source ->
-        source.input.use { input ->
-          copyStreamToCache(input, sharedDir, "shared_", source.displayName)?.let { file ->
-            SharedFile(
-              path = file.absolutePath,
-              name = source.displayName,
-              size = file.length(),
-              mime = source.mime,
-            )
+      val copied = arrayOfNulls<SharedFile>(sources.size)
+      val workers = Executors.newFixedThreadPool(
+        minOf(sources.size, COPY_CONCURRENCY).coerceAtLeast(1)
+      )
+      try {
+        val futures = mutableListOf<Future<*>>()
+        sources.forEachIndexed { index, source ->
+          futures.add(workers.submit {
+            source.input.use { input ->
+              copyStreamToCache(input, sharedDir, "shared_", source.displayName)?.let { file ->
+                copied[index] = SharedFile(
+                  path = file.absolutePath,
+                  name = source.displayName,
+                  size = file.length(),
+                  mime = source.mime,
+                )
+              }
+            }
+          })
+        }
+        futures.forEach { future ->
+          try {
+            future.get()
+          } catch (err: Exception) {
+            Log.w(TAG, "Could not copy a shared file", err)
           }
         }
+      } finally {
+        workers.shutdown()
       }
-      if (copied.isEmpty()) return@Thread
+      val files = copied.filterNotNull()
+      if (files.isEmpty()) return@Thread
 
-      synchronized(pendingLock) { pendingSharedFiles.addAll(copied) }
+      synchronized(pendingLock) { pendingSharedFiles.addAll(files) }
       dispatchShareEvent()
     }.start()
   }
@@ -1809,7 +1856,7 @@ class MainActivity : TauriActivity() {
         duplicate += 1
       }
 
-      target.outputStream().use { output -> input.copyTo(output) }
+      target.outputStream().use { output -> input.copyTo(output, COPY_BUFFER_BYTES) }
       target
     } catch (err: Exception) {
       Log.w(TAG, "Could not write a shared file to ${directory.absolutePath}", err)
@@ -1892,9 +1939,13 @@ class MainActivity : TauriActivity() {
     const val MAX_SERVICE_TEXT_CHARS = 120
     const val CLIPBOARD_ECHO_WINDOW_MS = 15_000L
     const val APK_MIME_TYPE = "application/vnd.android.package-archive"
-    const val SHARED_INBOUND_DIR = "shared_inbound"
+    val SHARED_INBOUND_DIR = "shared_inbound"
     const val SHARED_INBOUND_MAX_AGE_MS = 24 * 60 * 60 * 1000L
     const val INSTALL_RESULT_ACTION = "com.opendrop.app.INSTALL_RESULT"
+    /** Copy buffer for staging, export and gallery writes. */
+    const val COPY_BUFFER_BYTES = 256 * 1024
+    /** Bounded concurrency for copying independent content URIs. */
+    const val COPY_CONCURRENCY = 4
 
     /** Installers that may not answer `queryIntentActivities` on some OEMs. */
     val KNOWN_INSTALLER_PACKAGES =

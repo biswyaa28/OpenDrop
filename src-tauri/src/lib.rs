@@ -5,6 +5,7 @@ mod diagnostics;
 mod discovery;
 mod engine;
 mod file_names;
+mod hash_cache;
 mod manual;
 mod models;
 mod p2p;

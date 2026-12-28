@@ -34,7 +34,10 @@ use super::{
 
 /// Android's `PayloadChunk` bodies stay well below the mDNS/UDP MTU once split;
 /// 64 KiB is the same chunk size NearDrop and Quick Share use.
-pub const CHUNK_SIZE: usize = 64 * 1024;
+/// Payload size per Quick Share data frame. 256 KiB fits comfortably inside
+/// both ends' frame limits while cutting protobuf/crypto/write overhead by 4x
+/// compared with the old 64 KiB chunks.
+pub const CHUNK_SIZE: usize = 256 * 1024;
 
 /// A receiver that never sends `LAST_CHUNK` must not grow the reassembly map
 /// without bound. A Quick Share application frame is small; this headroom is

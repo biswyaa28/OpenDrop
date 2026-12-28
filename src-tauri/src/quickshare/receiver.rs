@@ -7,7 +7,6 @@
 
 use std::{
     collections::HashMap,
-    io::SeekFrom,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -16,7 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use prost::Message;
 use rand::Rng;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter},
     sync::{mpsc, oneshot},
 };
 use uuid::Uuid;
@@ -44,6 +43,13 @@ const FREE_SPACE_HEADROOM: u64 = 32 * 1024 * 1024;
 const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Android drops a connection that stops answering keep-alives.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Minimum gap between `transfer-progress` events while receiving. Matching the
+/// sender's cadence keeps a gigabyte-sized file from flooding the event channel
+/// with thousands of updates per second.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+/// Buffer writes before touching the file handle so 64 KiB chunks coalesce
+/// into far fewer blocking disk operations.
+const WRITE_BUFFER_BYTES: usize = 256 * 1024;
 
 /// One file advertised in the Quick Share introduction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +103,7 @@ pub struct ReceiverConfig {
 
 struct ReceivedFile {
     path: PathBuf,
-    file: tokio::fs::File,
+    file: BufWriter<tokio::fs::File>,
     name: String,
     size: u64,
     received: u64,
@@ -282,11 +288,16 @@ where
         progress_event(&transfer_id, &label, 0, total_size, 0, "offering", None),
     );
 
-    let conflicts: Vec<String> = files
-        .iter()
-        .filter(|file| std::fs::symlink_metadata(config.downloads_dir.join(&file.name)).is_ok())
-        .map(|file| file.name.clone())
-        .collect();
+    let conflict_dir = config.downloads_dir.clone();
+    let conflict_names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
+    let conflicts: Vec<String> = tokio::task::spawn_blocking(move || {
+        conflict_names
+            .into_iter()
+            .filter(|name| std::fs::symlink_metadata(conflict_dir.join(name)).is_ok())
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
     let (decision_tx, mut decision_rx) = oneshot::channel();
     if events
         .send(ReceiverEvent::Offer {
@@ -325,20 +336,20 @@ where
         )
         .await;
         let _ = send_disconnection(&mut writer, &keys, &mut send_seq).await;
-        emit_progress(
-            &events,
-            progress_event(&transfer_id, &label, 0, total_size, 0, "declined", None),
-        );
         emit_finished(
             &events,
             FinishedTransfer {
-                transfer_id,
+                transfer_id: transfer_id.clone(),
                 peer_name,
                 items,
                 total_size,
                 saved_paths: Vec::new(),
                 status: "declined".to_string(),
             },
+        );
+        emit_progress(
+            &events,
+            progress_event(&transfer_id, &label, 0, total_size, 0, "declined", None),
         );
         return Ok(());
     }
@@ -354,6 +365,17 @@ where
                     &sharing_connection_response(share::ResponseStatus::NotEnoughSpace),
                 )
                 .await;
+                emit_finished(
+                    &events,
+                    FinishedTransfer {
+                        transfer_id: transfer_id.clone(),
+                        peer_name,
+                        items,
+                        total_size,
+                        saved_paths: Vec::new(),
+                        status: "failed".to_string(),
+                    },
+                );
                 emit_progress(
                     &events,
                     progress_event(
@@ -365,17 +387,6 @@ where
                         "failed",
                         Some(err.to_string()),
                     ),
-                );
-                emit_finished(
-                    &events,
-                    FinishedTransfer {
-                        transfer_id,
-                        peer_name,
-                        items,
-                        total_size,
-                        saved_paths: Vec::new(),
-                        status: "failed".to_string(),
-                    },
                 );
                 return Err(err);
             }
@@ -395,6 +406,7 @@ where
     let mut skipped_done = std::collections::HashSet::new();
     let started = Instant::now();
     let mut received = 0u64;
+    let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
     let complete = |sinks: &HashMap<i64, ReceivedFile>,
                     skipped: &std::collections::HashSet<i64>,
                     skipped_done: &std::collections::HashSet<i64>| {
@@ -489,10 +501,34 @@ where
             }
 
             if !body.is_empty() {
-                sink.file.seek(SeekFrom::Start(offset as u64)).await?;
+                // Chunks are checked to be strictly sequential above, so no
+                // seek is needed before each write.
                 sink.file.write_all(body).await?;
                 sink.received += body.len() as u64;
                 received += body.len() as u64;
+                if last_progress.elapsed() >= PROGRESS_INTERVAL {
+                    last_progress = Instant::now();
+                    let elapsed = started.elapsed().as_secs_f64().max(0.001);
+                    let speed = (received as f64 / elapsed) as u64;
+                    emit_progress(
+                        &events,
+                        progress_event(
+                            &transfer_id,
+                            &sink.name,
+                            received,
+                            total_size,
+                            speed,
+                            "transferring",
+                            None,
+                        ),
+                    );
+                }
+            }
+            if chunk.flags.unwrap_or(0) & nc::LAST_CHUNK != 0 {
+                sink.file.flush().await?;
+                sink.done = true;
+                // Always land a final per-file byte count, even when it is the
+                // only progress event the file produced.
                 let elapsed = started.elapsed().as_secs_f64().max(0.001);
                 let speed = (received as f64 / elapsed) as u64;
                 emit_progress(
@@ -507,10 +543,7 @@ where
                         None,
                     ),
                 );
-            }
-            if chunk.flags.unwrap_or(0) & nc::LAST_CHUNK != 0 {
-                sink.file.flush().await?;
-                sink.done = true;
+                last_progress = Instant::now();
             }
 
             if complete(&sinks, &skipped, &skipped_done) {
@@ -550,6 +583,17 @@ where
         } else {
             "failed"
         };
+        emit_finished(
+            &events,
+            FinishedTransfer {
+                transfer_id: transfer_id.clone(),
+                peer_name,
+                items,
+                total_size,
+                saved_paths: Vec::new(),
+                status: status.to_string(),
+            },
+        );
         emit_progress(
             &events,
             progress_event(
@@ -562,17 +606,6 @@ where
                 Some(message),
             ),
         );
-        emit_finished(
-            &events,
-            FinishedTransfer {
-                transfer_id,
-                peer_name,
-                items,
-                total_size,
-                saved_paths: Vec::new(),
-                status: status.to_string(),
-            },
-        );
         return Err(err);
     }
 
@@ -583,6 +616,17 @@ where
         .collect();
     saved_paths.sort();
     sinks.clear();
+    emit_finished(
+        &events,
+        FinishedTransfer {
+            transfer_id: transfer_id.clone(),
+            peer_name,
+            items,
+            total_size,
+            saved_paths,
+            status: "completed".to_string(),
+        },
+    );
     emit_progress(
         &events,
         progress_event(
@@ -594,17 +638,6 @@ where
             "completed",
             None,
         ),
-    );
-    emit_finished(
-        &events,
-        FinishedTransfer {
-            transfer_id,
-            peer_name,
-            items,
-            total_size,
-            saved_paths,
-            status: "completed".to_string(),
-        },
     );
     let _ = send_disconnection(&mut writer, &keys, &mut send_seq).await;
     Ok(())
@@ -633,10 +666,26 @@ pub(crate) async fn write_frame<W>(writer: &mut W, payload: &[u8]) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
-    writer
-        .write_all(&(payload.len() as u32).to_be_bytes())
-        .await?;
-    writer.write_all(payload).await?;
+    // Length prefix and payload go out through one vectored write instead of
+    // two separate stream writes per frame.
+    let header = (payload.len() as u32).to_be_bytes();
+    let mut header_offset = 0usize;
+    let mut payload_offset = 0usize;
+    while header_offset < header.len() || payload_offset < payload.len() {
+        let slices = [
+            std::io::IoSlice::new(&header[header_offset..]),
+            std::io::IoSlice::new(&payload[payload_offset..]),
+        ];
+        let written = writer.write_vectored(&slices).await?;
+        if written == 0 {
+            return Err(anyhow!("Quick Share write returned zero bytes"));
+        }
+        let mut remaining = written;
+        let head_take = remaining.min(header.len() - header_offset);
+        header_offset += head_take;
+        remaining -= head_take;
+        payload_offset += remaining.min(payload.len() - payload_offset);
+    }
     writer.flush().await?;
     Ok(())
 }
@@ -1086,7 +1135,7 @@ async fn prepare_files(
                 file.payload_id,
                 ReceivedFile {
                     path: target,
-                    file: handle,
+                    file: BufWriter::with_capacity(WRITE_BUFFER_BYTES, handle),
                     name: file.name.clone(),
                     size: file.size,
                     received: 0,

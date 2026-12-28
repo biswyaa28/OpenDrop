@@ -136,6 +136,12 @@ pub async fn load_meta(
 /// Write the sidecar through a temporary file in the same directory, then
 /// rename it over the old copy. Readers see either the previous complete JSON
 /// or the new complete JSON, never a truncated one.
+///
+/// Kept compact and without an fsync on purpose: this is written once a second
+/// during a download and once per file, and the `.part` files on disk are the
+/// source of truth for resume. A power cut that loses the latest sidecar costs
+/// at most a repeat approval prompt, never data integrity — while a fsync per
+/// file turned a many-file transfer into hundreds of blocking disk flushes.
 pub async fn save_meta(destination: &Path, meta: &ResumeMeta) -> Result<()> {
     tokio::fs::create_dir_all(destination)
         .await
@@ -150,13 +156,12 @@ pub async fn save_meta(destination: &Path, meta: &ResumeMeta) -> Result<()> {
 
     let mut updated = meta.clone();
     updated.updated_at = now_millis();
-    let bytes = serde_json::to_vec_pretty(&updated)?;
+    let bytes = serde_json::to_vec(&updated)?;
     let mut file = tokio::fs::File::create(&temporary)
         .await
         .with_context(|| format!("creating {}", temporary.display()))?;
     file.write_all(&bytes).await?;
     file.flush().await?;
-    file.sync_all().await?;
     drop(file);
     tokio::fs::rename(&temporary, &path)
         .await

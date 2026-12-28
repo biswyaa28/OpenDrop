@@ -33,7 +33,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use iroh_blobs::{
-    BlobFormat, BlobsProtocol,
+    BlobFormat, BlobsProtocol, Hash, HashAndFormat,
     api::{
         Store, TempTag,
         blobs::AddPathOptions,
@@ -131,10 +131,11 @@ const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 /// A dropped socket is retried four times with exponential backoff before the
-/// transfer is marked failed. 1 + 2 + 4 + 8 seconds keeps the whole budget
-/// around twenty seconds while leaving short Wi-Fi hiccups room to heal.
+/// transfer is marked failed. 0.5 + 1 + 2 + 4 seconds keeps the whole budget
+/// short while leaving brief Wi-Fi hiccups room to heal; the receiver keeps its
+/// partial state, so the first retry is cheap and should not feel like a stall.
 const TRANSFER_MAX_RETRIES: u32 = 4;
-const RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
+const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
 /// Sidecar writes during a transfer are throttled: the final acknowledgement
 /// is persisted on every completed file, and a long single file only needs a
 /// checkpoint once a second.
@@ -245,6 +246,9 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub endpoint: Endpoint,
     pub store: Store,
+    /// Small persisted cache of file path + size + mtime -> blob hash, so
+    /// re-sending an unchanged file skips hashing it again.
+    pub hash_cache: crate::hash_cache::HashCache,
     /// One downloader for the whole process. `Store::downloader` returns a
     /// stateful object that pools connections; creating it per transfer (as
     /// this used to) throws that pool away and re-handshakes every time.
@@ -1537,6 +1541,7 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
     let phone_notifications_path = data_dir.join("phone-notifications.json");
     let notification_outbox_path = data_dir.join("notification-outbox.json");
     let android_clipboard_pending_path = data_dir.join("android-clipboard-pending.json");
+    let hash_cache = crate::hash_cache::HashCache::load(&data_dir);
 
     // Bind the manual-connect probe before the state exists so the advertised
     // address in the UI always points at a live listener.
@@ -1547,6 +1552,7 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         data_dir,
         endpoint,
         store,
+        hash_cache,
         downloader: OnceLock::new(),
         storage,
         address_lookup,
@@ -2050,7 +2056,15 @@ impl ControlHandler {
         let stored_meta = resume::load_meta(&destination, &resume_key, &offer.items).await;
         let has_resume_state = stored_meta.is_some();
         let resuming = offer.resume && has_resume_state;
-        offer.conflicts = find_conflicts(&destination, &offer.items);
+        // Stat every manifested path off the async runtime: a 10k-file
+        // selection on mobile flash must not stall control heartbeats or the
+        // approval sheet while these lookups run.
+        let conflict_dir = destination.clone();
+        let conflict_items = offer.items.clone();
+        offer.conflicts =
+            tokio::task::spawn_blocking(move || find_conflicts(&conflict_dir, &conflict_items))
+                .await
+                .context("checking the download folder for conflicts")?;
         // A trusted sender still needs an explicit Replace/Keep/Skip choice if
         // the incoming names clash, so only skip the sheet when there is no
         // conflict (or when this is just resuming an already approved offer).
@@ -2091,12 +2105,19 @@ impl ControlHandler {
         });
         match running {
             Some(true) => {
+                let offset_dir = destination.clone();
+                let offset_items = offer.items.clone();
+                let resume_offset = tokio::task::spawn_blocking(move || {
+                    resume::part_offset(&offset_dir, &offset_items)
+                })
+                .await
+                .unwrap_or(0);
                 write_message(
                     &mut send,
                     &ControlMessage::OfferResponse {
                         transfer_id: offer.transfer_id.clone(),
                         accepted: true,
-                        resume_offset: resume::part_offset(&destination, &offer.items),
+                        resume_offset,
                     },
                 )
                 .await?;
@@ -2171,8 +2192,18 @@ impl ControlHandler {
         let accepted = decision.accepted;
         let conflict_policy = decision.conflict_policy;
 
+        // Bytes already durable in `.part` files, computed once off the async
+        // runtime and reused by both the response and the receive task below.
+        let durable = if accepted {
+            let offset_dir = destination.clone();
+            let offset_items = offer.items.clone();
+            tokio::task::spawn_blocking(move || resume::part_offset(&offset_dir, &offset_items))
+                .await
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let resume_offset = if accepted {
-            let durable = resume::part_offset(&destination, &offer.items);
             // A retry also knows the highest offset the previous attempt
             // acknowledged, even for bytes that are still only in the blob
             // store. Report the larger value so the sender resumes its progress
@@ -2254,6 +2285,7 @@ impl ControlHandler {
                     &task_control,
                     &task_offer,
                     conflict_policy,
+                    durable,
                 )
                 .await
             {
@@ -2280,6 +2312,25 @@ impl ControlHandler {
                         },
                     )
                     .await;
+                    // Persist history first: the Android shell reacts to this
+                    // terminal event by looking the record up and mirroring its
+                    // saved_paths, which used to race the write and poll.
+                    emit_progress(
+                        &task_state,
+                        TransferProgressEvent {
+                            transfer_id: task_offer.transfer_id.clone(),
+                            direction: "receive".into(),
+                            peer_name: task_offer.sender_name.clone(),
+                            item_count: task_offer.items.len(),
+                            file_name: offer_label(&task_offer),
+                            bytes_transferred: task_offer.total_size,
+                            total_bytes: task_offer.total_size,
+                            speed_bps: 0,
+                            connection_type: connection_type(&task_connection),
+                            status: "completed".into(),
+                            error: None,
+                        },
+                    );
                 }
                 Err(err) => {
                     let message = format!("{err:#}");
@@ -2412,6 +2463,7 @@ impl ControlHandler {
         control: &ControlStream,
         offer: &TransferOffer,
         conflict_policy: ConflictPolicy,
+        resume_offset: u64,
     ) -> Result<ReceivedFiles> {
         let ticket: BlobTicket = offer
             .ticket
@@ -2457,9 +2509,8 @@ impl ControlHandler {
         let conn_type = connection_type(connection);
         let resume_key = resume::resume_key(&offer.sender_id, &offer.items);
 
-        // Bytes already durable in `.part` files. This is what the handshake
-        // reported to the sender, and what the first progress event shows.
-        let resume_offset = resume::part_offset(&destination, &offer.items);
+        // `resume_offset` is the durable `.part` byte count the offer handler
+        // already computed and reported to the sender in its response.
         let meta = resume::ResumeMeta {
             version: 1,
             resume_key: resume_key.clone(),
@@ -2650,7 +2701,9 @@ impl ControlHandler {
             .context("loading downloaded collection")?;
 
         // Verify the payload against the manifest the user approved before a
-        // single byte is written outside the blob store.
+        // single byte is written outside the blob store, and remember each
+        // verified blob's size so the export loop does not query it again.
+        let mut entries: Vec<(String, Hash, u64)> = Vec::new();
         let mut actual: Vec<(String, u64)> = Vec::new();
         for (relative_name, hash) in collection.iter() {
             let relative = safe_relative_path(relative_name)?;
@@ -2659,13 +2712,13 @@ impl ControlHandler {
                 _ => bail!("downloaded blob for {} is incomplete", relative.display()),
             };
             actual.push((manifest_name(&relative.to_string_lossy()), size));
+            entries.push((relative_name.to_string(), *hash, size));
         }
         verify_offer_manifest(&offer.items, &actual, offer.total_size)?;
 
         let mut written: Vec<PathBuf> = Vec::new();
-        let mut acknowledged = resume_offset;
-        for (relative_name, hash) in collection.iter() {
-            let relative = safe_relative_path(relative_name)?;
+        for (relative_name, hash, size) in entries {
+            let relative = safe_relative_path(&relative_name)?;
             let base = destination.join(relative);
             if let Some(parent) = base.parent() {
                 tokio::fs::create_dir_all(parent)
@@ -2677,10 +2730,6 @@ impl ControlHandler {
             // size and BLAKE3 digest still match the authenticated manifest.
             let part = resume::part_path(&base);
             let expected = hash.to_hex().to_string();
-            let size = match self.state.store.blobs().status(*hash).await {
-                Ok(BlobStatus::Complete { size }) => size,
-                _ => bail!("downloaded blob for {} is incomplete", base.display()),
-            };
 
             // A retry that failed mid-export may already have promoted this
             // file. Writing it again would create a second "(1)" copy, so treat
@@ -2688,9 +2737,6 @@ impl ControlHandler {
             // done.
             if resume::part_is_complete(&base, size, &expected).await {
                 written.push(base.clone());
-                acknowledged = acknowledged.saturating_add(size).min(offer.total_size);
-                meta.last_acknowledged_offset = acknowledged;
-                let _ = resume::save_meta(&destination, &meta).await;
                 continue;
             }
 
@@ -2699,9 +2745,6 @@ impl ControlHandler {
             if conflict_policy == ConflictPolicy::Skip
                 && tokio::fs::symlink_metadata(&base).await.is_ok()
             {
-                acknowledged = acknowledged.saturating_add(size).min(offer.total_size);
-                meta.last_acknowledged_offset = acknowledged;
-                let _ = resume::save_meta(&destination, &meta).await;
                 continue;
             }
 
@@ -2710,12 +2753,20 @@ impl ControlHandler {
                 self.state
                     .store
                     .blobs()
-                    .export(*hash, &part)
+                    .export(hash, &part)
                     .await
                     .with_context(|| format!("exporting {}", part.display()))?;
-                if !resume::part_is_complete(&part, size, &expected).await {
-                    let _ = tokio::fs::remove_file(&part).await;
-                    bail!("hash verification failed for {}", base.display());
+                // The blob was verified by the downloader and `status` above
+                // confirmed it is complete, so export copies authenticated
+                // bytes. Only check the length here: re-hashing the entire
+                // freshly exported file doubled the disk reads of every large
+                // receive and delayed "completed" for no integrity gain.
+                match tokio::fs::metadata(&part).await {
+                    Ok(metadata) if metadata.is_file() && metadata.len() == size => {}
+                    _ => {
+                        let _ = tokio::fs::remove_file(&part).await;
+                        bail!("exported size mismatch for {}", base.display());
+                    }
                 }
             }
 
@@ -2751,9 +2802,6 @@ impl ControlHandler {
                     // A concurrent writer created the path while exporting.
                     if tokio::fs::symlink_metadata(&base).await.is_ok() {
                         let _ = tokio::fs::remove_file(&part).await;
-                        acknowledged = acknowledged.saturating_add(size).min(offer.total_size);
-                        meta.last_acknowledged_offset = acknowledged;
-                        let _ = resume::save_meta(&destination, &meta).await;
                         continue;
                     }
                     base.clone()
@@ -2763,10 +2811,6 @@ impl ControlHandler {
                 .await
                 .with_context(|| format!("publishing {}", target.display()))?;
             written.push(target);
-
-            acknowledged = acknowledged.saturating_add(size).min(offer.total_size);
-            meta.last_acknowledged_offset = acknowledged;
-            let _ = resume::save_meta(&destination, &meta).await;
         }
         resume::cleanup_best_effort(&destination, &resume_key, &offer.items).await;
 
@@ -2799,23 +2843,9 @@ impl ControlHandler {
             }
         }
 
-        emit_progress(
-            &self.state,
-            TransferProgressEvent {
-                transfer_id: offer.transfer_id.clone(),
-                direction: "receive".into(),
-                peer_name: offer.sender_name.clone(),
-                item_count: offer.items.len(),
-                file_name: label,
-                bytes_transferred: offer.total_size,
-                total_bytes: offer.total_size,
-                speed_bps: 0,
-                connection_type: conn_type,
-                status: "completed".into(),
-                error: None,
-            },
-        );
-
+        // The terminal "completed" event is emitted by the caller after it has
+        // persisted the history record, so frontends that read the record in
+        // response to completion never race the write.
         Ok(ReceivedFiles {
             saved_path,
             saved_paths,
@@ -2846,12 +2876,17 @@ fn message_name(message: &ControlMessage) -> &'static str {
 }
 
 async fn write_message<T: Serialize>(send: &mut SendStream, message: &T) -> Result<()> {
-    let bytes = serde_json::to_vec(message)?;
-    if bytes.len() > MAX_CONTROL_FRAME {
-        bail!("control message too large ({} bytes)", bytes.len());
+    // Serialise length + payload into one buffer so the frame goes out in a
+    // single QUIC stream write instead of two.
+    let mut frame = Vec::with_capacity(4 + 256);
+    frame.extend_from_slice(&[0u8; 4]);
+    serde_json::to_writer(&mut frame, message)?;
+    let length = frame.len() - 4;
+    if length > MAX_CONTROL_FRAME {
+        bail!("control message too large ({length} bytes)");
     }
-    send.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
-    send.write_all(&bytes).await?;
+    frame[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    send.write_all(&frame).await?;
     send.flush().await?;
     Ok(())
 }
@@ -3044,7 +3079,6 @@ pub async fn send_transfer(
     let prepared = match prepare_transfer(&state, &paths).await {
         Ok(prepared) => prepared,
         Err(err) => {
-            emit_failed(&state, &transfer_id, "send", &format!("{err:#}"));
             record_transfer(
                 &state,
                 TransferRecord {
@@ -3060,6 +3094,7 @@ pub async fn send_transfer(
                 },
             )
             .await;
+            emit_failed(&state, &transfer_id, "send", &format!("{err:#}"));
             // Preparation failed, so this transfer will never stream the
             // staged copies: release them now instead of leaking the cache.
             cleanup_staged_sources(&state, &paths);
@@ -3113,13 +3148,12 @@ pub async fn send_transfer(
     let outcome = match send_offer(&state, remote, &offer, &label, &peer_name, &control).await {
         Ok(outcome) => outcome,
         Err(err) => {
-            emit_failed(&state, &transfer_id, "send", &format!("{err:#}"));
             record_transfer(
                 &state,
                 TransferRecord {
                     transfer_id: transfer_id.clone(),
                     direction: "send".into(),
-                    peer_name,
+                    peer_name: peer_name.clone(),
                     items: offer.items.clone(),
                     total_size: offer.total_size,
                     saved_path: None,
@@ -3129,6 +3163,7 @@ pub async fn send_transfer(
                 },
             )
             .await;
+            emit_failed(&state, &transfer_id, "send", &format!("{err:#}"));
             cleanup_staged_sources(&state, &paths);
             return Err(err);
         }
@@ -3270,6 +3305,21 @@ async fn send_offer_once(
                     bail!("peer answered for a different transfer");
                 }
                 if !decision {
+                    record_transfer(
+                        state,
+                        TransferRecord {
+                            transfer_id: offer.transfer_id.clone(),
+                            direction: "send".into(),
+                            peer_name: peer_name.to_string(),
+                            items: offer.items.clone(),
+                            total_size: offer.total_size,
+                            saved_path: None,
+                            saved_paths: Vec::new(),
+                            status: "declined".into(),
+                            timestamp: now_millis(),
+                        },
+                    )
+                    .await;
                     emit_progress(
                         state,
                         TransferProgressEvent {
@@ -3286,21 +3336,6 @@ async fn send_offer_once(
                             error: None,
                         },
                     );
-                    record_transfer(
-                        state,
-                        TransferRecord {
-                            transfer_id: offer.transfer_id.clone(),
-                            direction: "send".into(),
-                            peer_name: peer_name.to_string(),
-                            items: offer.items.clone(),
-                            total_size: offer.total_size,
-                            saved_path: None,
-                            saved_paths: Vec::new(),
-                            status: "declined".into(),
-                            timestamp: now_millis(),
-                        },
-                    )
-                    .await;
                     finish_control(control).await;
                     connection.close(0u32.into(), b"declined");
                     return Ok(SendOutcome::Declined);
@@ -3355,6 +3390,21 @@ async fn send_offer_once(
                 if transfer_id != offer.transfer_id {
                     continue;
                 }
+                record_transfer(
+                    state,
+                    TransferRecord {
+                        transfer_id: offer.transfer_id.clone(),
+                        direction: "send".into(),
+                        peer_name: peer_name.to_string(),
+                        items: offer.items.clone(),
+                        total_size: offer.total_size,
+                        saved_path: None,
+                        saved_paths: Vec::new(),
+                        status: "completed".into(),
+                        timestamp: now_millis(),
+                    },
+                )
+                .await;
                 emit_progress(
                     state,
                     TransferProgressEvent {
@@ -3371,21 +3421,6 @@ async fn send_offer_once(
                         error: None,
                     },
                 );
-                record_transfer(
-                    state,
-                    TransferRecord {
-                        transfer_id: offer.transfer_id.clone(),
-                        direction: "send".into(),
-                        peer_name: peer_name.to_string(),
-                        items: offer.items.clone(),
-                        total_size: offer.total_size,
-                        saved_path: None,
-                        saved_paths: Vec::new(),
-                        status: "completed".into(),
-                        timestamp: now_millis(),
-                    },
-                )
-                .await;
                 finish_control(control).await;
                 connection.close(0u32.into(), b"complete");
                 return Ok(SendOutcome::Completed);
@@ -3394,7 +3429,6 @@ async fn send_offer_once(
                 if transfer_id != offer.transfer_id {
                     continue;
                 }
-                emit_failed(state, &offer.transfer_id, "send", &error);
                 record_transfer(
                     state,
                     TransferRecord {
@@ -3410,6 +3444,7 @@ async fn send_offer_once(
                     },
                 )
                 .await;
+                emit_failed(state, &offer.transfer_id, "send", &error);
                 finish_control(control).await;
                 connection.close(0u32.into(), b"receiver-failed");
                 return Ok(SendOutcome::Failed);
@@ -4131,22 +4166,13 @@ async fn prepare_transfer(state: &AppState, paths: &[String]) -> Result<Prepared
     // file is independent, so the serial loop this replaces left both the cores
     // and the disk idle most of the time — which is what "Preparing files…" was
     // actually waiting on.
-    let store = &state.store;
+    let state_ref = state;
     let imported = stream::iter(
         files
             .into_iter()
             .enumerate()
             .map(|(index, file)| async move {
-                let outcome = store
-                    .blobs()
-                    .add_path_with_opts(AddPathOptions {
-                        path: file.absolute.clone(),
-                        format: BlobFormat::Raw,
-                        // Reference files in place instead of duplicating multi-GB
-                        // content inside the cache. The store may fall back to copying.
-                        mode: ImportMode::TryReference,
-                    })
-                    .temp_tag()
+                let outcome = import_selected_file(state_ref, &file)
                     .await
                     .with_context(|| format!("importing {}", file.absolute.display()));
                 (index, outcome.map(|tag| (file, tag)))
@@ -4155,6 +4181,8 @@ async fn prepare_transfer(state: &AppState, paths: &[String]) -> Result<Prepared
     .buffer_unordered(IMPORT_CONCURRENCY)
     .collect::<Vec<_>>()
     .await;
+    // Persist any newly computed hashes once per selection, not per file.
+    state.hash_cache.persist();
 
     // Restore the selection order, so the manifest the receiver verifies is the
     // one the user was shown.
@@ -4198,6 +4226,47 @@ struct SelectedFile {
     absolute: PathBuf,
     relative: String,
     size: u64,
+    /// Modification time used to validate the hash cache entry.
+    mtime_ns: u64,
+}
+
+/// Import one selected file, reusing a cached hash when the file and the blob
+/// store both still match. A stale cache entry just falls through to a normal
+/// import and overwrites the entry.
+async fn import_selected_file(state: &AppState, file: &SelectedFile) -> Result<TempTag> {
+    if let Some(hash) = state
+        .hash_cache
+        .lookup(&file.absolute, file.size, file.mtime_ns)
+        && let Ok(BlobStatus::Complete { size }) = state.store.blobs().status(hash).await
+        && size == file.size
+        && let Ok(tag) = state
+            .store
+            .tags()
+            .temp_tag(HashAndFormat {
+                hash,
+                format: BlobFormat::Raw,
+            })
+            .await
+    {
+        return Ok(tag);
+    }
+
+    let tag = state
+        .store
+        .blobs()
+        .add_path_with_opts(AddPathOptions {
+            path: file.absolute.clone(),
+            format: BlobFormat::Raw,
+            // Reference files in place instead of duplicating multi-GB
+            // content inside the cache. The store may fall back to copying.
+            mode: ImportMode::TryReference,
+        })
+        .temp_tag()
+        .await?;
+    state
+        .hash_cache
+        .record(&file.absolute, file.size, file.mtime_ns, tag.hash());
+    Ok(tag)
 }
 
 fn collect_files(paths: &[String]) -> Result<Vec<SelectedFile>> {
@@ -4223,10 +4292,12 @@ fn collect_files(paths: &[String]) -> Result<Vec<SelectedFile>> {
                 .filter(|name| !name.is_empty())
                 .ok_or_else(|| anyhow!("cannot derive a file name from {}", root.display()))?;
             let relative = dedupe_name(name, &mut seen);
+            let (size, mtime_ns) = crate::hash_cache::fingerprint(&metadata);
             files.push(SelectedFile {
                 absolute: root,
                 relative,
-                size: metadata.len(),
+                size,
+                mtime_ns,
             });
             continue;
         }
@@ -4274,11 +4345,14 @@ fn collect_files(paths: &[String]) -> Result<Vec<SelectedFile>> {
                 relative.to_string_lossy().replace('\\', "/")
             );
             let relative = dedupe_name(relative, &mut seen);
-            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            let (size, mtime_ns) = std::fs::metadata(entry.path())
+                .map(|meta| crate::hash_cache::fingerprint(&meta))
+                .unwrap_or((0, 0));
             files.push(SelectedFile {
                 absolute: entry.path().to_path_buf(),
                 relative,
                 size,
+                mtime_ns,
             });
         }
     }
