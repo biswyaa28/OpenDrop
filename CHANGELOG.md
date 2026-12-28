@@ -6,18 +6,40 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.4] — 2026-12-29
+
 ### Added
 
 - **Connection check** screen (new tab, also linked from Devices and the empty
   Send view) reports the local network address, mDNS/UDP discovery listeners,
   direct-connect probe port, nearby peers and receiving state, with an
   actionable fix for anything that failed and a copyable report.
+- Re-sending an unchanged file reuses a cached BLAKE3 hash after checking its
+  size and modification time, so restarts no longer rehash large files before
+  they can be sent.
+
+### Changed
+
+- Received blobs are exported without re-reading and re-hashing the whole file
+  a second time; `.part` files are still verified before they are resumed.
+- Terminal transfer events now arrive after the history record is persisted,
+  letting desktop and Android update immediately without polling.
+- Folder ZIP staging stores already-compressed images, videos, audio, archives
+  and documents without deflate and compresses everything else at level 1.
+- Quick Share transfers use 256 KiB chunks, buffered disk writes, a single
+  vectored write per frame and 120 ms progress throttling.
+- Android stages selected content URIs and shared files with up to 4 parallel
+  copy workers and 256 KiB copy buffers while preserving selection order.
+- Resume metadata checkpoints are written as compact JSON without an fsync per
+  checkpoint.
 
 ### Fixed
 
 - OpenDrop now uses port `53318` for the LAN UDP beacon and the TCP
   direct-connect probe instead of `53317`, so it no longer collides with
   LocalSend and both apps can advertise on one host at the same time.
+- Conflict checks and part-offset scans no longer block the async runtime, and
+  the first retry delay is 500 ms instead of 1 s.
 
 ## [0.3.3] — 2026-12-18
 
