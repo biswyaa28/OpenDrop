@@ -64,7 +64,11 @@ function render() {
 }
 
 if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
-  void import("./browserPreview").then(render);
+  if (new URLSearchParams(location.search).has("app")) {
+    void import("./browserPreview").then(render);
+  } else {
+    location.replace(`./website/${location.hash}`);
+  }
 } else {
   render();
 }

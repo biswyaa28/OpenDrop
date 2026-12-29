@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OpenDrop: Your files. Your device. Zero cloud.</title>
+<title>OpenDrop: Your files. Your devices. Zero cloud.</title>
 <meta name="description" content="OpenDrop is a free, open-source, peer-to-peer drop for macOS and Android. Files, clipboard and notifications travel device-to-device over an encrypted QUIC link — nothing in between.">
-<meta name="theme-color" content="#171717">
+<meta name="theme-color" content="#0b0b0b">
 <meta property="og:type" content="website">
-<meta property="og:title" content="OpenDrop — Your files. Your device. Zero cloud.">
+<meta property="og:title" content="OpenDrop — Your files. Your devices. Zero cloud.">
 <meta property="og:description" content="A free, open-source peer-to-peer drop for macOS and Android. Files and clipboard travel device-to-device over an encrypted QUIC link.">
 <meta property="og:url" content="https://opendrop-app.pages.dev/">
 <meta property="og:site_name" content="OpenDrop">
@@ -27,7 +27,7 @@
 <script>
 (function(){
   var themes = ['paper','graphite','oled'];
-  var themeColors = {paper:'#F5F5F5',graphite:'#171717',oled:'#000000'};
+  var themeColors = {paper:'#F5F5F5',graphite:'#0b0b0b',oled:'#000000'};
   window.__updateThemeColor = function(theme){
     var meta = document.querySelector('meta[name="theme-color"]');
     if(meta && Object.prototype.hasOwnProperty.call(themeColors, theme)){
@@ -47,12 +47,6 @@
 })();
 </script>
 <style>
-/* Hallmark · v2.0.0 · genre: modern-minimal · shape: Stage · theme: custom (monochrome paper/graphite/oled) · surface: absolute · built: the project · redesign: full */
-/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · weakest: S, generic device cards and physics toy hid the actual app; replaced with real OpenDrop macOS and Android screens */
-/* Hallmark · waive 7b · surface: absolute on OLED theme · user explicitly kept Paper, Graphite, and OLED monochrome themes */
-/* ============================================================
-   OPENDROP, monochrome instrument, Material You rounded
-   ============================================================ */
 @font-face{font-family:'Space Grotesk';src:url("./fonts/SpaceGrotesk-latin.woff2") format("woff2");font-style:normal;font-weight:300 700;font-display:swap}
 @font-face{font-family:Inter;src:url("./fonts/Inter-latin.woff2") format("woff2");font-style:normal;font-weight:100 900;font-display:swap}
 @font-face{font-family:'JetBrains Mono';src:url("./fonts/JetBrainsMono-latin.woff2") format("woff2");font-style:normal;font-weight:400 800;font-display:swap}
@@ -77,16 +71,14 @@ html[data-theme="paper"]{
   --inv:#111111; --inv-text:#FAFAFA;
   --glow:rgba(17,17,17,.22); --dot:rgba(17,17,17,.055);
   --shadow:0 30px 70px -26px rgba(17,17,17,.20); --shadow-soft:0 16px 40px -18px rgba(17,17,17,.14);
-  --hero-shadow:0 16px 36px rgba(17,17,17,.14);
 }
 html[data-theme="graphite"]{
-  --bg:#171717; --surface:#1C1C1C; --surface-1:#222222; --surface-2:#292929; --surface-3:#303030;
+  --bg:#0b0b0b; --surface:#101010; --surface-1:#151515; --surface-2:#1e1e1e; --surface-3:#282828;
   --text:#F4F4F4; --dim:#AAAAAA; --faint:#9C9C9C;
   --line:rgba(255,255,255,.10); --line-2:rgba(255,255,255,.18);
-  --inv:#F4F4F4; --inv-text:#171717;
+  --inv:#F4F4F4; --inv-text:#0b0b0b;
   --glow:rgba(244,244,244,.24); --dot:rgba(244,244,244,.045);
   --shadow:0 30px 80px -24px rgba(0,0,0,.50); --shadow-soft:0 16px 44px -18px rgba(0,0,0,.42);
-  --hero-shadow:0 20px 48px rgba(0,0,0,.65);
 }
 html[data-theme="oled"]{
   --bg:#000000; --surface:#030303; --surface-1:#080808; --surface-2:#0D0D0D; --surface-3:#141414;
@@ -95,7 +87,6 @@ html[data-theme="oled"]{
   --inv:#FAFAFA; --inv-text:#000000;
   --glow:rgba(250,250,250,.25); --dot:rgba(250,250,250,.04);
   --shadow:0 30px 80px -24px rgba(0,0,0,.8); --shadow-soft:0 16px 44px -18px rgba(0,0,0,.7);
-  --hero-shadow:0 20px 48px rgba(0,0,0,.85);
 }
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:auto;scroll-padding-top:104px;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%;overflow-x:clip}
@@ -122,29 +113,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   box-shadow .55s var(--ease-em) !important;
 }
 
-/* ---------- loading screen (shown only while the page is still loading) ---------- */
-.loader-screen{
-  display:none;position:fixed;inset:0;z-index:2147483000;
-  align-items:center;justify-content:center;background:var(--bg);
-  transition:opacity .55s var(--ease-em),visibility .55s;
-}
-.js .loader-screen{display:flex}
-.loader-screen.hide{opacity:0;visibility:hidden;pointer-events:none}
-html.is-loading{overflow-x:clip}
-.loader{display:flex;align-items:center;opacity:0;animation:loader-in .4s .2s var(--ease-em) forwards}
-.loader .bar{
-  display:inline-block;width:3px;height:20px;border-radius:10px;
-  background-color:color-mix(in srgb,var(--text) 50%,transparent);
-  animation:scale-up4 1s linear infinite;
-}
-.loader .bar:nth-child(2){height:36px;margin:0 var(--space-1);animation-delay:.25s}
-.loader .bar:nth-child(3){animation-delay:.5s}
-@keyframes scale-up4{
-  20%{background-color:var(--text);transform:scaleY(1.5)}
-  40%{transform:scaleY(1)}
-}
-@keyframes loader-in{to{opacity:1}}
-
 /* ---------- shared layout ---------- */
 .wrap{width:min(var(--maxw),100% - var(--space-12));margin-inline:auto}
 .chapter{padding-block:var(--space-24);position:relative}
@@ -153,20 +121,11 @@ html.is-loading{overflow-x:clip}
 .chapter-head h2{
   font:700 clamp(2.35rem,4.6vw,3.5rem)/1.08 var(--font-display);
   letter-spacing:-.035em;min-width:0;overflow-wrap:break-word;
-  background:linear-gradient(180deg,var(--text) 40%,color-mix(in srgb,var(--text) 70%,var(--dim)) 100%);
-  -webkit-background-clip:text;background-clip:text;color:transparent;
+  color:var(--text);
 }
 .lead{margin-top:var(--space-4);font-size:18px;line-height:1.6;color:var(--dim);max-width:54ch}
 
-/* ---------- reveal ---------- */
-.js .chapter-head[data-reveal]{
-  opacity:0;transform:translate3d(0,18px,0);
-  transition:opacity .6s var(--ease-em),transform .6s var(--ease-em);
-}
-.js .chapter-head[data-reveal].in{opacity:1;transform:none}
-
 /* ---------- lite mode (phones / weak devices) ---------- */
-.lite .js .chapter-head[data-reveal]{filter:none;transform:translateY(12px);transition:opacity .45s var(--ease-em),transform .45s var(--ease-em);will-change:auto}
 .lite .nav,.lite .dock,.lite [style*="backdrop"]{-webkit-backdrop-filter:none !important;backdrop-filter:none !important}
 .lite .nav{background:color-mix(in srgb,var(--bg) 92%,transparent)}
 
@@ -181,21 +140,8 @@ html.is-loading{overflow-x:clip}
   border:1px solid var(--line);background:color-mix(in srgb,var(--bg) 76%,transparent);
   backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);
 }
-.js .nav{opacity:0}
+
 .brand{display:flex;align-items:center;gap:var(--space-2);margin-right:var(--space-3)}
-/* OpenDrop logo: full lockup by default, icon-only on narrow screens. */
-.brand-logo{display:block;flex:none;height:32px;width:auto}
-.brand-logo-full.brand-logo-light{display:block}
-.brand-logo-full.brand-logo-dark{display:none}
-.brand-logo-icon{display:none;height:24px}
-html[data-theme="graphite"] .brand-logo-full.brand-logo-light,html[data-theme="oled"] .brand-logo-full.brand-logo-light{display:none}
-html[data-theme="graphite"] .brand-logo-full.brand-logo-dark,html[data-theme="oled"] .brand-logo-full.brand-logo-dark{display:block}
-@media (max-width:640px){
-  .brand-logo-full{display:none !important}
-  .brand-logo-icon.brand-logo-light{display:block}
-  html[data-theme="graphite"] .brand-logo-icon.brand-logo-light,html[data-theme="oled"] .brand-logo-icon.brand-logo-light{display:none}
-  html[data-theme="graphite"] .brand-logo-icon.brand-logo-dark,html[data-theme="oled"] .brand-logo-icon.brand-logo-dark{display:block}
-}
 .nav-links{display:flex;gap:var(--space-1);margin-right:var(--space-2)}
 .nav-links a{
   position:relative;padding:var(--space-2) var(--space-3);border-radius:var(--pill);
@@ -301,95 +247,7 @@ html[data-theme="graphite"] .brand-logo-full.brand-logo-dark,html[data-theme="ol
 .theme-select:hover{color:var(--text);border-color:var(--line-2);background:var(--surface-2)}
 .theme-select option{color:var(--text);background:var(--surface-1)}
 
-/* ---------- hero (Stage split: copy left, live macOS + Android devices right) ---------- */
-.hero{
-  position:relative;min-height:92svh;display:grid;align-items:center;
-  padding:var(--space-24) 0 var(--space-16);overflow-x:clip;
-  background:radial-gradient(1200px 700px at 50% -12%,color-mix(in srgb,var(--text) 5%,var(--bg)),var(--bg) 72%);
-}
-#heroCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.hero::before{
-  content:"";position:absolute;inset:0;pointer-events:none;opacity:.85;
-  background-image:radial-gradient(color-mix(in srgb,var(--text) 14%,transparent) 1.1px,transparent 1.1px);
-  background-size:22px 22px;background-position:center top;
-  -webkit-mask-image:radial-gradient(ellipse 80% 75% at 50% 35%,var(--mask-ink) 0%,transparent 100%);
-  mask-image:radial-gradient(ellipse 80% 75% at 50% 35%,var(--mask-ink) 0%,transparent 100%);
-}
-.hero::after{
-  content:"";position:absolute;left:0;right:0;bottom:0;height:120px;z-index:1;
-  background:linear-gradient(transparent,var(--bg));pointer-events:none;
-}
-.hero-grid{
-  position:relative;z-index:2;
-  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);
-  gap:var(--space-12);align-items:center;
-}
-.hero-inner{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:var(--space-6);min-width:0}
-.hero-title{
-  font:700 clamp(3.5rem,7vw,5.75rem)/1.01 var(--font-display);
-  letter-spacing:-.04em;min-width:0;overflow-wrap:break-word;
-  text-shadow:var(--hero-shadow);
-  color:var(--text);
-}
-/* The gradient fill is an enhancement: it only goes on where the browser can
-   both clip a background to the glyphs and resolve the `color-mix()` stop.
-   Without this guard a browser that supports `background-clip: text` but not
-   `color-mix()` drops the gradient yet still applies `color: transparent`,
-   which renders the headline invisible rather than merely untextured. */
-@supports ((background-clip:text) or (-webkit-background-clip:text)) and (color:color-mix(in srgb,red 50%,blue)){
-  .hero-title{
-    background:linear-gradient(180deg,var(--text) 45%,color-mix(in srgb,var(--text) 72%,var(--dim)) 100%);
-    -webkit-background-clip:text;background-clip:text;color:transparent;
-  }
-}
-.h-line{display:block}
-.h-inner{display:inline-block;will-change:transform,opacity,filter}
-.hero-lead{font-size:17.5px;line-height:1.65;color:var(--dim);max-width:44ch}
-.hero-ctas{display:flex;gap:var(--space-3);flex-wrap:wrap;align-items:center}
-
-/* ---------- 3D-layered macOS + Android device screens ---------- */
-.hero-stage{
-  position:relative;min-width:0;padding:var(--space-4) var(--space-12) var(--space-24) 0;
-  perspective:1200px;
-}
-.dev-mac{
-  background:var(--surface-1);border-radius:var(--r-lg);
-  box-shadow:var(--shadow);overflow:hidden;
-  transform:rotateY(-4deg) rotateX(2deg);
-  transition:transform .5s var(--ease-em);
-}
-.hero-stage:hover .dev-mac{transform:rotateY(-1deg) rotateX(1deg)}
-.dev-app-bar{
-  display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);
-  padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--line);background:var(--surface);
-}
-.dev-mac-brand{display:flex;align-items:center;gap:var(--space-2);font:600 13px var(--font-display);color:var(--text)}
-.dev-mac-brand img{height:16px;width:auto}
-.dev-mac-pills{display:flex;align-items:center;gap:var(--space-2);font:500 12px var(--font-body);color:var(--dim)}
 .dev-pill{display:inline-flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-3);border-radius:var(--pill);background:var(--surface-2);color:var(--text)}
-.dev-pill i{width:6px;height:6px;border-radius:50%;background:var(--text)}
-.dev-mac-body{display:grid;grid-template-columns:52px minmax(0,1fr);min-height:260px}
-.dev-dock{
-  display:flex;flex-direction:column;align-items:center;gap:var(--space-2);
-  padding:var(--space-3) var(--space-2);border-right:1px solid var(--line);background:var(--surface);
-}
-.dev-dock-it{
-  width:32px;height:32px;border-radius:var(--r-sm);display:grid;place-items:center;color:var(--faint);
-}
-.dev-dock-it.on{background:var(--inv);color:var(--inv-text)}
-.dev-dock-it svg{width:15px;height:15px}
-.dev-main{padding:var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);min-width:0}
-.dev-section-head{display:flex;align-items:center;justify-content:space-between;font:600 13.5px var(--font-display);color:var(--text)}
-.dev-section-head span{font:500 12px var(--font-body);color:var(--dim)}
-.dev-file{
-  display:flex;align-items:center;gap:var(--space-3);padding:var(--space-3);
-  border-radius:var(--r-md);background:var(--surface-2);
-}
-.dev-file-ic{width:32px;height:32px;border-radius:var(--r-sm);background:var(--surface-3);display:grid;place-items:center;flex-shrink:0}
-.dev-file-ic svg{width:15px;height:15px}
-.dev-file-tx{flex:1;min-width:0}
-.dev-file-tx b{display:block;font:500 13px var(--font-body);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dev-file-tx span{display:block;font:400 12px var(--font-mono);color:var(--dim)}
 .dev-peer{
   display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);
   padding:var(--space-3);border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line);
@@ -398,24 +256,6 @@ html[data-theme="graphite"] .brand-logo-full.brand-logo-dark,html[data-theme="ol
 .dev-avatar{width:32px;height:32px;border-radius:50%;background:var(--inv);color:var(--inv-text);display:grid;place-items:center;font:600 12px var(--font-display);flex-shrink:0}
 .dev-peer-id > div b{display:block;font:500 13px var(--font-body);color:var(--text)}
 .dev-peer-id > div span{display:block;font:400 12px var(--font-body);color:var(--dim)}
-.dev-send-pill{padding:var(--space-1) var(--space-3);border-radius:var(--pill);background:var(--inv);color:var(--inv-text);font:500 12px var(--font-body)}
-
-.dev-phone{
-  position:absolute;right:0;bottom:0;width:228px;
-  background:var(--surface-2);border:1px solid var(--line-2);border-radius:var(--r-xl);
-  padding:var(--space-3);box-shadow:var(--shadow);
-  transform:rotateY(-8deg) rotateX(3deg);
-  transition:transform .5s var(--ease-em);
-}
-.hero-stage:hover .dev-phone{transform:rotateY(-2deg) rotateX(1deg) translateY(-4px)}
-.dev-phone-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--space-3);font:500 12px var(--font-body);color:var(--dim)}
-.dev-phone-cam{width:28px;height:6px;border-radius:var(--pill);background:var(--surface-3)}
-.dev-phone-card{background:var(--surface-1);color:var(--text);border-radius:var(--r-md);padding:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2)}
-.dev-phone-card b{font:600 13px var(--font-display);color:var(--text)}
-.dev-phone-card span{font:400 12px var(--font-body);color:var(--dim)}
-.dev-prog{height:4px;border-radius:var(--pill);background:var(--surface-3);overflow:hidden;margin-top:var(--space-1)}
-.dev-prog i{display:block;height:100%;width:76%;background:var(--text);border-radius:var(--pill)}
-.dev-phone-rate{display:flex;justify-content:space-between;font:500 11.5px var(--font-mono);color:var(--dim)}
 .live-dot{width:7px;height:7px;border-radius:50%;background:var(--text);animation:pulse 2.4s ease-in-out infinite;flex-shrink:0}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.72)}}
 @keyframes armSweep{0%{transform:translateX(-130%)}100%{transform:translateX(240%)}}
@@ -736,7 +576,6 @@ details[open] .gate-x{transform:rotate(45deg)}
 .foot-logo.brand-logo-dark{display:none}
 html[data-theme="graphite"] .foot-logo.brand-logo-light,html[data-theme="oled"] .foot-logo.brand-logo-light{display:none}
 html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .foot-logo.brand-logo-dark{display:block}
-@media (max-width:640px){.hero-stage{padding-bottom:var(--space-10)}}
 /* dock: icons magnify toward the pointer (sizes driven by JS); wrapper keeps the resting width so growth is symmetric */
 .dock-wrap{display:flex;justify-content:center;max-width:100%}
 .dock{
@@ -786,8 +625,6 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
 
 /* ---------- responsive ---------- */
 @media (max-width:1020px){
-  .hero-grid{grid-template-columns:minmax(0,1fr);gap:var(--space-8)}
-  .hero-inner{align-items:center;text-align:center}
   .sec-grid{grid-template-columns:minmax(0,1fr)}
   .ws-grid{grid-template-columns:minmax(0,1fr)}
 }
@@ -803,12 +640,6 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
   .nav-actions a.icon-btn{display:none}
   .theme-select{width:84px;height:38px;padding:0 var(--space-2);font-size:12px}
   .nav-actions .btn--sm{height:38px;padding:0 var(--space-3);font-size:12.5px}
-  .hero{padding:var(--space-24) 0 var(--space-12)}
-  .hero-stage{padding:var(--space-2) 0 0}
-  .hero-ctas{flex-direction:column;width:100%;max-width:340px}
-  .hero-ctas .btn{width:100%}
-  .dev-phone{position:static;width:100%;margin-top:var(--space-4);transform:none}
-  .dev-mac{transform:none}
   .digits{gap:var(--space-2)}
   .chapter{padding-block:var(--space-12)}
   .sha-tx span{white-space:normal;word-break:break-all;line-height:1.6}
@@ -818,39 +649,18 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
 @media (prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
-  .js .chapter-head[data-reveal],.js [data-hero],.js [data-h1],.js .nav,.js .hero-stage{opacity:1 !important;transform:none !important;filter:none !important}
 }
 </style>
+<link rel="stylesheet" href="landing.css">
+<script defer src="scene.js"></script>
 </head>
 <body>
-<!-- ============ LOADING SCREEN ============ -->
-<div class="loader-screen" id="loaderScreen" role="status" aria-label="Loading">
-  <div class="loader"><span class="bar"></span><span class="bar"></span><span class="bar"></span></div>
-</div>
-<script>
-(function(){
-  var el = document.getElementById('loaderScreen'), cbs = [], done = false;
-  function finish(){
-    if(done) return; done = true;
-    el.classList.add('hide');
-    document.documentElement.classList.remove('is-loading');
-    setTimeout(function(){ el.remove(); }, 800);
-    setTimeout(function(){ cbs.forEach(function(f){ f(); }); }, 180);
-  }
-  window.__loader = { ready:function(f){ if(done) setTimeout(f, 0); else cbs.push(f); } };
-  if(document.readyState === 'complete') finish();
-  else window.addEventListener('load', finish);
-  setTimeout(finish, 10000); /* never keep anyone waiting more than 10s */
-})();
-</script>
+<script>document.documentElement.classList.remove("is-loading");</script>
 <!-- ============ NAV ============ -->
 <div class="sp-bar" id="spBar" aria-hidden="true"></div>
 <header class="nav">
   <a class="brand" href="#top" aria-label="OpenDrop home">
-    <img class="brand-logo brand-logo-full brand-logo-light" src="logo-full.svg" width="1248" height="520" alt="OpenDrop logo">
-    <img class="brand-logo brand-logo-full brand-logo-dark" src="logo-full-white.svg" width="1248" height="520" alt="" aria-hidden="true">
-    <img class="brand-logo brand-logo-icon brand-logo-light" src="logo-icon.svg" width="685" height="1024" alt="OpenDrop logo">
-    <img class="brand-logo brand-logo-icon brand-logo-dark" src="logo-icon-white.svg" width="685" height="1024" alt="" aria-hidden="true">
+    <img src="logo-icon-white.svg" width="26" height="39" alt="">OpenDrop
   </a>
   <nav class="nav-links" aria-label="Primary">
     <a href="#pair">Pairing</a>
@@ -874,15 +684,17 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
         </g>
       </svg>
     </button>
+    <label class="theme-control" title="Color theme">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg>
     <select class="theme-select" id="themeBtn" aria-label="Color theme">
       <option value="paper">Paper</option>
       <option value="graphite">Graphite</option>
       <option value="oled">OLED</option>
-    </select>
+    </select></label>
     <a class="icon-btn" href="https://github.com/biswyaa28/OpenDrop" target="_blank" rel="noopener" aria-label="OpenDrop on GitHub">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.27-.01-1.13-.02-2.05-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.66.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.52 11.52 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
     </a>
-    <a class="btn btn--primary btn--sm" href="#download">Download Free</a>
+    <a class="btn btn--primary btn--sm" href="#download">Download <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></a>
   </div>
 </header>
 
@@ -890,94 +702,68 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
 <main>
 <!-- ============ HERO ============ -->
 <section class="hero" id="top">
+  <canvas id="field" aria-hidden="true"></canvas>
   <div class="wrap hero-grid">
     <div class="hero-inner">
-      <h1 class="hero-title">
-        <span class="h-line"><span class="h-inner" data-h1>Your files.</span></span>
-        <span class="h-line"><span class="h-inner" data-h1>Your device.</span></span>
-        <span class="h-line"><span class="h-inner" data-h1>Zero cloud.</span></span>
-      </h1>
-      <p class="hero-lead" data-hero>Open-source file and clipboard drop for macOS and Android, straight over QUIC.</p>
-      <div class="hero-ctas" data-hero>
+      <a class="release" href="https://github.com/biswyaa28/OpenDrop/releases/latest" target="_blank" rel="noopener">
+        <span data-dl-version>v0.3.6</span> Latest release
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 19 19 5M5 5h14v14"/></svg>
+      </a>
+      <h1 class="hero-title"><span>Your files.</span> <span>Your devices.</span> <span>Zero cloud.</span></h1>
+      <p class="hero-lead">Share files and clipboard between macOS and Android. Open source, encrypted, and direct.</p>
+      <div class="hero-ctas">
         <a class="btn btn--primary" href="#download">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M5 20h14"/></svg>
-          Download Free
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Download free
+        </a>
+        <a class="btn btn--ghost" href="#physics">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5v17l14-8.5z"/></svg>Try demo
         </a>
       </div>
     </div>
-
-    <div class="hero-stage" data-hero aria-label="OpenDrop running on macOS and Android">
-      <div class="dev-mac">
-        <div class="dev-app-bar">
-          <div class="dev-mac-brand">
-            <img class="brand-logo-light" src="logo-icon.svg" width="685" height="1024" alt="" aria-hidden="true">
-            <img class="brand-logo-dark" src="logo-icon-white.svg" width="685" height="1024" alt="" aria-hidden="true">
-            <span>OpenDrop</span>
-          </div>
-          <div class="dev-mac-pills">
-            <span class="dev-pill"><i aria-hidden="true"></i>1 nearby</span>
-            <span>MacBook Pro</span>
-          </div>
-        </div>
-        <div class="dev-mac-body">
-          <div class="dev-dock" aria-hidden="true">
-            <span class="dev-dock-it on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4Z"/></svg></span>
-            <span class="dev-dock-it"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg></span>
-            <span class="dev-dock-it"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></span>
-            <span class="dev-dock-it"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="14" height="10" rx="2"/><rect x="14" y="9" width="8" height="12" rx="2"/></svg></span>
-          </div>
-          <div class="dev-main">
-            <div class="dev-section-head">
-              <b>Staged to send</b>
-              <span>1 item, 8.3 MB</span>
-            </div>
-            <div class="dev-file">
-              <div class="dev-file-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></div>
-              <div class="dev-file-tx">
-                <b>OpenDrop-v0.2.1-macos-arm64.dmg</b>
-                <span>8.3 MB</span>
-              </div>
-            </div>
-            <div class="dev-peer">
-              <div class="dev-peer-id">
-                <span class="dev-avatar" aria-hidden="true">PX</span>
-                <div>
-                  <b>Pixel 9 Pro</b>
-                  <span>Android</span>
-                </div>
-              </div>
-              <span class="dev-send-pill">Send</span>
-            </div>
-          </div>
-        </div>
+    <div class="showcase" role="group" aria-label="Interactive 3D file transfer preview">
+      <div class="stage">
+        <button class="models" type="button" aria-label="Reverse transfer direction. Drag or use arrow keys to rotate the devices." title="Click to reverse · Drag to rotate">
+          <span class="laptop" aria-hidden="true">
+            <span class="lid"><span class="desktop">
+              <img src="drop.webp" class="mascot" width="452" height="610" fetchpriority="high" alt="">
+              <span class="send-status">Sending…</span>
+              <span class="sent-bar"><i></i></span>
+            </span></span>
+            <span class="deck"><span class="keys"></span><span class="pad"></span><span class="lip"></span></span>
+          </span>
+          <span class="handset" aria-hidden="true">
+            <span class="glass">
+              <span class="ring"><svg viewBox="0 0 100 100" fill="none" stroke-width="4"><circle cx="50" cy="50" r="46" stroke="#383838"/><circle id="meter" cx="50" cy="50" r="46" pathLength="100" stroke-dasharray="64 100" stroke="white" stroke-linecap="round" transform="rotate(-90 50 50)"/></svg><b>64%</b></span>
+              <span class="receive-status">Receiving…</span>
+            </span>
+          </span>
+          <svg class="pathway" viewBox="0 0 720 540" fill="none" aria-hidden="true">
+            <path id="stream" d="M325 223 C408 0 580 0 629 227" stroke="currentColor" stroke-opacity=".53" stroke-width="1.6" stroke-dasharray="2 7" stroke-linecap="round"/>
+            <circle r="3.5" fill="currentColor"/><circle r="2.5" fill="currentColor"/><circle r="2" fill="currentColor"/>
+          </svg>
+          <span class="packet photo" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></span>
+          <span class="packet doc" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 12h8M8 16h6"/></svg></span>
+          <span class="packet audio" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 18V5l13-3v13"/><ellipse cx="5" cy="18" rx="3" ry="2.5"/><ellipse cx="18" cy="15" rx="3" ry="2.5"/></svg></span>
+        </button>
       </div>
-
-      <div class="dev-phone" aria-hidden="true">
-        <div class="dev-phone-top">
-          <span>Pixel 9 Pro</span>
-          <span class="dev-phone-cam"></span>
-          <span>5G</span>
-        </div>
-        <div class="dev-phone-card">
-          <b>Receiving from MacBook Pro</b>
-          <span>OpenDrop-v0.2.1-macos-arm64.dmg</span>
-          <div class="dev-prog"><i></i></div>
-          <div class="dev-phone-rate">
-            <span>64.2 MB/s</span>
-            <span>76%</span>
-          </div>
-        </div>
+      <div class="scene-tools">
+        <button id="motion" type="button" aria-label="Pause animation"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zm8 0h4v16h-4z"/></svg></button>
+        <button id="reverse" type="button" title="Reverse transfer" aria-label="Reverse transfer direction"><span>MacBook</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20m-6-6 6 6-6 6"/></svg><span>Android</span></button>
+        <button id="reset" type="button" title="Reset view" aria-label="Reset 3D view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></svg></button>
       </div>
+      <span id="sceneStatus" role="status">Simulating a file transfer from MacBook to Android</span>
     </div>
   </div>
+  <a href="#pair" class="explore"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="1.6" fill="none"><path d="M12 3v18m-6-6 6 6 6-6"/></svg>Scroll to explore</a>
 </section>
 
 <!-- ============ 01 · PAIR ============ -->
 <section class="chapter" id="pair">
   <div class="wrap">
     <div class="chapter-head" data-reveal>
-      <h2>Four digits, and they’re yours.</h2>
-      <p class="lead">Scan the QR code once, verify the four-digit SAS code on both screens, and your devices are paired.</p>
+      <span class="chapter-index">01 / Pairing</span>
+      <h2>Pair once. Stay connected.</h2>
+      <p class="lead">Scan the QR code and check that the four digits match on both screens.</p>
     </div>
 
     <div class="pair-stage" data-reveal style="--d:120ms">
@@ -1018,7 +804,7 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
     </div>
 
     <div class="pair-actions" data-reveal style="--d:220ms">
-      <button class="btn btn--primary" id="pairBtn">Simulate Pair</button>
+      <button class="btn btn--primary" id="pairBtn">Try pairing</button>
       <span class="pair-chip" id="pairChip">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5 10 18 19.5 7"/></svg>
         Paired, SAS verified
@@ -1032,8 +818,9 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
 <section class="chapter" id="physics">
   <div class="wrap">
     <div class="chapter-head" data-reveal>
-      <h2>Send files, folders, or clipboard.</h2>
-      <p class="lead">Drop a file onto the macOS window below to watch it stream to your paired Android device.</p>
+      <span class="chapter-index">02 / Transfer</span>
+      <h2>Drop a file. Or a folder.</h2>
+      <p class="lead">Try a sample transfer or choose your own file. This demo runs in your browser and never uploads your data.</p>
     </div>
 
     <div class="ws" id="appWorkspace" data-reveal style="--d:120ms">
@@ -1101,8 +888,9 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
 <section class="chapter" id="security">
   <div class="wrap">
     <div class="chapter-head" data-reveal>
-      <h2>Nothing in between. By design.</h2>
-      <p class="lead">Straight from device to device. Encrypted, verified, no server in the middle.</p>
+      <span class="chapter-index">03 / Security</span>
+      <h2>Private by design.</h2>
+      <p class="lead">Compare a cloud upload with a direct, encrypted transfer between your devices.</p>
     </div>
 
     <div class="sec-grid">
@@ -1220,7 +1008,8 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
 <section class="chapter" id="download">
   <div class="wrap">
     <div class="chapter-head" data-reveal>
-      <h2>Take it home. It’s free.</h2>
+      <span class="chapter-index">04 / Download</span>
+      <h2>Get OpenDrop.</h2>
       <p class="lead">Open source under AGPL-3.0-only. Pick your platform.</p>
     </div>
 
@@ -1336,7 +1125,7 @@ html[data-theme="graphite"] .foot-logo.brand-logo-dark,html[data-theme="oled"] .
 
 <div id="toast" role="status" aria-live="polite">Copied to clipboard</div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.2/anime.min.js"></script>
+
 <script>
 (function(){
   var mq = function(q){ return window.matchMedia && window.matchMedia(q).matches; };
@@ -1352,8 +1141,11 @@ var RM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce
 var root = document.documentElement;
 function $(s,c){ return (c||document).querySelector(s); }
 function $$(s,c){ return Array.prototype.slice.call((c||document).querySelectorAll(s)); }
-var hasAnime = typeof window.anime === 'function';
-function pop(targets, opts){ if(hasAnime && !RM) anime(Object.assign({targets:targets}, opts)); }
+function pop(element, scale){
+  if(RM || !element.animate) return;
+  element.animate([{transform:'scale('+scale+')'}, {transform:'scale(1)'}],
+    {duration:480, easing:'cubic-bezier(.18,.9,.32,1.45)'});
+}
 
 /* ================= THEME ================= */
 var themeBtn = $('#themeBtn');
@@ -1425,7 +1217,7 @@ $$('[data-copy]').forEach(function(el){
 });
 
 /* ================= SCROLL REVEALS ================= */
-var revEls = $$('.chapter-head[data-reveal]');
+var revEls = $$('[data-reveal]');
 if('IntersectionObserver' in window){
   var rio = new IntersectionObserver(function(es){
     es.forEach(function(e){
@@ -1434,14 +1226,6 @@ if('IntersectionObserver' in window){
   }, {threshold:.14, rootMargin:'0px 0px -7% 0px'});
   revEls.forEach(function(el){ rio.observe(el); });
 } else revEls.forEach(function(el){ el.classList.add('in'); });
-
-/* ================= HERO ENTRANCE ================= */
-function heroShowAll(){
-  $$('.nav, [data-hero], [data-h1], .hero-logo').forEach(function(el){
-    el.style.opacity = '1'; el.style.transform = 'none'; el.style.filter = 'none';
-  });
-}
-function heroIn(){ heroShowAll(); }
 
 /* ================= QR MOCK GENERATOR ================= */
 function buildQR(el, seed){
@@ -1478,7 +1262,7 @@ $$('svg[data-qr]').forEach(function(el){ buildQR(el, parseInt(el.getAttribute('d
       el.textContent = v;
       if(final){
         el.classList.add('set');
-        pop(el, {scale:[1.45,1], duration:520, easing:'easeOutElastic(1,.55)'});
+        pop(el, 1.2);
       }
     });
   }
@@ -1490,7 +1274,7 @@ $$('svg[data-qr]').forEach(function(el){ buildQR(el, parseInt(el.getAttribute('d
     macStat.textContent = phStat.textContent = 'Awaiting pair on local network';
     chip.classList.remove('show');
     if(typeof OD !== 'undefined' && OD.setPaired) OD.setPaired(false);
-    btn.textContent = 'Simulate Pair';
+    btn.textContent = 'Try pairing';
     state = 'idle';
   }
   function finishPair(){
@@ -1814,7 +1598,7 @@ $$('svg[data-qr]').forEach(function(el){ buildQR(el, parseInt(el.getAttribute('d
       });
     });
   }, {rootMargin:'-42% 0px -48% 0px'});
-  ['pair','physics','security','download'].forEach(function(id){
+  ['top','pair','physics','security','download'].forEach(function(id){
     var el = document.getElementById(id);
     if(el) spy.observe(el);
   });
@@ -1841,7 +1625,7 @@ $$('svg[data-qr]').forEach(function(el){ buildQR(el, parseInt(el.getAttribute('d
   card.classList.add('reco');
   if(badge){
     badge.textContent = os === 'mac' ? 'RECOMMENDED \u00b7 MACOS DETECTED' : 'RECOMMENDED \u00b7 ANDROID DETECTED';
-    pop(badge, {scale:[.6,1], opacity:[0,1], duration:560, easing:'easeOutBack'});
+    pop(badge, .85);
   }
 })();
 
@@ -2444,10 +2228,6 @@ renderDevice();
   dock.addEventListener('pointerleave', function(){ mouseX = Infinity; wake(); });
 })();
 
-/* ================= BOOT ================= */
-if(window.__loader) window.__loader.ready(heroIn);
-else if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', heroIn);
-else heroIn();
 })();
 
 /* ================= SMOOTH SCROLL ================= */
@@ -2460,103 +2240,6 @@ else heroIn();
   function progNow(){ if(bar) bar.style.transform = 'scaleX(' + (maxY() ? Math.min(1, window.scrollY / maxY()) : 0).toFixed(4) + ')'; }
   window.addEventListener('scroll', prog, {passive:true}); window.addEventListener('resize', prog); prog();
 
-  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if(reduce) return;
-  var fine = window.matchMedia && window.matchMedia('(pointer:fine)').matches;
-  var cur = window.scrollY, tgt = cur, raf = 0, last = 0, mine = false, anim = null;
-  var off = false, slow = 0, fcount = 0, lastSet = window.scrollY;
-  var K = 11;                        /* higher = snappier; 11 feels fluid without lag */
-
-  function clampY(y){ return Math.max(0, Math.min(maxY(), y)); }
-  function tick(now){
-    var raw = last ? (now - last) / 1000 : .016;
-    var dt = Math.min(.05, raw); last = now;
-    if(raw > .026) slow++; fcount++;
-    if(fcount >= 40){ if(slow > 22) off = true; fcount = 0; slow = 0; }
-    if(off){ var fin = anim ? anim.to : tgt; anim = null; lastSet = fin; window.scrollTo(0, fin); cur = tgt = fin; raf = 0; last = 0; return; }
-    if(anim){
-      var p = Math.min(1, (now - anim.t0) / anim.dur), e = 1 - Math.pow(1 - p, 4);
-      cur = anim.from + (anim.to - anim.from) * e; tgt = cur;
-      if(p >= 1) anim = null;
-    } else {
-      cur += (tgt - cur) * (1 - Math.exp(-K * dt));
-      if(Math.abs(tgt - cur) < .4) cur = tgt;
-    }
-    lastSet = cur; window.scrollTo(0, cur);
-    if(anim || cur !== tgt){ raf = requestAnimationFrame(tick); } else { raf = 0; last = 0; }
-  }
-  function kick(){ if(!raf){ last = 0; raf = requestAnimationFrame(tick); } }
-
-  /* native scroll (scrollbar drag, touch, find-in-page) → resync, never fight it */
-  window.addEventListener('scroll', function(){
-    if(Math.abs(window.scrollY - lastSet) < 2) return;   /* our own frame */
-    anim = null; cur = tgt = window.scrollY;               /* someone else scrolled: yield */
-  }, {passive:true});
-
-  function inScrollable(n, dy){
-    while(n && n !== document.body && n !== doc){
-      if(n.nodeType === 1){
-        if(n.hasAttribute && n.hasAttribute('data-native-scroll')) return true;
-        var cs = getComputedStyle(n), oy = cs.overflowY;
-        if((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight + 1){
-          if(dy < 0 && n.scrollTop > 0) return true;
-          if(dy > 0 && n.scrollTop + n.clientHeight < n.scrollHeight - 1) return true;
-        }
-      }
-      n = n.parentNode;
-    }
-    return false;
-  }
-
-  if(fine){
-    window.addEventListener('wheel', function(e){
-      if(off || e.defaultPrevented || e.ctrlKey || e.metaKey) return;
-      var dy = e.deltaY; if(!dy || Math.abs(e.deltaX) > Math.abs(dy)) return;
-      if(inScrollable(e.target, dy)) return;
-      if(e.deltaMode === 1) dy *= 36; else if(e.deltaMode === 2) dy *= window.innerHeight;
-      e.preventDefault();
-      if(anim){ anim = null; }
-      if(!raf) cur = tgt = window.scrollY;
-      tgt = clampY(tgt + dy); kick();
-    }, {passive:false});
-  }
-
-  /* keyboard: same easing as the wheel */
-  window.addEventListener('keydown', function(e){
-    if(off || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-    var t = e.target, tag = t && t.tagName;
-    if(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || (t && t.isContentEditable)) return;
-    var h = window.innerHeight, d = 0, abs = null;
-    switch(e.key){
-      case 'ArrowDown': d = 70; break; case 'ArrowUp': d = -70; break;
-      case 'PageDown': d = h * .88; break; case 'PageUp': d = -h * .88; break;
-      case ' ': d = (e.shiftKey ? -1 : 1) * h * .88; break;
-      case 'Home': abs = 0; break; case 'End': abs = maxY(); break;
-      default: return;
-    }
-    e.preventDefault();
-    if(!raf) cur = tgt = window.scrollY;
-    anim = null; tgt = clampY(abs !== null ? abs : tgt + d); kick();
-  });
-
-  /* in-page links glide with an ease-out instead of jumping */
-  function glideTo(y){
-    y = clampY(y); var from = window.scrollY, dist = Math.abs(y - from);
-    if(dist < 2) return;
-    if(off){ window.scrollTo({top:y, behavior:'smooth'}); return; }
-    anim = {from:from, to:y, t0:performance.now(), dur:Math.min(1100, 450 + dist * .35)};
-    cur = from; kick();
-  }
-  document.addEventListener('click', function(e){
-    var a = e.target.closest && e.target.closest('a[href^="#"]');
-    if(!a || e.defaultPrevented || e.button) return;
-    var id = a.getAttribute('href').slice(1), el = id ? document.getElementById(id) : null;
-    if(!el && id) return;
-    e.preventDefault();
-    var pad = parseFloat(getComputedStyle(doc).scrollPaddingTop) || 0;
-    glideTo(el ? el.getBoundingClientRect().top + window.scrollY - pad : 0);
-    if(history.replaceState) history.replaceState(null, '', id ? '#' + id : location.pathname + location.search);
-  });
 })();
 </script>
 
