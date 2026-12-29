@@ -6,6 +6,15 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.5] — 2026-12-29
+
+### Fixed
+
+- Paired devices reachable over the iroh relay stay online in the Send view
+  instead of being marked offline when LAN discovery cannot see them. The Mac
+  app also stays out of App Nap while the engine runs, keeping presence probes
+  responsive when the window is hidden to the menu bar.
+
 ## [0.3.4] — 2026-12-29
 
 ### Added
