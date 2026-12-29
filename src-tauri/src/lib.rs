@@ -123,9 +123,9 @@ mod login_item {
 }
 
 /// App Nap would otherwise throttle timers and network work shortly after the
-/// window is hidden to the tray, which is exactly when background sync must
-/// keep running. Hold a user-initiated activity (still allowing idle system
-/// sleep) while notification or clipboard sync is enabled.
+/// window is hidden to the tray, which is exactly when discovery, presence
+/// probes and background sync must keep running. Hold a user-initiated
+/// activity (still allowing idle system sleep) while the engine is alive.
 #[cfg(target_os = "macos")]
 mod app_nap {
     use std::sync::Mutex;
@@ -154,7 +154,7 @@ mod app_nap {
                 if info.is_null() {
                     return;
                 }
-                let reason = NSString::from_str("OpenDrop background sync");
+                let reason = NSString::from_str("OpenDrop background activity");
                 let token: *mut AnyObject = msg_send![
                     info,
                     beginActivityWithOptions: OPTIONS,
@@ -183,9 +183,9 @@ mod app_nap {
     }
 }
 
-/// Keep the process awake from App Nap while background sync is enabled.
+/// Keep the process out of App Nap while the P2P engine runs.
 /// A no-op off macOS.
-pub(crate) fn set_background_sync_active(active: bool) {
+pub(crate) fn set_engine_active(active: bool) {
     #[cfg(target_os = "macos")]
     app_nap::set_prevented(active);
     #[cfg(not(target_os = "macos"))]

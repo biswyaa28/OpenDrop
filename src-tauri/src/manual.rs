@@ -200,6 +200,7 @@ pub async fn connect_manual_peer(state: Arc<AppState>, address: String) -> Resul
         os: os.clone(),
         is_paired,
         is_nearby_lan: true,
+        is_online: true,
         source: "manual".into(),
         last_seen: now_millis(),
     };
@@ -241,6 +242,7 @@ pub async fn load_saved_peers(state: &AppState) {
                 os: endpoint.os,
                 is_paired,
                 is_nearby_lan: false,
+                is_online: false,
                 source: "manual".into(),
                 last_seen: endpoint.last_connected,
             },

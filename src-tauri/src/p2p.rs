@@ -130,6 +130,16 @@ const OFFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(305);
 const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
+/// How often paired peers are probed over the control protocol so devices on
+/// different networks (or a network that drops LAN discovery) still show online.
+const PRESENCE_INTERVAL: Duration = Duration::from_secs(15);
+/// How long a successful probe or authenticated message keeps a peer online.
+const PRESENCE_TTL: Duration = Duration::from_secs(45);
+/// Bound on one presence probe so an unreachable peer cannot stall the round.
+const PRESENCE_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The probe is already conclusive once connected; this only bounds the
+/// graceful Ping/Pong exchange with older or busy peers.
+const PRESENCE_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
 /// A dropped socket is retried four times with exponential backoff before the
 /// transfer is marked failed. 0.5 + 1 + 2 + 4 seconds keeps the whole budget
 /// short while leaving brief Wi-Fi hiccups room to heal; the receiver keeps its
@@ -160,6 +170,10 @@ const FREE_SPACE_HEADROOM: u64 = 32 * 1024 * 1024;
 /// `examples/throughput.rs`; see `transport` for how to re-run it.
 const CONGESTION_CONTROLLER: crate::transport::CongestionController =
     crate::transport::CongestionController::Default;
+
+fn presence_fresh(seen: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(seen) < PRESENCE_TTL
+}
 
 /// Who receives an automatically captured clipboard value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +277,9 @@ pub struct AppState {
     /// endpoint list). Kept separate from mDNS so a blocked multicast network
     /// still shows the device and a restart can probe the same address again.
     pub manual_peers: RwLock<HashMap<String, PeerDevice>>,
+    /// Last authenticated reachability proof per endpoint id. Kept separate
+    /// from `lan_peers` so relay/WAN peers can be online without being nearby.
+    online_peers: RwLock<HashMap<String, Instant>>,
     /// TCP port another device probes to learn this endpoint's QUIC address.
     /// Normally the fixed manual-connect port; an ephemeral fallback when that
     /// port is already taken.
@@ -489,8 +506,19 @@ impl AppState {
             u64::from(saved.clipboard_history_ttl_hours),
         )
         .await;
-        crate::set_background_sync_active(saved.notification_sync || saved.clipboard_sync);
         Ok(saved)
+    }
+
+    /// Record an authenticated reachability proof for `endpoint_id` and report
+    /// whether the peer was not already considered online.
+    async fn note_peer_online(&self, endpoint_id: &str) -> bool {
+        let now = Instant::now();
+        let mut online = self.online_peers.write().await;
+        let was_online = online
+            .get(endpoint_id)
+            .is_some_and(|seen| presence_fresh(*seen, now));
+        online.insert(endpoint_id.to_string(), now);
+        !was_online
     }
 
     /// Merge trusted peers with currently visible LAN peers and manual
@@ -498,10 +526,16 @@ impl AppState {
     pub async fn peers(&self) -> Vec<PeerDevice> {
         let paired = self.storage.paired_peers().await;
         let lan = self.lan_peers.read().await;
+        let now = Instant::now();
+        let online = self.online_peers.read().await;
 
         let mut merged: BTreeMap<String, PeerDevice> = BTreeMap::new();
         for mut peer in paired {
             peer.is_nearby_lan = lan.contains_key(&peer.endpoint_id);
+            let recent = online
+                .get(&peer.endpoint_id)
+                .is_some_and(|seen| presence_fresh(*seen, now));
+            peer.is_online = peer.is_nearby_lan || recent;
             merged.insert(peer.endpoint_id.clone(), peer);
         }
 
@@ -509,6 +543,7 @@ impl AppState {
             match merged.get_mut(id) {
                 Some(existing) => {
                     existing.is_nearby_lan = true;
+                    existing.is_online = true;
                     existing.last_seen = existing.last_seen.max(peer.last_seen);
                     existing.source = peer.source.clone();
                     if !peer.name.trim().is_empty() {
@@ -528,6 +563,7 @@ impl AppState {
             match merged.get_mut(id) {
                 Some(existing) => {
                     existing.is_nearby_lan |= peer.is_nearby_lan;
+                    existing.is_online |= peer.is_nearby_lan || peer.is_online;
                     existing.last_seen = existing.last_seen.max(peer.last_seen);
                     existing.source = "manual".into();
                     if !peer.name.trim().is_empty() {
@@ -547,6 +583,7 @@ impl AppState {
         peers.sort_by(|a, b| {
             b.is_paired
                 .cmp(&a.is_paired)
+                .then_with(|| b.is_online.cmp(&a.is_online))
                 .then_with(|| b.is_nearby_lan.cmp(&a.is_nearby_lan))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
@@ -1558,6 +1595,7 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         address_lookup,
         lan_peers: RwLock::new(HashMap::new()),
         manual_peers: RwLock::new(HashMap::new()),
+        online_peers: RwLock::new(HashMap::new()),
         probe_port,
         discovery: discovery::DiscoveryStatus::new(),
         router: OnceLock::new(),
@@ -1615,6 +1653,7 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
     // discovery failure must never abort setup and take the WebView down with
     // it. `discovery::start` spawns its own task and only logs failures.
     discovery::start(state.clone());
+    spawn_presence_probes(state.clone());
 
     // Android has no background clipboard polling: the Kotlin shell pushes
     // clips from focus changes and the Quick Settings tile instead. Desktop
@@ -1664,14 +1703,14 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         let _ = remove_clipboard_file(&state.clipboard_history_path);
     }
     spawn_clipboard_expiry(state.clone());
-    crate::set_background_sync_active(settings.notification_sync || settings.clipboard_sync);
+    crate::set_engine_active(true);
 
     Ok(state)
 }
 
 /// Best-effort graceful shutdown, called on application exit.
 pub async fn shutdown(state: &AppState) {
-    crate::set_background_sync_active(false);
+    crate::set_engine_active(false);
     if let Some(router) = state.router.get() {
         let _ = router.shutdown().await;
     }
@@ -1732,6 +1771,9 @@ enum ControlMessage {
     PhoneNotification {
         notification: PhoneNotification,
     },
+    /// Presence probe; a running peer answers with [`ControlMessage::PresencePong`].
+    PresencePing,
+    PresencePong,
 }
 
 #[derive(Clone)]
@@ -1784,6 +1826,13 @@ impl ControlHandler {
         let message: ControlMessage = timeout(CONTROL_OPEN_TIMEOUT, read_message(&mut recv))
             .await
             .context("peer sent no control message")??;
+
+        let remote_id = remote.to_string();
+        if self.state.storage.is_paired(&remote_id).await
+            && self.state.note_peer_online(&remote_id).await
+        {
+            self.state.broadcast_peers().await;
+        }
 
         match message {
             ControlMessage::PairRequest {
@@ -1879,6 +1928,7 @@ impl ControlHandler {
                 {
                     eprintln!("opendrop: failed to persist incoming pair request: {err:#}");
                 }
+                self.state.note_peer_online(&remote_id).await;
 
                 write_message(
                     &mut send,
@@ -2018,6 +2068,11 @@ impl ControlHandler {
                 .await;
                 let _ = send.finish();
             }
+            ControlMessage::PresencePing => {
+                let _ = write_message(&mut send, &ControlMessage::PresencePong).await;
+                let _ = send.finish();
+            }
+            ControlMessage::PresencePong => {}
             other => bail!("unexpected control message: {}", message_name(&other)),
         }
 
@@ -2872,6 +2927,8 @@ fn message_name(message: &ControlMessage) -> &'static str {
         ControlMessage::TransferFailed { .. } => "transfer_failed",
         ControlMessage::ClipboardSync { .. } => "clipboard_sync",
         ControlMessage::PhoneNotification { .. } => "phone_notification",
+        ControlMessage::PresencePing => "presence_ping",
+        ControlMessage::PresencePong => "presence_pong",
     }
 }
 
@@ -3014,10 +3071,12 @@ pub async fn pair_with_peer(
         bail!("pair acknowledgement came from the wrong endpoint");
     }
 
-    let peer = state
+    let mut peer = state
         .storage
         .add_paired_peer(&remote.to_string(), &name, &os, nickname)
         .await?;
+    peer.is_online = true;
+    state.note_peer_online(&remote.to_string()).await;
     let _ = send.finish();
     // Allow the remote endpoint to process and close cleanly rather than
     // abruptly resetting the QUIC connection underneath in-flight ACKs.
@@ -3985,6 +4044,81 @@ async fn broadcast_clipboard(
     sent
 }
 
+/// Probe one paired peer over the control protocol. A running OpenDrop
+/// answers `PresencePing` with `PresencePong`, proving both the endpoint and
+/// the relay/direct path work even when LAN discovery is unavailable.
+async fn probe_peer_online(state: &Arc<AppState>, endpoint_id: &str, remote: EndpointId) -> bool {
+    let Ok(Ok(connection)) = timeout(
+        PRESENCE_PROBE_TIMEOUT,
+        state.endpoint.connect(remote, CONTROL_ALPN),
+    )
+    .await
+    else {
+        return false;
+    };
+
+    // Update presence as soon as the QUIC handshake succeeds rather than
+    // waiting for slower offline peers in the same round to time out.
+    if state.note_peer_online(endpoint_id).await {
+        state.broadcast_peers().await;
+    }
+
+    // A completed handshake already proves the paired OpenDrop endpoint is
+    // running. Try the Ping/Pong so the remote side can also mark us online
+    // and the stream closes cleanly; older peers may not know the message.
+    let exchange = async {
+        let (mut send, mut recv) = connection.open_bi().await?;
+        write_message(&mut send, &ControlMessage::PresencePing).await?;
+        let _ = send.finish();
+        match read_message::<ControlMessage>(&mut recv).await? {
+            ControlMessage::PresencePong => Ok::<(), anyhow::Error>(()),
+            other => bail!("unexpected presence reply: {}", message_name(&other)),
+        }
+    };
+    let _ = timeout(PRESENCE_REPLY_TIMEOUT, exchange).await;
+    connection.close(0u32.into(), b"presence");
+    true
+}
+
+async fn probe_presence_once(state: &Arc<AppState>) {
+    let peers = state.storage.paired_peers().await;
+    let targets: Vec<(String, EndpointId)> = peers
+        .into_iter()
+        .filter(|peer| peer.is_paired)
+        .filter_map(|peer| {
+            let remote = peer.endpoint_id.parse::<EndpointId>().ok()?;
+            Some((peer.endpoint_id, remote))
+        })
+        .collect();
+    let probes = targets.into_iter().map(|(id, remote)| {
+        let state = Arc::clone(state);
+        async move { probe_peer_online(&state, &id, remote).await }
+    });
+    futures_util::future::join_all(probes).await;
+
+    let now = Instant::now();
+    let expired = {
+        let mut online = state.online_peers.write().await;
+        let before = online.len();
+        online.retain(|_, seen| presence_fresh(*seen, now));
+        online.len() != before
+    };
+    if expired {
+        state.broadcast_peers().await;
+    }
+}
+
+fn spawn_presence_probes(state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(PRESENCE_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            probe_presence_once(&state).await;
+        }
+    });
+}
+
 /// Keep retrying queued outbound notifications. Entries wake immediately when
 /// a new notification is queued; the ticker retries failed peers with backoff.
 fn spawn_notification_outbox(state: Arc<AppState>) {
@@ -4811,6 +4945,17 @@ pub fn compute_sas_code(id_a: &str, id_b: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_expires_after_the_ttl() {
+        let now = Instant::now();
+        assert!(presence_fresh(now, now));
+        assert!(presence_fresh(
+            now,
+            now + PRESENCE_TTL - Duration::from_secs(1)
+        ));
+        assert!(!presence_fresh(now, now + PRESENCE_TTL));
+    }
 
     #[test]
     fn clipboard_log_is_bounded_and_collapses_repeats() {

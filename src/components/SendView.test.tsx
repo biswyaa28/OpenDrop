@@ -13,16 +13,26 @@ function peer(overrides: Partial<PeerDevice>): PeerDevice {
     os: "android",
     is_paired: true,
     is_nearby_lan: true,
+    is_online: true,
     last_seen: 0,
     ...overrides,
   };
 }
 
 describe("SendView offline peers", () => {
-  it("treats only paired peers outside discovery/manual reach as offline", () => {
-    expect(isPeerOffline(peer({ is_paired: true, is_nearby_lan: false }))).toBe(true);
-    expect(isPeerOffline(peer({ is_paired: true, is_nearby_lan: true }))).toBe(false);
-    expect(isPeerOffline(peer({ is_paired: false, is_nearby_lan: false }))).toBe(false);
+  it("treats paired peers as offline only without LAN, manual or relay presence", () => {
+    expect(
+      isPeerOffline(peer({ is_paired: true, is_online: false, is_nearby_lan: false })),
+    ).toBe(true);
+    expect(
+      isPeerOffline(peer({ is_paired: true, is_online: true, is_nearby_lan: false })),
+    ).toBe(false);
+    expect(
+      isPeerOffline(peer({ is_paired: true, is_online: true, is_nearby_lan: true })),
+    ).toBe(false);
+    expect(
+      isPeerOffline(peer({ is_paired: false, is_online: false, is_nearby_lan: false })),
+    ).toBe(false);
   });
 
   it("shows an unreachable paired device as Offline with its card disabled", () => {
@@ -34,12 +44,14 @@ describe("SendView offline peers", () => {
             name: "Tablet",
             is_paired: true,
             is_nearby_lan: false,
+            is_online: false,
           }),
           peer({
             endpoint_id: "online-peer",
             name: "Laptop",
             is_paired: true,
-            is_nearby_lan: true,
+            is_nearby_lan: false,
+            is_online: true,
           }),
         ],
         quickSharePeers: [],

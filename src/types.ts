@@ -53,6 +53,8 @@ export interface PeerDevice {
   os: string;
   is_paired: boolean;
   is_nearby_lan: boolean;
+  /** Reachable now over LAN/manual discovery or a recent relay presence probe. */
+  is_online: boolean;
   last_seen: number;
   /** How the peer was found: `lan`, `manual`, `paired`, or empty for older records. */
   source?: string;

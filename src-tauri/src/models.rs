@@ -144,6 +144,11 @@ pub struct PeerDevice {
     pub is_paired: bool,
     #[serde(default)]
     pub is_nearby_lan: bool,
+    /// Reachable right now through LAN/manual discovery or a recent
+    /// authenticated relay presence probe. Runtime only; persisted records
+    /// reload as offline.
+    #[serde(default)]
+    pub is_online: bool,
     /// How this peer became known: `"lan"` (mDNS/beacon), `"manual"` (direct
     /// IP/Tailscale probe) or `"paired"` (loaded from the trust store). Empty
     /// for records written before the field existed.

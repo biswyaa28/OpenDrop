@@ -264,6 +264,7 @@ async fn run(state: Arc<AppState>) -> Result<()> {
                             os,
                             is_paired,
                             is_nearby_lan: true,
+                            is_online: true,
                             source: "lan".into(),
                             last_seen: now_millis(),
                         };
@@ -512,6 +513,7 @@ async fn handle_beacon(
         os: beacon.os,
         is_paired: state.storage.is_paired(&id).await,
         is_nearby_lan: true,
+        is_online: true,
         source: "lan".into(),
         last_seen: seen_at,
     };

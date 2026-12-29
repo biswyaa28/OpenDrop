@@ -40,10 +40,10 @@ interface SendViewProps {
 }
 
 export function isPeerOffline(peer: PeerDevice): boolean {
-  // Paired peers stay in the saved list even when discovery cannot see them
-  // (or a saved direct-connect endpoint fails its probe). Everything currently
-  // reachable is marked is_nearby_lan by the engine.
-  return peer.is_paired && !peer.is_nearby_lan;
+  // Paired peers stay in the saved list even when discovery cannot see them.
+  // The engine marks a peer online through LAN/manual discovery or a recent
+  // authenticated relay presence probe, so WAN peers are not mislabeled.
+  return peer.is_paired && !peer.is_online;
 }
 
 function initials(name: string): string {

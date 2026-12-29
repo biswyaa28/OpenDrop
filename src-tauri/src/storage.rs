@@ -76,6 +76,7 @@ impl Storage {
                 .into_iter()
                 .map(|mut peer| {
                     peer.is_nearby_lan = false;
+                    peer.is_online = false;
                     peer
                 })
                 .collect(),
@@ -347,6 +348,7 @@ fn upsert(
         }
         peer.last_seen = last_seen;
         peer.is_nearby_lan = false;
+        peer.is_online = false;
         return peer.clone();
     }
 
@@ -360,6 +362,7 @@ fn upsert(
         os: truncate_chars(os, 32),
         is_paired: is_paired.unwrap_or(false),
         is_nearby_lan: false,
+        is_online: false,
         source: if is_paired.unwrap_or(false) {
             "paired".into()
         } else {
@@ -557,6 +560,7 @@ mod tests {
             os: "macos".into(),
             is_paired,
             is_nearby_lan: true,
+            is_online: true,
             source: "paired".into(),
             last_seen: 1,
         }
@@ -585,6 +589,7 @@ mod tests {
             .expect("metadata peer is kept");
         assert!(!stranger.is_paired);
         assert!(!stranger.is_nearby_lan);
+        assert!(!stranger.is_online, "presence is never restored from disk");
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
