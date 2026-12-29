@@ -38,3 +38,15 @@ describe("website theme bootstrap", () => {
     expect(classes).toEqual([["js", "is-loading"]]);
   });
 });
+
+const styles = readFileSync(new URL("./landing.css", import.meta.url), "utf8");
+
+describe("landing page headline visibility", () => {
+  it("uses solid theme ink rather than transparent background-clipped text", () => {
+    for (const selector of [".hero-title", ".chapter-head h2"]) {
+      const declarations = styles.split(`${selector}{`)[1].split("}")[0];
+      expect(declarations).toContain("color:var(--text)");
+    }
+    expect(html + styles).not.toMatch(/background-clip:\s*text\b/i);
+  });
+});
