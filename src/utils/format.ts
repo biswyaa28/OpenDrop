@@ -126,3 +126,16 @@ export function osLabel(os: string): string {
       return os || "Unknown OS";
   }
 }
+
+/** Older peers can still advertise a DNS hostname instead of a display name. */
+export function deviceLabel(name: string): string {
+  if (/^android[-_][a-f\d]{6,}$/i.test(name)) return "Android phone";
+  if (!/[.-]local(?:\.mac)?\.?$/i.test(name)) return name;
+  const host = name.replace(/[.-]local(?:\.mac)?\.?$/i, "");
+  const model = host.replace(/[._-]/g, "").toLowerCase();
+  if (model.includes("macbookair")) return "MacBook Air";
+  if (model.includes("macbookpro")) return "MacBook Pro";
+  if (model.includes("macbook")) return "MacBook";
+  if (model.endsWith("mac")) return "Mac";
+  return host.replace(/[._-]+/g, " ").trim() || "Device";
+}

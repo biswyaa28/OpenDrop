@@ -16,7 +16,7 @@ import type { PhoneNotification, TransferRecord } from "../types";
 import { formatBytes, relativeTime } from "../utils/format";
 import { openSavedPath, revealSavedPath } from "../utils/open";
 import type { Feedback } from "../utils/feedback";
-import NewtonsCradle from "./ui/NewtonsCradle";
+import LoadingRing from "./ui/LoadingRing";
 
 type HistoryFilter = "all" | "received" | "sent" | "failed";
 
@@ -324,7 +324,7 @@ export default function ActivityView({
 
         {historyLoading ? (
           <div className="history-empty">
-            <NewtonsCradle size={34} label="Loading transfer history" />
+            <LoadingRing size={34} label="Loading transfer history" />
             Loading…
           </div>
         ) : history.length === 0 ? (

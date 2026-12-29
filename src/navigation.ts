@@ -7,13 +7,12 @@ const TAB_IDS: TabId[] = [
   "activity",
   "clipboard",
   "devices",
-  "check",
   "settings",
 ];
 
 export function resolveTabId(value?: string): TabId {
   if (value && (TAB_IDS as string[]).includes(value)) return value as TabId;
-  if (value === "studio") return "settings";
+  if (value === "studio" || value === "check") return "settings";
   return "transfer";
 }
 

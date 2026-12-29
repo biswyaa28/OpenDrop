@@ -49,7 +49,15 @@ impl Storage {
 
         let settings_path = data_dir.join(SETTINGS_FILE);
         let settings = match read_json::<AppSettings>(&settings_path).await {
-            Ok(Some(settings)) => settings,
+            Ok(Some(mut settings)) => {
+                // Migrate only the old hostname default, never a custom nickname.
+                if cfg!(any(target_os = "macos", target_os = "android"))
+                    && settings.device_name == tauri_plugin_os::hostname().trim()
+                {
+                    settings.device_name = default_device_name();
+                }
+                settings
+            }
             Ok(None) => {
                 let settings = AppSettings::default();
                 write_json(&settings_path, &settings).await?;

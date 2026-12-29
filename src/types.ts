@@ -267,7 +267,6 @@ export type TabId =
   | "activity"
   | "clipboard"
   | "devices"
-  | "check"
   | "settings";
 
 export type ClipboardDirection = "sent" | "received";

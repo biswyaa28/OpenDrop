@@ -17,6 +17,7 @@ import {
   Save,
   Share2,
   ShieldCheck,
+  Stethoscope,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
@@ -37,10 +38,13 @@ import { useLiveClipboardSync } from "../utils/liveClipboard";
 import { useBackgroundSyncStatus } from "../utils/backgroundStatus";
 import M3Switch from "./ui/M3Switch";
 import Modal from "./ui/Modal";
-import NewtonsCradle from "./ui/NewtonsCradle";
+import LoadingRing from "./ui/LoadingRing";
 import SegmentedControl from "./ui/SegmentedControl";
 
+import ConnectionCheckView from "./ConnectionCheckView";
+
 export type SettingsCategory =
+  | "check"
   | "appearance"
   | "device"
   | "sharing"
@@ -63,6 +67,8 @@ const RETENTION_OPTIONS: { id: string; label: string }[] = [
 ];
 
 interface StudioViewProps {
+  refreshNonce: number;
+  onOpenDevices: () => void;
   settings: AppSettings | null;
   feedback: Feedback;
   /** Shared with the launch check and the banner in App. */
@@ -120,6 +126,8 @@ export default function StudioView({
   feedback,
   updater,
   category,
+  refreshNonce,
+  onOpenDevices,
   onCategoryChange,
   onSave,
   onOpenBackgroundSetup,
@@ -171,7 +179,7 @@ export default function StudioView({
     return (
       <div className="view-stack studio-view">
         <div className="m3-card loading-card">
-          <NewtonsCradle size={40} label="Loading settings" />
+          <LoadingRing size={40} label="Loading settings" />
           Loading settings…
         </div>
       </div>
@@ -180,34 +188,6 @@ export default function StudioView({
 
   const dirtyName =
     deviceName.trim().length > 0 && deviceName.trim() !== settings.device_name;
-
-  const themeName =
-    THEMES.find((theme) => isThemeSelected(settings.theme, theme.id))?.name ??
-    "Paper";
-
-  // Each card reports the state of what is inside, so the overview answers
-  // "is this on?" without opening anything.
-  const summaries: Record<SettingsCategory, string> = {
-    appearance: `${themeName} theme · sounds ${settings.sound_effects ? "on" : "off"}`,
-    device: deviceName.trim() || settings.device_name || "Unnamed device",
-    sharing: [
-      settings.auto_accept_trusted ? "Auto-accept on" : "Auto-accept off",
-      ...(androidDownloads
-        ? []
-        : [settings.quick_share_enabled ? "Quick Share on" : "Quick Share off"]),
-    ].join(" · "),
-    clipboard: settings.clipboard_sync
-      ? `Sync on · ${liveClipboard.scope === "all" ? "all discovered" : "paired only"}`
-      : "Sync off",
-    notifications: settings.notification_sync ? "Mirroring on" : "Mirroring off",
-    advanced: settings.show_telemetry ? "Status pill shown" : "Status pill hidden",
-    about:
-      updater.phase === "ready"
-        ? "Restart to finish updating"
-        : updater.currentVersion
-          ? `Version ${updater.currentVersion}`
-          : "Check for updates",
-  };
 
   function saveName() {
     if (!dirtyName) return;
@@ -238,14 +218,19 @@ export default function StudioView({
 
   function renderCategory(id: SettingsCategory, settings: AppSettings): ReactNode {
     switch (id) {
+      case "check":
+        return (
+          <ConnectionCheckView
+            refreshNonce={refreshNonce}
+            feedback={feedback}
+            onOpenDevices={onOpenDevices}
+          />
+        );
       case "appearance":
         return (
           <>
             <section className="m3-card">
               <h2 className="section-title">Theme</h2>
-              <p className="setting-hint section-sub">
-                Black, white and grey only. Pick the one that suits your light.
-              </p>
               <div className="theme-grid" role="radiogroup" aria-label="Theme">
                 {THEMES.map((theme) => {
                   const active = isThemeSelected(settings.theme, theme.id);
@@ -701,7 +686,7 @@ export default function StudioView({
     }
   }
 
-  const current = CATEGORIES.find((entry) => entry.id === category) ?? null;
+  const current = category === "check" ? { id: category, title: "Connection check" } : CATEGORIES.find((entry) => entry.id === category) ?? null;
 
   return (
     <div className="studio-view">
@@ -730,9 +715,13 @@ export default function StudioView({
         </div>
       ) : (
         <div className="view-stack settings-pane is-back" key="overview">
-          <h1 className="page-title" tabIndex={-1} ref={titleRef}>
-            Settings
-          </h1>
+          <div className="settings-pane-head">
+            <h1 className="page-title" tabIndex={-1} ref={titleRef}>Settings</h1>
+            <button type="button" className="m3-button m3-button-tonal check-pill"
+              onClick={() => { feedback.tap(); onCategoryChange("check"); }}>
+              <Stethoscope size={17} aria-hidden /> Connection check
+            </button>
+          </div>
           <div className="settings-pane-body settings-overview">
             <button
               type="button"
@@ -753,7 +742,6 @@ export default function StudioView({
                     {backgroundStatus.label}
                   </span>
                 </span>
-                <span className="setting-hint">{backgroundStatus.summary}</span>
               </span>
               <ChevronRight size={18} className="settings-card-chevron" aria-hidden />
             </button>
@@ -773,7 +761,6 @@ export default function StudioView({
                   </span>
                   <span className="settings-card-copy">
                     <span className="settings-card-title">{title}</span>
-                    <span className="setting-hint">{summaries[id]}</span>
                   </span>
                   <ChevronRight size={18} className="settings-card-chevron" aria-hidden />
                 </button>

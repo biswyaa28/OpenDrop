@@ -55,8 +55,16 @@ function UnsupportedWebView() {
   );
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    {supportsModernCss() ? <App /> : <UnsupportedWebView />}
-  </React.StrictMode>,
-);
+function render() {
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      {supportsModernCss() ? <App /> : <UnsupportedWebView />}
+    </React.StrictMode>,
+  );
+}
+
+if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
+  void import("./browserPreview").then(render);
+} else {
+  render();
+}

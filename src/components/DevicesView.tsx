@@ -54,7 +54,7 @@ export default function DevicesView({
         <div className="section-heading">
           <div className="heading-with-icon">
             <MonitorSmartphone size={18} aria-hidden />
-            <h2>Devices</h2>
+            <h2>Paired</h2>
           </div>
           <div className="heading-actions">
             {onOpenCheck && (
@@ -87,17 +87,6 @@ export default function DevicesView({
           <div className="devices-empty">
             <MonitorSmartphone size={24} />
             <strong>No paired devices</strong>
-            <button
-              type="button"
-              className="m3-button m3-button-tonal"
-              onClick={() => {
-                feedback.tap();
-                onPairNew();
-              }}
-            >
-              <Plus size={16} />
-              Pair device
-            </button>
           </div>
         ) : (
           <ul className="device-list">
@@ -120,7 +109,7 @@ export default function DevicesView({
                     </span>
                   </div>
                   <span className="device-meta">
-                    {osLabel(peer.os)} · <code>{shortEndpoint(peer.endpoint_id)}</code>
+                    {osLabel(peer.os)}{peers.some((other) => other !== peer && other.name === peer.name) && ` · ${shortEndpoint(peer.endpoint_id)}`}
                   </span>
                 </div>
                 {confirming === peer.endpoint_id ? (
@@ -201,7 +190,7 @@ export default function DevicesView({
                     )}
                   </div>
                   <span className="device-meta">
-                    {osLabel(peer.os)} · <code>{shortEndpoint(peer.endpoint_id)}</code>
+                    {osLabel(peer.os)}{peers.some((other) => other !== peer && other.name === peer.name) && ` · ${shortEndpoint(peer.endpoint_id)}`}
                   </span>
                 </div>
                 <button

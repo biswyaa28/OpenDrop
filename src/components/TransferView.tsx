@@ -22,12 +22,15 @@ export default function TransferView({
 }: TransferViewProps) {
   return (
     <div className="view-stack transfer-view">
-      <SegmentedControl
-        options={MODE_OPTIONS}
-        value={mode}
-        onChange={(value) => onModeChange(value as TransferMode)}
-        ariaLabel="Transfer mode"
-      />
+      <div className="transfer-head">
+        <h1 className="page-title">Transfer</h1>
+        <SegmentedControl
+          options={MODE_OPTIONS}
+          value={mode}
+          onChange={(value) => onModeChange(value as TransferMode)}
+          ariaLabel="Transfer mode"
+        />
+      </div>
       {mode === "send" ? sendContent : receiveContent}
     </div>
   );

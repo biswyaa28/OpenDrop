@@ -1,19 +1,19 @@
-import { Download, Loader2, TriangleAlert, X } from "lucide-react";
+import { Check, Download, Loader2, TriangleAlert, X } from "lucide-react";
+import Modal from "./ui/Modal";
 import type { Updater } from "../lib/updater";
 
 interface UpdateBannerProps {
   updater: Updater;
   /** Lift the pill above a visible transfer banner. */
   raised?: boolean;
+  popup: boolean;
 }
 
-/**
- * Non-intrusive update pill. It only appears once a newer signed release has
- * been found (or a manual check failed), and never blocks the transfer UI.
- */
+/** Keep update feedback compact while a transfer owns the screen. */
 export default function UpdateBanner({
   updater,
   raised = false,
+  popup,
 }: UpdateBannerProps) {
   const { phase, info, progress, error, platform } = updater;
 
@@ -29,8 +29,54 @@ export default function UpdateBanner({
   const failed = phase === "error" || Boolean(error);
   const installLabel = platform === "android" ? "Install update" : "Install and relaunch";
 
+  if (popup && info) {
+    const ready = phase === "ready";
+    const working = downloading || installing;
+    return (
+      <Modal
+        title={ready ? "Update installed" : working ? "Updating OpenDrop" : "Update available"}
+        variant="sheet"
+        onClose={updater.dismiss}
+        className="release-popup"
+        footer={working || ready ? (
+          <button type="button" className="m3-button m3-button-tonal" onClick={updater.dismiss}>
+            {ready ? "Done" : "Continue in background"}
+          </button>
+        ) : (
+          <>
+            <button type="button" className="m3-button m3-button-tonal" onClick={updater.remindLater}>
+              Remind me later
+            </button>
+            <button type="button" className="m3-button m3-button-filled" onClick={() => void updater.installAndRelaunch()}>
+              <Download size={17} /> {installLabel}
+            </button>
+          </>
+        )}
+      >
+        <div className="release-summary">
+          <span className="release-icon">
+            {ready ? <Check size={28} /> : working ? <Loader2 size={28} className="spin" /> : <Download size={28} />}
+          </span>
+          <strong>OpenDrop {info.version}</strong>
+          {working ? (
+            <div className="release-progress" role="status">
+              {installing ? "Installing…" : percent === null ? "Downloading…" : `Downloading · ${percent}%`}
+              <span className={`update-progress ${percent === null ? "is-indeterminate" : ""}`}>
+                <span style={percent === null ? undefined : { width: `${percent}%` }} />
+              </span>
+            </div>
+          ) : ready ? <p>Restart OpenDrop to use the new version.</p> : info.notes && <p>{info.notes}</p>}
+        </div>
+      </Modal>
+    );
+  }
+
   const heading = failed
     ? "Update failed"
+    : phase === "ready"
+      ? "Update installed · Restart to finish"
+    : downloading
+      ? `Downloading OpenDrop ${info?.version ?? ""}`
     : waiting
       ? "Permission needed"
       : installing

@@ -15,7 +15,7 @@ import type { Identity, PeerDevice } from "../types";
 import { parsePairingInput, pairingUri, type PairingInput } from "../utils/pairing";
 import { useLocalAddrs } from "../utils/useLocalAddrs";
 import { useDirectAddresses } from "../utils/useDirectAddresses";
-import { osLabel, humanizeError } from "../utils/format";
+import { osLabel, humanizeError, shortEndpoint } from "../utils/format";
 import { qrPalette } from "../themes";
 import type { Feedback } from "../utils/feedback";
 import DirectConnect from "./DirectConnect";
@@ -511,7 +511,7 @@ export default function PairModal({
               {identity ? `${osLabel(identity.os)} · iroh EndpointId` : "—"}
             </span>
             <code className="endpoint-code" title={identity?.endpoint_id}>
-              {identity?.endpoint_id ?? "…"}
+              {identity ? shortEndpoint(identity.endpoint_id) : "…"}
             </code>
           </div>
 

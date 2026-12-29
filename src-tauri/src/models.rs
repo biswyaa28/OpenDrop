@@ -91,15 +91,29 @@ impl Default for AppSettings {
     }
 }
 
-/// Best-effort human readable host name, used as the first-run device name.
+/// Avoid broadcasting account names and local DNS suffixes by default.
 pub fn default_device_name() -> String {
-    let hostname = tauri_plugin_os::hostname();
-    let hostname = hostname.trim();
-    if hostname.is_empty() {
-        "OpenDrop Device".to_string()
-    } else {
-        hostname.to_string()
+    device_label(std::env::consts::OS, &tauri_plugin_os::hostname())
+}
+
+fn device_label(os: &str, hostname: &str) -> String {
+    let model: String = hostname
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match os {
+        "android" => "Android phone",
+        "macos" if model.contains("macbookair") => "MacBook Air",
+        "macos" if model.contains("macbookpro") => "MacBook Pro",
+        "macos" if model.contains("macbook") => "MacBook",
+        "macos" if model.contains("macmini") => "Mac mini",
+        "macos" if model.contains("imac") => "iMac",
+        "macos" => "Mac",
+        _ if hostname.trim().is_empty() => "OpenDrop Device",
+        _ => hostname.trim(),
     }
+    .to_string()
 }
 
 /// A pending inbound pairing request awaiting the local user's approval.
@@ -440,7 +454,14 @@ pub fn now_millis() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::AppSettings;
+    use super::{AppSettings, device_label};
+
+    #[test]
+    fn default_labels_exclude_personal_and_network_suffixes() {
+        assert_eq!(device_label("macos", "macbook.air-local.mac"), "MacBook Air");
+        assert_eq!(device_label("macos", "Sam-MacBook-Pro.local"), "MacBook Pro");
+        assert_eq!(device_label("android", "android-a42d"), "Android phone");
+    }
 
     #[test]
     fn older_settings_enable_update_defaults() {
