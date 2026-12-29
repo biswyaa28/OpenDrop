@@ -9,7 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { Identity, StorageInfo } from "../types";
-import { formatBytes, osLabel } from "../utils/format";
+import { formatBytes, osLabel, shortEndpoint } from "../utils/format";
 import { pairingUri } from "../utils/pairing";
 import { useLocalAddrs } from "../utils/useLocalAddrs";
 import { qrPalette } from "../themes";
@@ -95,7 +95,7 @@ export default function ReceiveView({
             {identity ? osLabel(identity.os) : "—"}
           </span>
           <code className="endpoint-code" title={identity?.endpoint_id}>
-            {identity?.endpoint_id ?? "…"}
+            {identity ? shortEndpoint(identity.endpoint_id) : "…"}
           </code>
         </div>
 

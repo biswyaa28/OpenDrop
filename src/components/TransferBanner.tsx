@@ -177,7 +177,7 @@ export default function TransferBanner({
       data-direction={transfer.direction}
     >
       <div className="transfer-card-head">
-        <span className="transfer-card-icon" aria-hidden>
+        <span key={phase} className="transfer-card-icon" aria-hidden>
           {phase === "connecting" ? (
             <Loader2 size={18} className="spin" />
           ) : (

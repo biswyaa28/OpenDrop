@@ -7,7 +7,6 @@ import {
   Copy,
   Loader2,
   RefreshCw,
-  Stethoscope,
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
@@ -24,7 +23,6 @@ interface ConnectionCheckViewProps {
   refreshNonce?: number;
   feedback: Feedback;
   onOpenDevices: () => void;
-  onOpenSettings: () => void;
 }
 
 const STATUS_LABEL: Record<ConnectionCheckStatus, string> = {
@@ -95,7 +93,6 @@ export default function ConnectionCheckView({
   refreshNonce = 0,
   feedback,
   onOpenDevices,
-  onOpenSettings,
 }: ConnectionCheckViewProps) {
   const [report, setReport] = useState<ConnectionCheckReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -170,8 +167,8 @@ export default function ConnectionCheckView({
       <section className={`m3-card check-summary is-${overall}`}>
         <div className="section-heading">
           <div className="heading-with-icon">
-            <Stethoscope size={18} aria-hidden />
-            <h2>Connection check</h2>
+            {loading ? <Loader2 className="spin" size={20} /> : error ? <WifiOff size={20} /> : <StatusIcon status={overall} />}
+            <h2>{loading ? "Checking…" : error ? "Check failed" : `${passed} of ${report?.checks.length} passed`}</h2>
           </div>
           <div className="heading-actions">
             <button
@@ -183,12 +180,8 @@ export default function ConnectionCheckView({
               }}
               disabled={loading}
             >
-              {loading ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                <RefreshCw size={14} />
-              )}
-              {loading ? "Checking…" : "Re-run"}
+              <RefreshCw size={14} />
+              Re-run
             </button>
             <button
               type="button"
@@ -202,9 +195,9 @@ export default function ConnectionCheckView({
           </div>
         </div>
 
-        <p className="check-summary-line" role="status" aria-live="polite">
-          {summary}
-        </p>
+        {!loading && !error && (
+          <p className="check-summary-line" role="status">{summary}</p>
+        )}
         {report && (
           <p className="check-summary-meta">
             {report.device_name} · {osLabel(report.os)} ·{" "}
@@ -219,25 +212,9 @@ export default function ConnectionCheckView({
         </p>
       )}
 
-      {!report && loading && (
-        <div className="m3-card loading-card">
-          <Loader2 size={22} className="spin" aria-hidden />
-          Running connection checks…
-        </div>
-      )}
-
       {report && (
         <>
           <section className="m3-card check-list-card">
-            <div className="section-heading">
-              <div className="heading-with-icon">
-                <CircleCheck size={18} aria-hidden />
-                <h2>Checks</h2>
-              </div>
-              <span className="count-pill">
-                {passed}/{report.checks.length}
-              </span>
-            </div>
             <ul className="check-list">
               {report.checks.map((check) => (
                 <CheckRow key={check.id} check={check} />
@@ -304,16 +281,7 @@ export default function ConnectionCheckView({
                 <Cable size={14} />
                 Connect by IP / Tailscale
               </button>
-              <button
-                type="button"
-                className="m3-button m3-button-outlined m3-button-small"
-                onClick={() => {
-                  feedback.tap();
-                  onOpenSettings();
-                }}
-              >
-                Open settings
-              </button>
+
             </div>
           </section>
         </>

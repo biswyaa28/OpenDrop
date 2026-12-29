@@ -3,6 +3,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -19,14 +20,13 @@ import ActivityView from "./components/ActivityView";
 import ClipboardView from "./components/ClipboardView";
 import type { SettingsCategory } from "./components/StudioView";
 import DevicesView from "./components/DevicesView";
-import ConnectionCheckView from "./components/ConnectionCheckView";
 import PairRequestModal from "./components/PairRequestModal";
 import OfferModal from "./components/OfferModal";
 import TransferBanner from "./components/TransferBanner";
 import UpdateBanner from "./components/UpdateBanner";
 import ToastStack from "./components/ToastStack";
 import BackgroundSyncModal from "./components/BackgroundSyncModal";
-import NewtonsCradle from "./components/ui/NewtonsCradle";
+import LoadingRing from "./components/ui/LoadingRing";
 import type {
   AppSettings,
   ClipboardSyncedEvent,
@@ -65,7 +65,7 @@ import {
   normalizeSelection,
   stagedDraft,
 } from "./utils/files";
-import { basename, formatBytes, formatMbps, humanizeError } from "./utils/format";
+import { basename, deviceLabel, formatBytes, formatMbps, humanizeError } from "./utils/format";
 import { currentPlatform, isAndroid } from "./utils/open";
 import { useFeedback } from "./utils/feedback";
 import {
@@ -223,7 +223,10 @@ export default function App() {
   );
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [peers, setPeers] = useState<PeerDevice[]>([]);
+  const [rawPeers, setPeers] = useState<PeerDevice[]>([]);
+  const peers = useMemo(() => rawPeers.map(peer => ({
+    ...peer, name: deviceLabel(peer.name),
+  })), [rawPeers]);
   const [quickSharePeers, setQuickSharePeers] = useState<QuickSharePeer[]>([]);
   /** The PIN Android is showing for the newest outbound Quick Share send. */
   const [outboundPin, setOutboundPin] = useState<OutboundPinEvent | null>(null);
@@ -1008,7 +1011,10 @@ export default function App() {
     }
   }, [peers, pushToast, sendToPeer]);
 
-  const sheetOpen = pairOpen || pairRequests.length > 0 || offers.length > 0;
+  const sheetOpen = pairOpen || pairRequests.length > 0 || offers.length > 0 || backgroundSetupOpen;
+  const updateOpen = !sheetOpen && transfers.length === 0 && updater.bannerVisible &&
+    !!updater.info && !updater.error &&
+    ["available", "downloading", "installing", "ready"].includes(updater.phase);
 
   // One step along the bottom-pill order. Swiping left advances, swiping right
   // goes back; both ends clamp instead of wrapping so Settings stays last.
@@ -1025,7 +1031,7 @@ export default function App() {
 
   // Horizontal swipe on the content area, disabled while a sheet is up.
   const mainRef = useSwipeNavigation<HTMLElement>({
-    enabled: !sheetOpen,
+    enabled: booted && !!identity && !sheetOpen && !updateOpen,
     onSwipeLeft: () => stepTab(1),
     onSwipeRight: () => stepTab(-1),
   });
@@ -1034,7 +1040,7 @@ export default function App() {
   // so they can never fire behind a modal or inside a text field.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (updateOpen || !(event.metaKey || event.ctrlKey) || event.altKey) return;
 
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -1050,11 +1056,13 @@ export default function App() {
         shortcut < TABS.length
       ) {
         event.preventDefault();
+        if (TABS[shortcut].id === "settings") setSettingsCategory(null);
         setTab(TABS[shortcut].id);
         return;
       }
       if (event.key === ",") {
         event.preventDefault();
+        setSettingsCategory(null);
         setTab("settings");
         return;
       }
@@ -1066,21 +1074,25 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pickPaths, sheetOpen]);
+  }, [pickPaths, sheetOpen, updateOpen]);
 
   // Android hardware Back. The shell asks whether anything is left to do; when
   // it is, it dispatches `opendrop-back` instead of leaving the app, allowing
   // pairing, navigation, and Receive mode to unwind before the app exits.
   useEffect(() => {
     setBackHandled(
-      resolveBackAction(tab, transferMode, pairOpen, settingsCategory !== null) !==
+      updateOpen || resolveBackAction(tab, transferMode, pairOpen, settingsCategory !== null) !==
         "exit",
     );
-  }, [tab, transferMode, pairOpen, settingsCategory]);
+  }, [tab, transferMode, pairOpen, settingsCategory, updateOpen]);
 
   useEffect(
     () =>
       subscribeToBack(() => {
+        if (updateOpen) {
+          updater.dismiss();
+          return;
+        }
         const action = resolveBackAction(
           tab,
           transferMode,
@@ -1103,7 +1115,7 @@ export default function App() {
         }
         if (action === "send") setTransferMode("send");
       }),
-    [pairOpen, tab, transferMode, settingsCategory],
+    [pairOpen, tab, transferMode, settingsCategory, updateOpen, updater.dismiss],
   );
 
   const cancelTransfer = useCallback(
@@ -1705,6 +1717,7 @@ export default function App() {
               setTransferMode("send");
               break;
             case "settings":
+              setSettingsCategory(null);
               setTab("settings");
               break;
             case "devices":
@@ -1754,6 +1767,7 @@ export default function App() {
 
   const refreshEverything = useCallback(async () => {
     setRefreshing(true);
+    const minimumSpin = new Promise((resolve) => window.setTimeout(resolve, 540));
     try {
       const [
         nextIdentity,
@@ -1788,6 +1802,7 @@ export default function App() {
     } catch (err) {
       pushToast("Refresh failed", humanizeError(String(err)), "danger");
     } finally {
+      await minimumSpin;
       setRefreshing(false);
     }
   }, [loadHistory, loadStorage, pushToast]);
@@ -1976,12 +1991,14 @@ export default function App() {
     ? `${connectionLabel(activeTransfer.connection_type)} · ${nearbyCount} nearby`
     : `Ready · ${nearbyCount} nearby`;
 
-  // These tabs own a single viewport: their content fills the page and only
-  // the lists inside them scroll. The other tabs keep normal page scrolling.
+  function openCheck() {
+    setSettingsCategory("check");
+    setTab("settings");
+  }
+
   const fitPage =
     tab === "activity" ||
     tab === "devices" ||
-    tab === "check" ||
     tab === "settings";
 
   return (
@@ -2014,8 +2031,8 @@ export default function App() {
           id="main"
           ref={mainRef}
         >
-          <div className="view-host">
-            {tab !== "settings" && (
+          <div className="view-host" key={tab}>
+            {tab !== "settings" && tab !== "transfer" && (
               <h1 className="page-title">
                 {TABS.find((entry) => entry.id === tab)?.label}
               </h1>
@@ -2043,7 +2060,7 @@ export default function App() {
                       peers.some((peer) => peer.is_nearby_lan) ||
                       quickSharePeers.length > 0
                         ? undefined
-                        : () => setTab("check")
+                        : openCheck
                     }
                     onError={(message) =>
                       pushToast("Something went wrong", humanizeError(message), "danger")
@@ -2120,19 +2137,7 @@ export default function App() {
                 }}
                 onConnectManual={connectManualPeer}
                 onRemove={(peer) => void removePeer(peer)}
-                onOpenCheck={() => setTab("check")}
-              />
-            )}
-
-            {tab === "check" && (
-              <ConnectionCheckView
-                refreshNonce={refreshNonce}
-                feedback={feedback}
-                onOpenDevices={() => setTab("devices")}
-                onOpenSettings={() => {
-                  setSettingsCategory(null);
-                  setTab("settings");
-                }}
+                onOpenCheck={openCheck}
               />
             )}
 
@@ -2140,7 +2145,7 @@ export default function App() {
               <Suspense
                 fallback={
                   <div className="m3-card loading-card">
-                    <NewtonsCradle size={40} label="Loading settings" />
+                    <LoadingRing size={40} label="Loading settings" />
                     Loading settings…
                   </div>
                 }
@@ -2149,6 +2154,8 @@ export default function App() {
                   settings={settings}
                   feedback={feedback}
                   updater={updater}
+                  refreshNonce={refreshNonce}
+                  onOpenDevices={() => setTab("devices")}
                   category={settingsCategory}
                   onCategoryChange={setSettingsCategory}
                   onSave={saveSettings}
@@ -2185,7 +2192,7 @@ export default function App() {
         }
       />
 
-      <UpdateBanner updater={updater} raised={Boolean(currentTransfer)} />
+      {!sheetOpen && <UpdateBanner updater={updater} raised={Boolean(currentTransfer)} popup={updateOpen} />}
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
@@ -2266,13 +2273,7 @@ function BootScreen({
           <span />
           <span />
         </span>
-        <span className="eyebrow">Local-first file transfer</span>
         <h1>OpenDrop</h1>
-        <p className="boot-tagline">
-          Direct QUIC transfers between your devices. Monochrome by design,
-          private by default.
-        </p>
-
         {error ? (
           <div className="boot-error" role="alert">
             <TriangleAlert size={18} />
@@ -2290,10 +2291,7 @@ function BootScreen({
           </div>
         ) : (
           <div className="boot-loading">
-            <NewtonsCradle size={46} label="Starting OpenDrop" />
-            <span className="boot-status">
-              Starting the local iroh engine…
-            </span>
+            <LoadingRing size={46} label="Starting OpenDrop" />
           </div>
         )}
       </div>

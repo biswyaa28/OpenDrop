@@ -934,7 +934,6 @@ export function useUpdater(options: UpdaterOptions = {}): Updater {
         // The bundle is replaced in place; the next launch runs the new
         // version instead of forcing a restart in the middle of a transfer.
         setPhase("ready");
-        setBannerVisible(false);
         return;
       }
       const { relaunch } = await import("@tauri-apps/plugin-process");

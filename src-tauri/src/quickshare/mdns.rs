@@ -720,7 +720,7 @@ pub(crate) fn endpoint_info(name: &str) -> Vec<u8> {
 const LOCAL_SUFFIX: &str = ".local";
 
 fn machine_name() -> String {
-    normalize_machine_name(&tauri_plugin_os::hostname())
+    normalize_machine_name(&crate::models::default_device_name())
 }
 
 /// Strip the trailing `.local` and any stray dots, then fall back to a name

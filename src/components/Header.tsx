@@ -1,6 +1,6 @@
 import { Activity, CircleCheck, Laptop, RefreshCw, Smartphone, Wifi, Zap } from "lucide-react";
 import type { AppSettings, Identity } from "../types";
-import { formatMbps, osLabel } from "../utils/format";
+import { formatMbps } from "../utils/format";
 
 interface HeaderProps {
   identity: Identity | null;
@@ -77,7 +77,7 @@ export default function Header({
           <span>{nearbyCount > 0 ? `${nearbyCount} nearby` : "Ready"}</span>
         </span>
 
-        <span className="device-pill" title={identity?.endpoint_id ?? "Connecting"}>
+        <span className="device-pill" title={identity?.device_name}>
           {identity?.os === "android" ? (
             <Smartphone size={14} className="device-pill-icon" aria-hidden />
           ) : (
@@ -86,9 +86,6 @@ export default function Header({
           <span className="device-pill-name">
             {identity?.device_name ?? "Connecting…"}
           </span>
-          {identity && (
-            <span className="device-pill-os">{osLabel(identity.os)}</span>
-          )}
         </span>
 
         {settings?.show_telemetry && (
@@ -108,6 +105,8 @@ export default function Header({
         <button
           type="button"
           className="m3-icon-button header-refresh"
+          disabled={refreshing}
+          aria-busy={refreshing}
           onClick={onRefresh}
           aria-label="Refresh devices and clipboard"
           title="Refresh devices and clipboard (⌘R)"

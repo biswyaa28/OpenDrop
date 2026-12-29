@@ -4,6 +4,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowUpRight,
   File,
+  FileText,
+  Image,
+  Music2,
   Folder,
   FolderPlus,
   Loader2,
@@ -14,7 +17,8 @@ import {
 } from "lucide-react";
 import type { PeerDevice, QuickSharePeer, StagedItem } from "../types";
 import { normalizeSelection } from "../utils/files";
-import { formatBytes, osLabel, shortEndpoint } from "../utils/format";
+import OSIcon from "./ui/OSIcon";
+import { formatBytes, osLabel } from "../utils/format";
 import type { Feedback } from "../utils/feedback";
 import { isAndroid } from "../utils/open";
 
@@ -44,13 +48,6 @@ export function isPeerOffline(peer: PeerDevice): boolean {
   // The engine marks a peer online through LAN/manual discovery or a recent
   // authenticated relay presence probe, so WAN peers are not mislabeled.
   return peer.is_paired && !peer.is_online;
-}
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
 export default function SendView({
@@ -173,7 +170,7 @@ export default function SendView({
         ) : staged.length > 0 && !offline ? (
           <Send size={16} />
         ) : (
-          <Plus size={16} />
+          <ArrowUpRight size={17} />
         )}
       </span>
     );
@@ -196,19 +193,17 @@ export default function SendView({
         }}
       >
         <span className="peer-avatar" aria-hidden>
-          {initials(peer.name)}
+          <OSIcon os={peer.os} size={23} />
         </span>
         <span className="peer-copy">
           <span className="peer-name-row">
             <strong>{peer.name}</strong>
-            {peer.is_paired && (
-              <span className={`mini-badge ${offline ? "is-offline" : ""}`}>
-                {offline ? "Offline" : "Paired"}
-              </span>
+            {peers.some(other => other !== peer && other.name === peer.name) && (
+              <span className="mini-badge">{peer.endpoint_id.slice(-6)}</span>
             )}
           </span>
           <span className="peer-meta">
-            {osLabel(peer.os)} · <span className="mono">{shortEndpoint(peer.endpoint_id)}</span>
+            {osLabel(peer.os)} · {offline ? "Offline" : peer.is_paired ? "Paired" : "Nearby"}
           </span>
         </span>
         {renderAction(peer.endpoint_id, offline)}
@@ -229,7 +224,7 @@ export default function SendView({
         }}
       >
         <span className="peer-avatar" aria-hidden>
-          {initials(peer.name)}
+          <OSIcon os={peer.os} size={23} />
         </span>
         <span className="peer-copy">
           <span className="peer-name-row">
@@ -248,21 +243,14 @@ export default function SendView({
   function renderSendToGrid() {
     return (
       <div className="peer-grid">
-        {pairedPeers.length > 0 ? (
-          pairedPeers.map(renderPeerCard)
-        ) : (
-          <div className="peer-empty">
-            <Radar size={20} aria-hidden />
-            <p>No saved devices</p>
-          </div>
-        )}
+        {pairedPeers.map(renderPeerCard)}
         {discoveredPeers.map(renderPeerCard)}
         {quickSharePeers.map(renderQuickShareCard)}
         {peers.every((peer) => !peer.is_nearby_lan) &&
           quickSharePeers.length === 0 && (
             <div className="peer-empty">
               <Radar size={20} aria-hidden />
-              <p>Scanning…</p>
+              <p>Looking for devices…</p>
               {onOpenCheck && (
                 <button
                   type="button"
@@ -272,7 +260,7 @@ export default function SendView({
                     onOpenCheck();
                   }}
                 >
-                  Can&apos;t find your device? Run a connection check
+                  Connection check
                 </button>
               )}
             </div>
@@ -283,7 +271,7 @@ export default function SendView({
 
   return (
     <div className="view-stack send-view">
-      <section className={`m3-card staging-card ${dragging ? "is-dragging" : ""}`}>
+      <section className={`m3-card staging-card ${staged.length ? "" : "is-empty"} ${dragging ? "is-dragging" : ""}`}>
         {staged.length > 0 && (
           <div className="section-heading staging-heading">
             <div className="heading-actions">
@@ -309,7 +297,13 @@ export default function SendView({
 
         <div className="staging-dropzone">
           <div className="staging-drop-icon" aria-hidden>
-            {staged.length === 0 ? <ArrowUpRight size={26} /> : <Send size={24} />}
+            {staged.length === 0 ? (
+              <div className="file-fan">
+                <span><Music2 size={30} /></span>
+                <span><Image size={30} /></span>
+                <span><FileText size={36} /></span>
+              </div>
+            ) : <Send size={24} />}
           </div>
           <div className="staging-drop-copy">
             <strong>
@@ -325,7 +319,7 @@ export default function SendView({
                 : (
                     <>
                       <span className="mono">{formatBytes(totalSize)}</span>
-                      {measuring ? " · measuring…" : ""}
+                      {measuring ? " · measuring…" : staged.some((item) => !item.complete) ? " · partial" : ""}
                     </>
                   )}
             </span>
@@ -374,11 +368,6 @@ export default function SendView({
                 </span>
               ))}
             </div>
-            <p className="staging-summary">
-              {staged.length} item{staged.length === 1 ? "" : "s"} ·{" "}
-              {measuring ? "measuring total" : <span className="mono">{formatBytes(totalSize)}</span>}
-              {!measuring && staged.some((item) => !item.complete) && " (partial)"}
-            </p>
           </>
         )}
 
@@ -393,7 +382,7 @@ export default function SendView({
       <section className="m3-card peer-section">
         <div className="section-heading">
           <h2>Send to</h2>
-          <span className="count-pill">{sendToCount}</span>
+          {sendToCount > 0 && <span className="count-pill">{sendToCount}</span>}
         </div>
         {renderSendToGrid()}
       </section>

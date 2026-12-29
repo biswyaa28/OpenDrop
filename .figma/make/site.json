@@ -1,5 +1,5 @@
 {
-  "description": "Provides the app’s existing functionality and assets from a single, accessible web entry point.",
+  "description": "A connection management app for Mac and Android that simplifies device settings, connection checks, updates, and status feedback with a cleaner interface.",
   "robots": {
     "index": false
   },
