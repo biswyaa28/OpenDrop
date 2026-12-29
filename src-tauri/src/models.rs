@@ -383,6 +383,19 @@ pub struct PreparedStagedPath {
     pub is_temp_archive: bool,
 }
 
+/// One path measured for the staging tray.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasuredPath {
+    pub path: String,
+    pub name: String,
+    /// `"file"` or `"folder"`.
+    pub kind: String,
+    pub size: u64,
+    /// False when the filesystem walk hit the entry cap or an unreadable path.
+    pub complete: bool,
+}
+
 /// One notification mirrored from an Android phone.
 ///
 /// The payload is deliberately flat and JSON-only: it crosses three boundaries

@@ -207,34 +207,7 @@ impl QuickShareManager {
             .and_then(|targets| targets.get(peer_id).cloned())
             .ok_or_else(|| anyhow!("that Quick Share device is no longer nearby"))?;
 
-        // A folder has to become a file before Android can receive it. This is
-        // the same preparation the staging tray performs; regular files pass
-        // through untouched.
-        let cache_dir = self
-            .app
-            .path()
-            .app_cache_dir()
-            .context("Tauri did not provide an app cache directory")?
-            .join("staged_archives");
-        let raw_paths = paths.clone();
-        let prepared = tauri::async_runtime::spawn_blocking(move || {
-            crate::staging::prepare(raw_paths, &cache_dir)
-        })
-        .await
-        .map_err(|err| anyhow!("folder staging task failed: {err}"))??;
-
-        let files: Vec<OutboundFile> = prepared
-            .iter()
-            .enumerate()
-            .map(|(index, item)| OutboundFile {
-                path: std::path::PathBuf::from(&item.path),
-                name: item.name.clone(),
-                size: item.size,
-                mime_type: sender::mime_for_name(&item.name),
-                payload_id: index as i64 + 1,
-            })
-            .collect();
-        if files.is_empty() && text.as_deref().unwrap_or_default().is_empty() {
+        if paths.is_empty() && text.as_deref().unwrap_or_default().is_empty() {
             return Err(anyhow!("select at least one file or folder"));
         }
 
@@ -247,51 +220,133 @@ impl QuickShareManager {
             .identity()
             .await
             .device_name;
+        let cache_dir = self
+            .app
+            .path()
+            .app_cache_dir()
+            .context("Tauri did not provide an app cache directory")?
+            .join("staged_archives");
 
-        let staged_paths: Vec<String> = prepared.iter().map(|item| item.path.clone()).collect();
-        // A sibling send (Send to All / a second tap) must not delete this
-        // archive while the first session is still reading it.
-        crate::staging::retain(&staged_paths);
-
-        // History mirrors the real files on the wire, so a folder shows up as
-        // the `.zip` archive that was actually transferred.
-        let record_items: Vec<TransferItem> = prepared
-            .iter()
-            .map(|item| TransferItem {
-                relative_path: item.name.clone(),
-                size: item.size,
-            })
-            .collect();
-        let record_total: u64 = record_items.iter().map(|item| item.size).sum();
-
-        let request = SendRequest {
-            transfer_id: transfer_id.clone(),
-            device_name,
-            endpoint_id: random_endpoint_id(),
-            files,
-            text,
-        };
         let app = self.app.clone();
         let task_transfer_id = transfer_id.clone();
-        let task_paths = staged_paths.clone();
         let task_peer_name = target.peer.name.clone();
-        let task_record = TransferRecord {
-            transfer_id: transfer_id.clone(),
-            direction: "send".into(),
-            peer_name: target.peer.name.clone(),
-            items: record_items,
-            total_size: record_total,
-            saved_path: None,
-            saved_paths: Vec::new(),
-            status: "failed".into(),
-            timestamp: now_millis(),
-        };
 
         tokio::spawn(async move {
+            // Report preparing immediately so zipping a folder does not leave
+            // the UI sitting on a bare spinner with no progress banner.
+            let _ = app.emit(
+                "transfer-progress",
+                TransferProgressEvent {
+                    transfer_id: task_transfer_id.clone(),
+                    direction: "send".into(),
+                    peer_name: task_peer_name.clone(),
+                    item_count: paths.len(),
+                    file_name: "Preparing files…".into(),
+                    bytes_transferred: 0,
+                    total_bytes: 0,
+                    speed_bps: 0,
+                    connection_type: "direct".into(),
+                    status: "preparing".into(),
+                    error: None,
+                },
+            );
+
+            // A folder has to become a file before Android can receive it.
+            // `prepare_for_transfer` marks any created ZIP as owned solely by
+            // this task so `release` removes it when the transfer finishes.
+            let prepared = match tauri::async_runtime::spawn_blocking(move || {
+                crate::staging::prepare_for_transfer(paths, &cache_dir)
+            })
+            .await
+            {
+                Ok(Ok(prepared)) => prepared,
+                Ok(Err(err)) => {
+                    let _ = app.emit(
+                        "transfer-progress",
+                        TransferProgressEvent {
+                            transfer_id: task_transfer_id,
+                            direction: "send".into(),
+                            peer_name: task_peer_name,
+                            item_count: 0,
+                            file_name: "Transfer".into(),
+                            bytes_transferred: 0,
+                            total_bytes: 0,
+                            speed_bps: 0,
+                            connection_type: "direct".into(),
+                            status: "failed".into(),
+                            error: Some(format!("{err:#}")),
+                        },
+                    );
+                    return;
+                }
+                Err(err) => {
+                    let _ = app.emit(
+                        "transfer-progress",
+                        TransferProgressEvent {
+                            transfer_id: task_transfer_id,
+                            direction: "send".into(),
+                            peer_name: task_peer_name,
+                            item_count: 0,
+                            file_name: "Transfer".into(),
+                            bytes_transferred: 0,
+                            total_bytes: 0,
+                            speed_bps: 0,
+                            connection_type: "direct".into(),
+                            status: "failed".into(),
+                            error: Some(format!("folder staging task failed: {err}")),
+                        },
+                    );
+                    return;
+                }
+            };
+
+            let staged_paths: Vec<String> = prepared.iter().map(|item| item.path.clone()).collect();
+            let files: Vec<OutboundFile> = prepared
+                .iter()
+                .enumerate()
+                .map(|(index, item)| OutboundFile {
+                    path: std::path::PathBuf::from(&item.path),
+                    name: item.name.clone(),
+                    size: item.size,
+                    mime_type: sender::mime_for_name(&item.name),
+                    payload_id: index as i64 + 1,
+                })
+                .collect();
+
+            // History mirrors the real files on the wire, so a folder shows up
+            // as the `.zip` archive that was actually transferred.
+            let record_items: Vec<TransferItem> = prepared
+                .iter()
+                .map(|item| TransferItem {
+                    relative_path: item.name.clone(),
+                    size: item.size,
+                })
+                .collect();
+            let record_total: u64 = record_items.iter().map(|item| item.size).sum();
+
+            let request = SendRequest {
+                transfer_id: task_transfer_id.clone(),
+                device_name,
+                endpoint_id: random_endpoint_id(),
+                files,
+                text,
+            };
+            let task_record = TransferRecord {
+                transfer_id: task_transfer_id.clone(),
+                direction: "send".into(),
+                peer_name: task_peer_name.clone(),
+                items: record_items,
+                total_size: record_total,
+                saved_path: None,
+                saved_paths: Vec::new(),
+                status: "failed".into(),
+                timestamp: now_millis(),
+            };
+
             let (events, mut inbox) = mpsc::unbounded_channel();
             let pump_app = app.clone();
             let pump_transfer = task_transfer_id.clone();
-            let pump_peer_name = target.peer.name.clone();
+            let pump_peer_name = task_peer_name.clone();
             let pump = tokio::spawn(async move {
                 while let Some(event) = inbox.recv().await {
                     match event {
@@ -320,19 +375,19 @@ impl QuickShareManager {
                         TransferProgressEvent {
                             transfer_id: task_transfer_id.clone(),
                             direction: "send".into(),
-                            peer_name: target.peer.name.clone(),
+                            peer_name: task_peer_name.clone(),
                             item_count: 1,
-                            file_name: target.peer.name.clone(),
+                            file_name: task_peer_name.clone(),
                             bytes_transferred: 0,
                             total_bytes: 0,
                             speed_bps: 0,
                             connection_type: "direct".into(),
                             status: "failed".into(),
-                            error: Some(format!("connecting to {}: {err:#}", target.peer.name)),
+                            error: Some(format!("connecting to {task_peer_name}: {err:#}")),
                         },
                     );
                     record_quick_share(&app, &task_record).await;
-                    crate::staging::release(&task_paths);
+                    crate::staging::release(&staged_paths);
                     return;
                 }
             };
@@ -354,7 +409,7 @@ impl QuickShareManager {
             record.status = status.to_string();
             record.timestamp = now_millis();
             record_quick_share(&app, &record).await;
-            crate::staging::release(&task_paths);
+            crate::staging::release(&staged_paths);
         });
 
         Ok(transfer_id)

@@ -32,13 +32,13 @@ import type {
   ClipboardSyncedEvent,
   ConflictPolicy,
   Identity,
+  MeasuredStagedPath,
   OutboundPinEvent,
   PairPendingEvent,
   PairRequestEvent,
   PartialCleanup,
   PeerDevice,
   PhoneNotification,
-  PreparedStagedPath,
   QuickSharePeer,
   StagedItem,
   StagedKind,
@@ -61,7 +61,6 @@ import { useSwipeNavigation } from "./utils/useSwipeNavigation";
 import { useUpdater } from "./lib/updater";
 import {
   isDirectoryPath,
-  measurePath,
   normalizeSelection,
   stagedDraft,
 } from "./utils/files";
@@ -683,30 +682,10 @@ export default function App() {
     const paths = await resolveAndroidPaths(clean);
     if (paths.length === 0) return;
 
-    let drafts: StagedItem[];
-    let measuringDrafts = false;
-    try {
-      // Folders are packed into a temp ZIP in Rust so every transport in the
-      // app (including Android Quick Share) can receive them as a file.
-      const prepared = await invoke<PreparedStagedPath[]>("prepare_staged_paths", {
-        paths,
-      });
-      drafts = prepared.map((item) => ({
-        path: item.path,
-        name: item.name,
-        kind: item.isTempArchive ? "folder" : (kind ?? "file"),
-        size: item.size,
-        complete: true,
-        isTempArchive: item.isTempArchive,
-      }));
-    } catch (err) {
-      // Staging must still work when the backend cannot stat a path (for
-      // example a drag selection outside the fs scope); fall back to the
-      // frontend measurement pass and report the real error on send.
-      console.warn("opendrop: staging preparation failed", err);
-      drafts = paths.map((path) => stagedDraft(path, kind));
-      measuringDrafts = true;
-    }
+    // OpenDrop's P2P protocol transfers folders natively with zero-copy
+    // reference imports, so do not eagerly ZIP them on staging. Quick Share
+    // archives folders lazily inside `send_to_quickshare` when needed.
+    const drafts = paths.map((path) => stagedDraft(path, kind));
 
     setStaged((current) => {
       const known = new Set(current.map((item) => item.path));
@@ -714,29 +693,45 @@ export default function App() {
       return [...current, ...additions];
     });
 
-    if (!measuringDrafts) return;
+    // One native call walks each folder on a blocking thread. Measuring from
+    // the WebView issued hundreds of IPC stat calls and left large folders on
+    // "Measuring…" for a long time before the user could send them.
+    // Begin hashing/importing in the background while the user picks a peer.
+    // Best effort: send_paths still works when this is rejected or ignored.
+    const prewarmPaths = drafts.map((draft) => draft.path);
+    void invoke("prewarm_paths", { paths: prewarmPaths }).catch(() => undefined);
 
     setMeasuringCount((count) => count + drafts.length);
-    for (const draft of drafts) {
-      void measurePath(draft.path)
-        .then((measured) => {
-          setStaged((current) =>
-            current.map((item) =>
-              item.path === draft.path
-                ? {
-                    ...item,
-                    kind: kind ?? measured.kind,
-                    size: measured.size,
-                    complete: measured.complete,
-                  }
-                : item,
-            ),
-          );
-        })
-        .finally(() => {
-          setMeasuringCount((count) => Math.max(0, count - 1));
-        });
-    }
+    void invoke<MeasuredStagedPath[]>("measure_paths", {
+      paths: drafts.map((draft) => draft.path),
+    })
+      .then((measured) => {
+        const byPath = new Map(measured.map((entry) => [entry.path, entry]));
+        setStaged((current) =>
+          current.map((item) => {
+            const entry = byPath.get(item.path);
+            if (!entry) return item;
+            return {
+              ...item,
+              kind: kind ?? entry.kind,
+              size: entry.size,
+              complete: entry.complete,
+            };
+          }),
+        );
+      })
+      .catch(() => {
+        setStaged((current) =>
+          current.map((item) =>
+            item.size === null && drafts.some((draft) => draft.path === item.path)
+              ? { ...item, size: 0, complete: false }
+              : item,
+          ),
+        );
+      })
+      .finally(() => {
+        setMeasuringCount((count) => Math.max(0, count - drafts.length));
+      });
   }, []);
 
   const removeStaged = useCallback((path: string) => {

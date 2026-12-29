@@ -3,7 +3,7 @@
 
 The menu bar tints a template image by its alpha channel alone, so the asset
 must be a monochrome silhouette on a transparent background. The source mark is
-`public/logo-icon-simple.png`; we crop it to its opaque bounds, thicken its
+`assets/branding/logo-icon-simple.png`; we crop it to its opaque bounds, thicken its
 line-art strokes slightly so they survive the downscale with full weight, scale
 it with LANCZOS into a 36x36 canvas (18 pt at 2x) with ~2 px padding, and keep
 that alpha with pure black RGB.
@@ -17,7 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "public" / "logo-icon-simple.png"
+SOURCE = ROOT / "assets" / "branding" / "logo-icon-simple.png"
 OUTPUT = ROOT / "src-tauri" / "icons" / "tray-template.png"
 
 CANVAS = 36

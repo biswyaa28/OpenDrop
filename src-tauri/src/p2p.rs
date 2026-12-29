@@ -150,8 +150,11 @@ const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
 /// is persisted on every completed file, and a long single file only needs a
 /// checkpoint once a second.
 const RESUME_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
-/// How many files are read and hashed at once while preparing a send.
+/// How many files are read and hashed at once while preparing a send, or
+/// exported at once while finishing a receive.
 const IMPORT_CONCURRENCY: usize = 8;
+/// How many blob status checks run concurrently when verifying a collection.
+const VERIFY_CONCURRENCY: usize = 16;
 /// Refuse an absurd selection instead of walking the disk for minutes.
 const MAX_SELECTED_FILES: usize = 50_000;
 /// How many unanswered pairing sheets may queue before the rest are refused.
@@ -173,6 +176,23 @@ const CONGESTION_CONTROLLER: crate::transport::CongestionController =
 
 fn presence_fresh(seen: Instant, now: Instant) -> bool {
     now.saturating_duration_since(seen) < PRESENCE_TTL
+}
+
+/// Optional phase timing, enabled with `OPENDROP_TIMINGS=1`. Off by default so
+/// normal logs stay quiet; when on, each transfer prints how long preparation,
+/// network transfer, verification and export took.
+fn timings_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OPENDROP_TIMINGS").is_some())
+}
+
+fn log_phase(transfer_id: &str, phase: &str, since: Instant) {
+    if timings_enabled() {
+        eprintln!(
+            "opendrop: timing transfer={transfer_id} phase={phase} elapsed_ms={}",
+            since.elapsed().as_millis()
+        );
+    }
 }
 
 /// Who receives an automatically captured clipboard value.
@@ -263,6 +283,15 @@ pub struct AppState {
     /// Small persisted cache of file path + size + mtime -> blob hash, so
     /// re-sending an unchanged file skips hashing it again.
     pub hash_cache: crate::hash_cache::HashCache,
+    /// Directory holding the filesystem store's `<hash>.data` files. The
+    /// receive export uses it for a fast copy-on-write clone on APFS/FICLONE,
+    /// so a received file does not need a second full read and write to reach
+    /// Downloads.
+    pub blob_data_dir: PathBuf,
+    /// Files already imported while the user was staging them. Taking one
+    /// lets a send skip the whole hashing wait; the entry is dropped when it
+    /// is consumed or when it becomes stale.
+    warm_tags: Mutex<HashMap<PathBuf, WarmTag>>,
     /// One downloader for the whole process. `Store::downloader` returns a
     /// stateful object that pools connections; creating it per transfer (as
     /// this used to) throws that pool away and re-handshakes every time.
@@ -1590,6 +1619,8 @@ pub async fn initialize(app: AppHandle) -> Result<Arc<AppState>> {
         endpoint,
         store,
         hash_cache,
+        blob_data_dir: cache_dir.join("data"),
+        warm_tags: Mutex::new(HashMap::new()),
         downloader: OnceLock::new(),
         storage,
         address_lookup,
@@ -2520,6 +2551,7 @@ impl ControlHandler {
         conflict_policy: ConflictPolicy,
         resume_offset: u64,
     ) -> Result<ReceivedFiles> {
+        let timing_start = Instant::now();
         let ticket: BlobTicket = offer
             .ticket
             .parse()
@@ -2549,7 +2581,9 @@ impl ControlHandler {
         // failing halfway through. The total is peer-supplied, but a wrong
         // value only costs the sender a failed transfer: the manifest check
         // still runs before anything is written outside the blob store.
-        if let Ok(available) = fs2::available_space(&destination)
+        let space_dir = destination.clone();
+        if let Ok(Ok(available)) =
+            tokio::task::spawn_blocking(move || fs2::available_space(&space_dir)).await
             && offer.total_size.saturating_add(FREE_SPACE_HEADROOM) > available
         {
             bail!(
@@ -2749,6 +2783,8 @@ impl ControlHandler {
             }
         }
 
+        log_phase(&offer.transfer_id, "download", timing_start);
+
         // The temp tag created before the download keeps the collection and its
         // children protected until this function drops it after export.
         let collection = Collection::load(ticket.hash(), &self.state.store)
@@ -2758,78 +2794,151 @@ impl ControlHandler {
         // Verify the payload against the manifest the user approved before a
         // single byte is written outside the blob store, and remember each
         // verified blob's size so the export loop does not query it again.
-        let mut entries: Vec<(String, Hash, u64)> = Vec::new();
-        let mut actual: Vec<(String, u64)> = Vec::new();
-        for (relative_name, hash) in collection.iter() {
-            let relative = safe_relative_path(relative_name)?;
-            let size = match self.state.store.blobs().status(*hash).await {
-                Ok(BlobStatus::Complete { size }) => size,
-                _ => bail!("downloaded blob for {} is incomplete", relative.display()),
-            };
+        let store_ref = &self.state.store;
+        let collection_entries: Vec<(String, Hash)> = collection
+            .iter()
+            .map(|(relative_name, hash)| (relative_name.to_string(), *hash))
+            .collect();
+        let status_results = stream::iter(collection_entries.into_iter().enumerate().map(
+            |(index, (relative_name, hash))| async move {
+                let relative = safe_relative_path(&relative_name)?;
+                let size = match store_ref.blobs().status(hash).await {
+                    Ok(BlobStatus::Complete { size }) => size,
+                    _ => bail!("downloaded blob for {} is incomplete", relative.display()),
+                };
+                Ok::<_, anyhow::Error>((index, relative_name, relative, hash, size))
+            },
+        ))
+        .buffer_unordered(VERIFY_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+
+        let mut verified = Vec::with_capacity(status_results.len());
+        for outcome in status_results {
+            verified.push(outcome?);
+        }
+        verified.sort_by_key(|(index, _, _, _, _)| *index);
+
+        let mut entries: Vec<(PathBuf, Hash, u64)> = Vec::with_capacity(verified.len());
+        let mut actual: Vec<(String, u64)> = Vec::with_capacity(verified.len());
+        for (_, _, relative, hash, size) in verified {
             actual.push((manifest_name(&relative.to_string_lossy()), size));
-            entries.push((relative_name.to_string(), *hash, size));
+            entries.push((relative, hash, size));
         }
         verify_offer_manifest(&offer.items, &actual, offer.total_size)?;
+        log_phase(&offer.transfer_id, "verify", timing_start);
 
-        let mut written: Vec<PathBuf> = Vec::new();
-        for (relative_name, hash, size) in entries {
-            let relative = safe_relative_path(&relative_name)?;
-            let base = destination.join(relative);
-            if let Some(parent) = base.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .with_context(|| format!("creating {}", parent.display()))?;
-            }
+        // Phase 1: export every missing file to its `.part` path concurrently.
+        // Keeping promotion (conflict check + `unique_path` + rename) serial in
+        // phase 2 avoids any filename race while still saturating disk I/O for
+        // multi-file transfers.
+        enum StagedExport {
+            AlreadyFinal(PathBuf),
+            Skipped,
+            PartReady { base: PathBuf, part: PathBuf },
+        }
 
-            // A `.part` left by an earlier attempt is reused only when its
-            // size and BLAKE3 digest still match the authenticated manifest.
-            let part = resume::part_path(&base);
-            let expected = hash.to_hex().to_string();
+        let check_existing_final = conflict_policy != ConflictPolicy::Keep || offer.resume;
+        let dest_ref = &destination;
+        let export_results = stream::iter(entries.into_iter().enumerate().map(
+            |(index, (relative, hash, size))| async move {
+                let base = dest_ref.join(relative);
+                if let Some(parent) = base.parent() {
+                    tokio::fs::create_dir_all(parent)
+                        .await
+                        .with_context(|| format!("creating {}", parent.display()))?;
+                }
 
-            // A retry that failed mid-export may already have promoted this
-            // file. Writing it again would create a second "(1)" copy, so treat
-            // an existing final file with the authenticated size and digest as
-            // done.
-            if resume::part_is_complete(&base, size, &expected).await {
-                written.push(base.clone());
-                continue;
-            }
+                // Skip means never touching an existing target; do this before
+                // exporting or hashing so skipped bytes are untouched.
+                if conflict_policy == ConflictPolicy::Skip
+                    && tokio::fs::symlink_metadata(&base).await.is_ok()
+                {
+                    return Ok::<_, anyhow::Error>((index, StagedExport::Skipped));
+                }
 
-            // Skip means never touching an existing target; do this before
-            // exporting so the skipped bytes are not written to disk at all.
-            if conflict_policy == ConflictPolicy::Skip
-                && tokio::fs::symlink_metadata(&base).await.is_ok()
-            {
-                continue;
-            }
+                let part = resume::part_path(&base);
+                let expected = hash.to_hex().to_string();
 
-            if !resume::part_is_complete(&part, size, &expected).await {
-                let _ = tokio::fs::remove_file(&part).await;
-                self.state
-                    .store
-                    .blobs()
-                    .export(hash, &part)
-                    .await
-                    .with_context(|| format!("exporting {}", part.display()))?;
-                // The blob was verified by the downloader and `status` above
-                // confirmed it is complete, so export copies authenticated
-                // bytes. Only check the length here: re-hashing the entire
-                // freshly exported file doubled the disk reads of every large
-                // receive and delayed "completed" for no integrity gain.
-                match tokio::fs::metadata(&part).await {
-                    Ok(metadata) if metadata.is_file() && metadata.len() == size => {}
-                    _ => {
+                // A retry that failed mid-export may already have promoted this
+                // file. On a fresh `Keep` transfer we never overwrite `base`, so
+                // skip hashing an unrelated existing file in Downloads.
+                if check_existing_final && resume::part_is_complete(&base, size, &expected).await {
+                    return Ok((index, StagedExport::AlreadyFinal(base)));
+                }
+
+                if !resume::part_is_complete(&part, size, &expected).await {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    // Prefer a copy-on-write clone/in-kernel copy of the blob
+                    // store's data file. That avoids writing every received
+                    // byte a second time before the file reaches Downloads.
+                    let blob_path = crate::fast_export::blob_data_path(
+                        &self.state.blob_data_dir,
+                        &hash.to_hex(),
+                    );
+                    let blob_ready = tokio::fs::metadata(&blob_path)
+                        .await
+                        .map(|meta| meta.is_file() && meta.len() == size)
+                        .unwrap_or(false);
+                    let fast_done = if blob_ready {
+                        let part_for_copy = part.clone();
+                        tokio::task::spawn_blocking(move || {
+                            crate::fast_export::fast_export(&blob_path, &part_for_copy)
+                        })
+                        .await
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if !fast_done {
                         let _ = tokio::fs::remove_file(&part).await;
-                        bail!("exported size mismatch for {}", base.display());
+                        store_ref
+                            .blobs()
+                            .export(hash, &part)
+                            .await
+                            .with_context(|| format!("exporting {}", part.display()))?;
+                    }
+                    // The blob was verified by the downloader and `status` above
+                    // confirmed it is complete, so export copies authenticated
+                    // bytes. Only check the length here: re-hashing the entire
+                    // freshly exported file doubled the disk reads of every large
+                    // receive and delayed "completed" for no integrity gain.
+                    match tokio::fs::metadata(&part).await {
+                        Ok(metadata) if metadata.is_file() && metadata.len() == size => {}
+                        _ => {
+                            let _ = tokio::fs::remove_file(&part).await;
+                            bail!("exported size mismatch for {}", base.display());
+                        }
                     }
                 }
-            }
 
-            // Atomic promotion: the final name only exists once the whole file
-            // is present and verified in the same directory. The clash policy
-            // decides whether an existing target is kept, replaced or skipped.
+                Ok((index, StagedExport::PartReady { base, part }))
+            },
+        ))
+        .buffer_unordered(IMPORT_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+
+        let mut staged = Vec::with_capacity(export_results.len());
+        for outcome in export_results {
+            staged.push(outcome?);
+        }
+        staged.sort_by_key(|(index, _)| *index);
+
+        // Phase 2: atomic promotion in manifest order.
+        let mut written: Vec<PathBuf> = Vec::new();
+        for (_, item) in staged {
+            let (base, part) = match item {
+                StagedExport::AlreadyFinal(base) => {
+                    written.push(base);
+                    continue;
+                }
+                StagedExport::Skipped => continue,
+                StagedExport::PartReady { base, part } => (base, part),
+            };
+
             let target = match conflict_policy {
-                ConflictPolicy::Keep => unique_path(base.clone()),
+                ConflictPolicy::Keep => unique_path(base),
                 ConflictPolicy::Replace => {
                     match tokio::fs::symlink_metadata(&base).await {
                         Ok(meta) if meta.is_dir() => {
@@ -2851,7 +2960,7 @@ impl ControlHandler {
                             });
                         }
                     }
-                    base.clone()
+                    base
                 }
                 ConflictPolicy::Skip => {
                     // A concurrent writer created the path while exporting.
@@ -2859,7 +2968,7 @@ impl ControlHandler {
                         let _ = tokio::fs::remove_file(&part).await;
                         continue;
                     }
-                    base.clone()
+                    base
                 }
             };
             tokio::fs::rename(&part, &target)
@@ -2867,6 +2976,7 @@ impl ControlHandler {
                 .with_context(|| format!("publishing {}", target.display()))?;
             written.push(target);
         }
+        log_phase(&offer.transfer_id, "export", timing_start);
         resume::cleanup_best_effort(&destination, &resume_key, &offer.items).await;
 
         // A single received file can be opened directly; a collection points
@@ -3114,6 +3224,7 @@ pub async fn send_transfer(
     transfer_id: String,
     control: ControlStream,
 ) -> Result<()> {
+    let timing_start = Instant::now();
     let peer_name = peer_display_name(&state, remote).await;
 
     // Hashing/importing a large selection can take minutes with no other visible
@@ -3135,9 +3246,20 @@ pub async fn send_transfer(
         },
     );
 
+    // Start the control connection while the selection is hashed/imported, so
+    // the first offer does not wait for preparation and the handshake one after
+    // the other. A failure here is ignored: the send path reconnects itself.
+    let warm_task = {
+        let endpoint = state.endpoint.clone();
+        tokio::spawn(async move {
+            timeout(CONNECT_TIMEOUT, endpoint.connect(remote, CONTROL_ALPN)).await
+        })
+    };
+
     let prepared = match prepare_transfer(&state, &paths).await {
         Ok(prepared) => prepared,
         Err(err) => {
+            warm_task.abort();
             record_transfer(
                 &state,
                 TransferRecord {
@@ -3160,6 +3282,8 @@ pub async fn send_transfer(
             return Err(err);
         }
     };
+
+    log_phase(&transfer_id, "prepare", timing_start);
 
     // Record the manifest as soon as it is known, so cancelling mid-transfer
     // still writes a meaningful history entry.
@@ -3204,7 +3328,22 @@ pub async fn send_transfer(
         },
     );
 
-    let outcome = match send_offer(&state, remote, &offer, &label, &peer_name, &control).await {
+    let warm_connection = match warm_task.await {
+        Ok(Ok(Ok(connection))) => Some(connection),
+        _ => None,
+    };
+
+    let outcome = match send_offer(
+        &state,
+        remote,
+        &offer,
+        &label,
+        &peer_name,
+        &control,
+        warm_connection,
+    )
+    .await
+    {
         Ok(outcome) => outcome,
         Err(err) => {
             record_transfer(
@@ -3228,6 +3367,8 @@ pub async fn send_transfer(
         }
     };
 
+    log_phase(&transfer_id, "send_offer", timing_start);
+
     // Every answer is terminal for this transfer: the staged cache copies are
     // no longer needed by anyone, so do not leave them on mobile storage.
     if matches!(
@@ -3250,9 +3391,11 @@ async fn send_offer(
     label: &str,
     peer_name: &str,
     control: &ControlStream,
+    warm: Option<Connection>,
 ) -> Result<SendOutcome> {
     let progress = Arc::new(AtomicU64::new(0));
     let mut attempt = 0u32;
+    let mut warm = warm;
 
     loop {
         let mut attempt_offer = offer.clone();
@@ -3267,6 +3410,7 @@ async fn send_offer(
             peer_name,
             control,
             &progress,
+            warm.take(),
         )
         .await
         {
@@ -3309,6 +3453,7 @@ async fn send_offer(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_offer_once(
     state: &Arc<AppState>,
     remote: EndpointId,
@@ -3317,14 +3462,18 @@ async fn send_offer_once(
     peer_name: &str,
     control: &ControlStream,
     progress: &Arc<AtomicU64>,
+    warm: Option<Connection>,
 ) -> Result<SendOutcome> {
-    let connection = timeout(
-        CONNECT_TIMEOUT,
-        state.endpoint.connect(remote, CONTROL_ALPN),
-    )
-    .await
-    .context("transfer connection timed out")?
-    .context("connecting to peer")?;
+    let connection = match warm {
+        Some(connection) => connection,
+        None => timeout(
+            CONNECT_TIMEOUT,
+            state.endpoint.connect(remote, CONTROL_ALPN),
+        )
+        .await
+        .context("transfer connection timed out")?
+        .context("connecting to peer")?,
+    };
     let (send, mut recv) = connection.open_bi().await.context("opening offer stream")?;
     // Publish the stream so a local cancel can report itself to the peer.
     *control.lock().await = Some(send);
@@ -4315,8 +4464,8 @@ async fn prepare_transfer(state: &AppState, paths: &[String]) -> Result<Prepared
     .buffer_unordered(IMPORT_CONCURRENCY)
     .collect::<Vec<_>>()
     .await;
-    // Persist any newly computed hashes once per selection, not per file.
-    state.hash_cache.persist();
+    // Persist any newly computed hashes once per selection on a blocking thread.
+    state.hash_cache.persist_async().await;
 
     // Restore the selection order, so the manifest the receiver verifies is the
     // one the user was shown.
@@ -4364,10 +4513,87 @@ struct SelectedFile {
     mtime_ns: u64,
 }
 
+/// A file already imported while it sat in the staging tray. The tag keeps the
+/// blob alive until a send takes it, and the fingerprint rejects it if the file
+/// changed on disk.
+struct WarmTag {
+    size: u64,
+    mtime_ns: u64,
+    at: Instant,
+    tag: TempTag,
+}
+
+/// How many pre-imported staging files are kept alive at once.
+const WARM_TAG_LIMIT: usize = 512;
+/// Unused pre-imports are dropped after this long, so staging a file and never
+/// sending it does not pin blob-store space for the whole session.
+const WARM_TAG_TTL: Duration = Duration::from_secs(15 * 60);
+
+fn take_warm_tag(state: &AppState, file: &SelectedFile) -> Option<TempTag> {
+    let mut map = state.warm_tags.lock().ok()?;
+    let fresh = map.get(&file.absolute).is_some_and(|entry| {
+        entry.size == file.size
+            && entry.mtime_ns == file.mtime_ns
+            && entry.at.elapsed() < WARM_TAG_TTL
+    });
+    let entry = map.remove(&file.absolute)?;
+    fresh.then_some(entry.tag)
+}
+
+fn stash_warm_tag(state: &AppState, file: &SelectedFile, tag: TempTag) {
+    let Ok(mut map) = state.warm_tags.lock() else {
+        return;
+    };
+    map.retain(|_, entry| entry.at.elapsed() < WARM_TAG_TTL);
+    if map.len() >= WARM_TAG_LIMIT
+        && !map.contains_key(&file.absolute)
+        && let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, entry)| entry.at)
+            .map(|(path, _)| path.clone())
+    {
+        map.remove(&oldest);
+    }
+    map.insert(
+        file.absolute.clone(),
+        WarmTag {
+            size: file.size,
+            mtime_ns: file.mtime_ns,
+            at: Instant::now(),
+            tag,
+        },
+    );
+}
+
+/// Import a staging selection in the background. Hashing starts while the user
+/// is still choosing a peer, so the later send finds warm blobs and offers
+/// almost immediately. Best effort: every failure is ignored here and the
+/// normal send path reports real errors.
+pub async fn prewarm_paths(state: &AppState, paths: &[String]) -> Result<usize> {
+    let files = collect_files(paths)?;
+    let imported = stream::iter(files.into_iter().map(|file| async move {
+        match import_selected_file(state, &file).await {
+            Ok(tag) => {
+                stash_warm_tag(state, &file, tag);
+                true
+            }
+            Err(_) => false,
+        }
+    }))
+    .buffer_unordered(IMPORT_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+    state.hash_cache.persist_async().await;
+    Ok(imported.into_iter().filter(|ok| *ok).count())
+}
+
 /// Import one selected file, reusing a cached hash when the file and the blob
 /// store both still match. A stale cache entry just falls through to a normal
 /// import and overwrites the entry.
 async fn import_selected_file(state: &AppState, file: &SelectedFile) -> Result<TempTag> {
+    if let Some(tag) = take_warm_tag(state, file) {
+        return Ok(tag);
+    }
     if let Some(hash) = state
         .hash_cache
         .lookup(&file.absolute, file.size, file.mtime_ns)
@@ -4479,7 +4705,9 @@ fn collect_files(paths: &[String]) -> Result<Vec<SelectedFile>> {
                 relative.to_string_lossy().replace('\\', "/")
             );
             let relative = dedupe_name(relative, &mut seen);
-            let (size, mtime_ns) = std::fs::metadata(entry.path())
+            let (size, mtime_ns) = entry
+                .path()
+                .metadata()
                 .map(|meta| crate::hash_cache::fingerprint(&meta))
                 .unwrap_or((0, 0));
             files.push(SelectedFile {
@@ -4522,6 +4750,9 @@ fn dedupe_name(name: String, seen: &mut HashSet<String>) -> String {
 /// `café.txt` written as precomposed and as decomposed characters (or `A.JPG`
 /// vs `a.jpg`) is recognised as the same on-disk entry.
 fn fold_name(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_ascii_lowercase();
+    }
     use unicode_normalization::UnicodeNormalization;
     name.to_lowercase().nfc().collect()
 }

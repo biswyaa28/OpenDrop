@@ -40,7 +40,10 @@ pub struct ServerHandshake {
 }
 
 fn encode<M: Message>(m: &M) -> Result<Vec<u8>, Error> {
-    let mut b = Vec::new();
+    // Pre-size the buffer. Without this, encoding a 256 KiB payload grew the
+    // vector through several reallocations and copied the whole chunk each
+    // time, which showed up as CPU cost on every Quick Share frame.
+    let mut b = Vec::with_capacity(m.encoded_len());
     m.encode(&mut b)?;
     Ok(b)
 }

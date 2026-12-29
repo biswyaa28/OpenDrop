@@ -54,6 +54,7 @@ mockIPC((cmd, payload) => {
     case "get_clipboard_history": case "get_local_addrs": return [];
     case "plugin:dialog|open": return pickFiles(!!args.options.directory);
     case "prepare_staged_paths": return args.paths.map(name => ({ name, path: name, size: files.get(name), isTempArchive: false }));
+    case "measure_paths": return args.paths.map(name => ({ path: name, name, kind: files.has(name) ? "folder" : "file", size: files.get(name) ?? 0, complete: files.has(name) }));
     case "cleanup_staged_paths": return;
     default: throw new Error("This action requires the Android or macOS app.");
   }

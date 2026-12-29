@@ -28,7 +28,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use walkdir::WalkDir;
 
 use crate::models::{PartialCleanup, TransferItem};
@@ -304,15 +304,24 @@ pub async fn part_is_complete(path: &Path, expected_size: u64, expected_hash: &s
     }
 }
 
-/// BLAKE3 hex digest of a file, read in bounded chunks.
+/// BLAKE3 hex digest of a file, read in bounded chunks on a blocking thread so
+/// every chunk does not pay a `tokio::fs` blocking-pool round trip.
 pub async fn blake3_file(path: &Path) -> Result<String> {
-    let mut file = tokio::fs::File::open(path)
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || blake3_file_sync(&path))
         .await
-        .with_context(|| format!("opening {}", path.display()))?;
+        .context("hashing task failed")?
+}
+
+fn blake3_file_sync(path: &Path) -> Result<String> {
+    use std::io::Read;
+
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0u8; VERIFY_CHUNK];
     loop {
-        let read = file.read(&mut buffer).await?;
+        let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
         }

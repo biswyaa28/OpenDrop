@@ -4,6 +4,7 @@ mod commands;
 mod diagnostics;
 mod discovery;
 mod engine;
+mod fast_export;
 mod file_names;
 mod hash_cache;
 mod manual;
@@ -220,12 +221,27 @@ pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), String> {
 
 /// Bring the main window back to the foreground. Closing it hides the window
 /// instead of destroying it, so the P2P listener keeps running in the tray.
+/// On macOS the app stays in `ActivationPolicy::Accessory` so the Dock stays
+/// clean even when the window is open.
 pub(crate) fn reveal_window(app: &tauri::AppHandle) {
     #[cfg(desktop)]
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+        unsafe {
+            if let Some(cls) = AnyClass::get(c"NSApplication") {
+                let ns_app: *mut AnyObject = msg_send![cls, sharedApplication];
+                if !ns_app.is_null() {
+                    let _: () = msg_send![ns_app, activateIgnoringOtherApps: true];
+                }
+            }
+        }
     }
     #[cfg(not(desktop))]
     let _ = app;
@@ -660,6 +676,8 @@ pub fn run() {
                 commands::clear_transfer_history,
                 commands::cleanup_staged_paths,
                 commands::prepare_staged_paths,
+                commands::measure_paths,
+                commands::prewarm_paths,
                 commands::get_quickshare_peers,
                 commands::send_to_quickshare,
                 $($extra)*
@@ -684,6 +702,18 @@ pub fn run() {
             // window paints immediately and a failure is recoverable from the
             // boot screen.
             app.manage(Arc::new(Engine::new(app.handle().clone())));
+            #[cfg(target_os = "macos")]
+            {
+                // Keep OpenDrop strictly in the menu bar on macOS: no Dock icon
+                // and no window at launch until the user opens it from the menu
+                // bar (or an incoming request needs attention). `Info.plist`
+                // also sets `LSUIElement` so bundled launches never flash the
+                // Dock icon before `setup` runs.
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
             #[cfg(desktop)]
             {
                 setup_tray(app)?;

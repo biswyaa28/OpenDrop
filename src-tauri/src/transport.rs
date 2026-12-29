@@ -21,6 +21,19 @@ pub const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// must not be closed underneath that wait by the stock 30 s default.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// Per-stream receive window. The stock 1.25 MiB limits one stream to about
+/// 1 Gbps only when the round trip is under ~10 ms; a Wi-Fi or hotspot link
+/// with more latency needs more bytes in flight. 4 MiB covers a 1 Gbps link at
+/// ~32 ms RTT without letting a single connection pin too much memory.
+const STREAM_RECEIVE_WINDOW: u32 = 4 * 1024 * 1024;
+/// Connection-wide receive window across all streams.
+const CONNECTION_RECEIVE_WINDOW: u32 = 16 * 1024 * 1024;
+/// Maximum bytes in flight from this side before waiting for acknowledgements.
+const SEND_WINDOW: u64 = 16 * 1024 * 1024;
+/// A LAN round trip is far below the QUIC spec's 333 ms initial guess. Starting
+/// lower lets congestion control open the window sooner.
+const INITIAL_RTT: Duration = Duration::from_millis(100);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CongestionController {
     /// Whatever iroh ships. This is the baseline the harness compares against.
@@ -53,7 +66,11 @@ pub fn build(controller: CongestionController) -> Result<QuicTransportConfig> {
         .keep_alive_interval(KEEP_ALIVE)
         .default_path_keep_alive_interval(KEEP_ALIVE)
         .max_idle_timeout(Some(idle))
-        .default_path_max_idle_timeout(IDLE_TIMEOUT);
+        .default_path_max_idle_timeout(IDLE_TIMEOUT)
+        .stream_receive_window(STREAM_RECEIVE_WINDOW.into())
+        .receive_window(CONNECTION_RECEIVE_WINDOW.into())
+        .send_window(SEND_WINDOW)
+        .initial_rtt(INITIAL_RTT);
 
     if controller == CongestionController::Bbr {
         builder = builder.congestion_controller_factory(std::sync::Arc::new(

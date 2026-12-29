@@ -127,6 +127,15 @@ export interface PreparedStagedPath {
   isTempArchive: boolean;
 }
 
+/** One path measured by the native staging helper. */
+export interface MeasuredStagedPath {
+  path: string;
+  name: string;
+  kind: StagedKind;
+  size: number;
+  complete: boolean;
+}
+
 /** Payload of the `outbound-pin` event. */
 export interface OutboundPinEvent {
   transfer_id: string;

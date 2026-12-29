@@ -11,7 +11,8 @@
 
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
@@ -20,7 +21,13 @@ use anyhow::{Context, Result};
 use walkdir::WalkDir;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use crate::models::PreparedStagedPath;
+use crate::models::{MeasuredPath, PreparedStagedPath};
+
+/// Read/write buffer for ZIP staging. The default 8 KiB copy buffer made a
+/// large folder spend most of its time in syscalls.
+const ZIP_BUFFER_BYTES: usize = 256 * 1024;
+/// Entry cap for the display-only staging measurement.
+const MEASURE_ENTRY_LIMIT: usize = 20_000;
 
 /// One temp archive and the two things that can keep it alive: the staging
 /// tray (`staging`) and in-flight transfers (`active`).
@@ -43,11 +50,109 @@ fn lock_registry() -> std::sync::MutexGuard<'static, HashMap<PathBuf, ArchiveEnt
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Best-effort kind and size for each staged path, used only by the UI tray.
+/// Returns one record per input path, in the same order.
+pub fn measure(paths: Vec<String>) -> Vec<MeasuredPath> {
+    paths
+        .into_iter()
+        .map(|raw| {
+            let path = PathBuf::from(&raw);
+            let name = display_name(&path);
+            match fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => MeasuredPath {
+                    path: raw,
+                    name,
+                    kind: "file".into(),
+                    size: metadata.len(),
+                    complete: true,
+                },
+                Ok(metadata) if metadata.is_dir() => {
+                    let mut size = 0u64;
+                    let mut complete = true;
+                    let mut seen = 0usize;
+                    for entry in WalkDir::new(&path).follow_links(false) {
+                        let Ok(entry) = entry else {
+                            complete = false;
+                            continue;
+                        };
+                        if !entry.file_type().is_file() {
+                            continue;
+                        }
+                        seen += 1;
+                        if seen > MEASURE_ENTRY_LIMIT {
+                            complete = false;
+                            break;
+                        }
+                        size = size
+                            .saturating_add(entry.metadata().map(|meta| meta.len()).unwrap_or(0));
+                    }
+                    MeasuredPath {
+                        path: raw,
+                        name,
+                        kind: "folder".into(),
+                        size,
+                        complete,
+                    }
+                }
+                _ => MeasuredPath {
+                    kind: guess_kind(&name),
+                    size: 0,
+                    complete: false,
+                    path: raw,
+                    name,
+                },
+            }
+        })
+        .collect()
+}
+
+/// Fallback when the path cannot be stat'd: an extension suggests a file.
+fn guess_kind(name: &str) -> String {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < name.len() => "file".into(),
+        _ => "folder".into(),
+    }
+}
+
 /// Turn a mixed file/folder selection into sendable file paths.
 ///
 /// Regular files pass through unchanged. Directories become a temporary ZIP
 /// under `base_dir` that keeps the folder name as its top-level entry.
 pub fn prepare(paths: Vec<String>, base_dir: &Path) -> Result<Vec<PreparedStagedPath>> {
+    prepare_with_owner(
+        paths,
+        base_dir,
+        ArchiveEntry {
+            staging: true,
+            active: 0,
+        },
+    )
+}
+
+/// Same as [`prepare`], except created temp archives are owned solely by the
+/// caller's in-flight transfer (`staging: false, active: 1`) so [`release`]
+/// deletes them as soon as that transfer finishes instead of leaking them in
+/// the cache directory.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn prepare_for_transfer(
+    paths: Vec<String>,
+    base_dir: &Path,
+) -> Result<Vec<PreparedStagedPath>> {
+    prepare_with_owner(
+        paths,
+        base_dir,
+        ArchiveEntry {
+            staging: false,
+            active: 1,
+        },
+    )
+}
+
+fn prepare_with_owner(
+    paths: Vec<String>,
+    base_dir: &Path,
+    initial_entry: ArchiveEntry,
+) -> Result<Vec<PreparedStagedPath>> {
     let mut prepared = Vec::with_capacity(paths.len());
     let mut created = Vec::new();
 
@@ -70,13 +175,7 @@ pub fn prepare(paths: Vec<String>, base_dir: &Path) -> Result<Vec<PreparedStaged
                 let size = fs::metadata(&archive)
                     .with_context(|| format!("measuring {}", archive.display()))?
                     .len();
-                lock_registry().insert(
-                    archive.clone(),
-                    ArchiveEntry {
-                        staging: true,
-                        active: 0,
-                    },
-                );
+                lock_registry().insert(archive.clone(), initial_entry);
                 created.push(archive.clone());
                 prepared.push(PreparedStagedPath {
                     path: archive.to_string_lossy().into_owned(),
@@ -196,7 +295,7 @@ fn sanitize_component(name: &str) -> String {
 fn zip_directory(root: &Path, archive: &Path) -> Result<()> {
     let file =
         fs::File::create(archive).with_context(|| format!("creating {}", archive.display()))?;
-    let mut writer = ZipWriter::new(file);
+    let mut writer = ZipWriter::new(io::BufWriter::with_capacity(ZIP_BUFFER_BYTES, file));
     let root_name = display_name(root);
 
     for entry in WalkDir::new(root).follow_links(false).sort_by_file_name() {
@@ -230,14 +329,16 @@ fn zip_directory(root: &Path, archive: &Path) -> Result<()> {
             writer
                 .start_file(name, zip_file_options(path))
                 .with_context(|| format!("adding {}", path.display()))?;
-            let mut source =
+            let source =
                 fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-            io::copy(&mut source, &mut writer)
+            let mut reader = io::BufReader::with_capacity(ZIP_BUFFER_BYTES, source);
+            io::copy(&mut reader, &mut writer)
                 .with_context(|| format!("archiving {}", path.display()))?;
         }
     }
 
-    writer.finish().context("finishing the folder archive")?;
+    let mut buffered = writer.finish().context("finishing the folder archive")?;
+    buffered.flush().context("flushing the folder archive")?;
     Ok(())
 }
 
@@ -333,6 +434,14 @@ mod tests {
         assert!(Path::new(&prepared[0].path).is_file());
         remove(&paths);
         assert!(!Path::new(&prepared[0].path).exists());
+
+        // Same archive deletion guarantee for transfer-owned archives.
+        let transfer_prepared =
+            prepare_for_transfer(vec![folder.to_string_lossy().into_owned()], &base).unwrap();
+        let transfer_path = vec![transfer_prepared[0].path.clone()];
+        assert!(Path::new(&transfer_path[0]).is_file());
+        release(&transfer_path);
+        assert!(!Path::new(&transfer_path[0]).exists());
 
         tokio::fs::remove_dir_all(&base).await.ok();
     }

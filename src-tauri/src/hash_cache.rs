@@ -115,15 +115,38 @@ impl HashCache {
 
     /// Write the cache to disk if anything changed. Failures are logged and
     /// leave the dirty flag set for a later attempt.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn persist(&self) {
-        if !self.dirty.swap(false, Ordering::Relaxed) {
+        if let Some((path, bytes)) = self.take_dirty_snapshot()
+            && !write_snapshot(&path, &bytes)
+        {
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Snapshot any pending changes and write them on a blocking thread so the
+    /// async send path does not stall serializing and writing JSON.
+    pub async fn persist_async(&self) {
+        let Some((path, bytes)) = self.take_dirty_snapshot() else {
             return;
+        };
+        let ok = tokio::task::spawn_blocking(move || write_snapshot(&path, &bytes))
+            .await
+            .unwrap_or(false);
+        if !ok {
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn take_dirty_snapshot(&self) -> Option<(PathBuf, Vec<u8>)> {
+        if !self.dirty.swap(false, Ordering::Relaxed) {
+            return None;
         }
         let snapshot = match self.entries.lock() {
             Ok(entries) => entries.clone(),
             Err(_) => {
                 self.dirty.store(true, Ordering::Relaxed);
-                return;
+                return None;
             }
         };
         let file = CacheFile {
@@ -135,25 +158,28 @@ impl HashCache {
             Err(err) => {
                 eprintln!("opendrop: could not encode hash cache: {err}");
                 self.dirty.store(true, Ordering::Relaxed);
-                return;
+                return None;
             }
         };
-        let temporary = self.path.with_extension("json.tmp");
-        let result = (|| -> Result<()> {
-            if let Some(parent) = self.path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&temporary, &bytes)
-                .with_context(|| format!("writing {}", temporary.display()))?;
-            fs::rename(&temporary, &self.path)
-                .with_context(|| format!("publishing {}", self.path.display()))?;
-            Ok(())
-        })();
-        if let Err(err) = result {
-            eprintln!("opendrop: could not persist hash cache: {err:#}");
-            self.dirty.store(true, Ordering::Relaxed);
-        }
+        Some((self.path.clone(), bytes))
     }
+}
+
+fn write_snapshot(path: &Path, bytes: &[u8]) -> bool {
+    let temporary = path.with_extension("json.tmp");
+    let result = (|| -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&temporary, bytes).with_context(|| format!("writing {}", temporary.display()))?;
+        fs::rename(&temporary, path).with_context(|| format!("publishing {}", path.display()))?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        eprintln!("opendrop: could not persist hash cache: {err:#}");
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]

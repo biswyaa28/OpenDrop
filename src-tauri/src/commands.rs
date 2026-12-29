@@ -14,9 +14,9 @@ use tokio::sync::{Mutex as TokioMutex, oneshot};
 use crate::{
     engine::Engine,
     models::{
-        AppSettings, ClipboardEntry, ConflictPolicy, DirectInfo, Identity, PartialCleanup,
-        PeerDevice, PhoneNotification, PreparedStagedPath, QuickSharePeer, StorageInfo,
-        TransferRecord,
+        AppSettings, ClipboardEntry, ConflictPolicy, DirectInfo, Identity, MeasuredPath,
+        PartialCleanup, PeerDevice, PhoneNotification, PreparedStagedPath, QuickSharePeer,
+        StorageInfo, TransferRecord,
     },
     p2p::{self, AppState, ClipboardSyncScope},
 };
@@ -524,6 +524,33 @@ pub async fn prepare_staged_paths(
         .await
         .map_err(|err| format!("staging task failed: {err}"))?
         .map_err(display_error)
+}
+
+/// Import staging files in the background so a later send finds warm blobs in
+/// the hash cache instead of hashing the whole selection after the user clicks
+/// Send.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn prewarm_paths(
+    state: State<'_, Arc<Engine>>,
+    paths: Vec<String>,
+) -> CommandResult<usize> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    let state = engine(&state).await?;
+    p2p::prewarm_paths(&state, &paths)
+        .await
+        .map_err(display_error)
+}
+
+/// Measure a staging selection without walking it from the WebView. Folder
+/// sizes are summed in a blocking thread and capped so a huge tree cannot
+/// stall staging; the authoritative file walk still happens in `send_paths`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn measure_paths(paths: Vec<String>) -> CommandResult<Vec<MeasuredPath>> {
+    tauri::async_runtime::spawn_blocking(move || crate::staging::measure(paths))
+        .await
+        .map_err(|err| format!("measure task failed: {err}"))
 }
 
 /// Quick Share neighbours currently visible over mDNS. Empty on mobile, where
