@@ -6,6 +6,25 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-29
+
+### Added
+
+- Launch update popup with release notes, download and install progress, and
+  remind-me-later actions while transfers are idle.
+- Vite browser preview for the shared screens without the native engine.
+
+### Changed
+
+- Connection Check now lives in Settings and is linked from Devices and the
+  empty Send view; legacy `check` links route to Settings.
+- Default device names are generic (`MacBook Air`, `MacBook Pro`, `Mac`,
+  `Android phone`) instead of broadcasting the local hostname, and existing
+  hostname defaults migrate on launch.
+- Refreshed spacing, typography, transfer and device visuals, tab transitions,
+  loading and progress feedback, and shortened endpoint IDs across macOS and
+  Android.
+
 ## [0.3.6] — 2026-12-29
 
 ### Fixed
