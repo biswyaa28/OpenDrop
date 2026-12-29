@@ -1934,7 +1934,7 @@ renderDevice();
   if(!fine) return;
 
   var S = {
-    targetSelector: '.cursor-target, a[href], button:not(:disabled), summary, .set-row, .xrow',
+    targetSelector: '.cursor-target, a[href], button:not(:disabled):not(.models), summary, .set-row, .xrow',
     cursorColor: '#ffffff', cursorColorOnTarget: '#ffffff',
     spinDuration: 2, hoverDuration: .2, parallaxOn: true, hideDefaultCursor: true,
     size: 36, cornerSize: 12, thickness: 3, padding: 6, matchRadius: true, dotSize: 4,
@@ -2295,7 +2295,7 @@ renderDevice();
         link.setAttribute(
           'href',
           hasMirror(tag)
-            ? PAGES + tag + '/' + asset.name
+            ? PAGES + tag.replace(/^v/i, '') + '/' + asset.name
             : (asset.browser_download_url || CDN + tag + '/' + asset.name)
         );
       }
@@ -2304,7 +2304,7 @@ renderDevice();
       if (size && typeof asset.size === 'number') size.textContent = mb(asset.size);
     });
 
-    var version = 'V' + tag.replace(/^v/i, '');
+    var version = 'v' + tag.replace(/^v/i, '');
     Array.prototype.forEach.call(
       document.querySelectorAll('[data-dl-version]'),
       function (node) { node.textContent = version; }
