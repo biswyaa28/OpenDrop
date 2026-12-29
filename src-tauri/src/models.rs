@@ -458,8 +458,14 @@ mod tests {
 
     #[test]
     fn default_labels_exclude_personal_and_network_suffixes() {
-        assert_eq!(device_label("macos", "macbook.air-local.mac"), "MacBook Air");
-        assert_eq!(device_label("macos", "Sam-MacBook-Pro.local"), "MacBook Pro");
+        assert_eq!(
+            device_label("macos", "macbook.air-local.mac"),
+            "MacBook Air"
+        );
+        assert_eq!(
+            device_label("macos", "Sam-MacBook-Pro.local"),
+            "MacBook Pro"
+        );
         assert_eq!(device_label("android", "android-a42d"), "Android phone");
     }
 
