@@ -6,6 +6,17 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.6] — 2026-12-29
+
+### Fixed
+
+- In-app update checks no longer miss releases published while OpenDrop stays
+  open in the tray: the app now re-checks in the background and when the window
+  returns to the foreground, and reads `latest.json` from the fast Cloudflare
+  Pages mirror with the GitHub release asset as a fallback.
+- Release publishing waits longer for the Cloudflare Pages mirror to serve new
+  assets before failing the workflow.
+
 ## [0.3.5] — 2026-12-29
 
 ### Fixed

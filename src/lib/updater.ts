@@ -17,14 +17,29 @@ import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
 import { platform } from "@tauri-apps/plugin-os";
 import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";
 
-export const UPDATE_ENDPOINT =
-  "https://github.com/biswyaa28/OpenDrop/releases/latest/download/latest.json";
+/**
+ * The Cloudflare Pages mirror is fast and reliable from every region; the
+ * GitHub release asset is kept as a fallback. Both paths point at the same
+ * generated `latest.json`.
+ */
+export const UPDATE_ENDPOINTS = [
+  "https://opendrop-downloads.pages.dev/latest.json",
+  "https://github.com/biswyaa28/OpenDrop/releases/latest/download/latest.json",
+] as const;
+export const UPDATE_ENDPOINT = UPDATE_ENDPOINTS[0];
 
 const RELEASE_DOWNLOAD_BASE =
   "https://github.com/biswyaa28/OpenDrop/releases/download";
 
 /** Wait for the first paint and the local engine before touching the network. */
 const AUTO_CHECK_DELAY_MS = 3000;
+/**
+ * Tray apps can stay open for days, so the launch check alone would miss
+ * releases published while the window is hidden. Re-check in the background
+ * and when the user returns to the window, within a short cooldown.
+ */
+const AUTO_RECHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const FOCUS_RECHECK_COOLDOWN_MS = 15 * 60 * 1000;
 
 /**
  * The first check often races a network that is still coming up (Wi-Fi
@@ -277,16 +292,24 @@ function userFacingUpdateError(error: unknown): string {
  * `no-store` keeps that explicit if the transport ever changes.
  */
 async function fetchUpdateManifest(): Promise<LatestManifest> {
-  const response = await retryTransient(() =>
-    nativeFetch(UPDATE_ENDPOINT, {
-      cache: "no-store",
-      headers: { Accept: "application/json" },
-    }),
-  );
-  if (!response.ok) {
-    throw new Error(`Update server returned HTTP ${response.status}.`);
+  let lastError: unknown;
+  for (const endpoint of UPDATE_ENDPOINTS) {
+    try {
+      const response = await retryTransient(() =>
+        nativeFetch(endpoint, {
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        }),
+      );
+      if (!response.ok) {
+        throw new Error(`Update server returned HTTP ${response.status}.`);
+      }
+      return (await response.json()) as LatestManifest;
+    } catch (error) {
+      lastError = error;
+    }
   }
-  return (await response.json()) as LatestManifest;
+  throw lastError ?? new Error("The update manifest could not be fetched.");
 }
 
 /** Desktop entries may omit `version`, leaving the top-level value in charge. */
@@ -422,6 +445,8 @@ export function useUpdater(options: UpdaterOptions = {}): Updater {
   const pendingInstallCleanupRef = useRef<(() => void) | null>(null);
   /** Pending "Remind me later" pop while the app stays open. */
   const remindTimerRef = useRef<number | null>(null);
+  /** Epoch milliseconds of the last started check, for focus cooldown. */
+  const lastCheckAtRef = useRef(0);
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -567,6 +592,7 @@ export function useUpdater(options: UpdaterOptions = {}): Updater {
       if (phaseRef.current === "ready") return;
       if (manual) autoInstallVersionRef.current = null;
       checkingRef.current = true;
+      lastCheckAtRef.current = Date.now();
       setError(null);
       setPhase("checking");
 
@@ -964,13 +990,31 @@ export function useUpdater(options: UpdaterOptions = {}): Updater {
 
   const dismiss = useCallback(() => setBannerVisible(false), []);
 
-  // Silent check three seconds after launch. The timeout is cleared on unmount,
-  // so a window that closes immediately never starts a network request.
+  // Silent check three seconds after launch, then periodically while the app
+  // stays open and when the window returns to the foreground.
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void check(false);
+      if (lastCheckAtRef.current === 0) void check(false);
     }, AUTO_CHECK_DELAY_MS);
-    return () => window.clearTimeout(timer);
+    const interval = window.setInterval(() => {
+      void check(false);
+    }, AUTO_RECHECK_INTERVAL_MS);
+    const onReturn = () => {
+      if (
+        document.visibilityState === "visible" &&
+        Date.now() - lastCheckAtRef.current >= FOCUS_RECHECK_COOLDOWN_MS
+      ) {
+        void check(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+    };
   }, [check]);
 
   return {

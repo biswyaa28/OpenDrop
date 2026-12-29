@@ -4,6 +4,7 @@ import {
   isUpdateReminderActive,
   parseUpdateReminder,
   REMIND_LATER_MS,
+  UPDATE_ENDPOINTS,
 } from "./updater";
 
 const GITHUB =
@@ -27,6 +28,17 @@ describe("androidDownloadUrl", () => {
       GITHUB,
     );
     expect(androidDownloadUrl(undefined, "0.4.0")).toBe(GITHUB);
+  });
+});
+
+describe("update manifest endpoints", () => {
+  it("prefers the Cloudflare Pages mirror and keeps GitHub as a fallback", () => {
+    expect(UPDATE_ENDPOINTS[0]).toBe(
+      "https://opendrop-downloads.pages.dev/latest.json",
+    );
+    expect(UPDATE_ENDPOINTS[1]).toBe(
+      "https://github.com/biswyaa28/OpenDrop/releases/latest/download/latest.json",
+    );
   });
 });
 

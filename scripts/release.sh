@@ -419,12 +419,12 @@ for url in \
   "${CDN_BASE}/v${VERSION}/OpenDrop.app.tar.gz" \
   "${CDN_BASE}/v${VERSION}/${APK_NAME}"; do
   served=false
-  for _ in 1 2 3 4 5; do
+  for _ in $(seq 1 20); do
     if curl -fsSI --max-time 15 "$url" >/dev/null 2>&1; then
       served=true
       break
     fi
-    sleep 2
+    sleep 3
   done
   if [[ "$served" != "true" ]]; then
     echo "error: Cloudflare Pages did not serve ${url}" >&2

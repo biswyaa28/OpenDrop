@@ -518,7 +518,7 @@ jobs:
           for url in \
             "https://opendrop-downloads.pages.dev/v${VERSION}/OpenDrop.app.tar.gz" \
             "https://opendrop-downloads.pages.dev/v${VERSION}/OpenDrop-v${VERSION}-android-arm64.apk"; do
-            curl -fsSI --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$url" >/dev/null
+            curl -fsSI --retry 20 --retry-delay 3 --retry-all-errors --max-time 20 "$url" >/dev/null
           done
 
       - name: Create GitHub Release

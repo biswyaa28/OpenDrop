@@ -72,11 +72,12 @@ update is checked against the same values.
 
 ## Updates
 
-OpenDrop updates itself. On launch it reads
-`releases/latest/download/latest.json`, compares versions, downloads the signed
-artifact and verifies it before installing. Downloads prefer the Cloudflare
-Pages mirror (`opendrop-downloads.pages.dev`); the manifest keeps GitHub URLs as
-a fallback for older Android builds.
+OpenDrop updates itself. On launch, periodically while it stays open, and when
+the window returns to the foreground, it reads `latest.json` from the Cloudflare
+Pages mirror (`opendrop-downloads.pages.dev`) with the GitHub release asset as a
+fallback, compares versions, downloads the signed artifact and verifies it
+before installing. The manifest keeps GitHub URLs as a fallback for older
+Android builds.
 
 - **macOS** — the updater archive (`OpenDrop.app.tar.gz`) is signed with
   minisign; the public key is compiled into the app.
