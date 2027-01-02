@@ -6,6 +6,15 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] — 2027-01-02
+
+### Fixed
+
+- Android sends seekable picker documents from their retained file descriptors,
+  avoiding a second file-sized cache copy for large local files.
+- Failed Android document opens now stop before the transfer backend receives
+  an unreadable `content://` URI.
+
 ## [0.4.0] — 2026-12-29
 
 ### Added

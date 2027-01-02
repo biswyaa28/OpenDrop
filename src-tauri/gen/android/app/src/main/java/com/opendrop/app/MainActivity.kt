@@ -17,9 +17,12 @@ import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.system.Os
+import android.system.OsConstants
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import android.os.PowerManager
 import android.provider.MediaStore
@@ -49,6 +52,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -134,6 +138,14 @@ class MainActivity : TauriActivity() {
     // acquireMulticastLock swallows failures so a Wi-Fi quirk cannot crash us.
     acquireMulticastLock()
     super.onCreate(savedInstanceState)
+    if (contentSources.isEmpty()) {
+      cacheDir.listFiles()
+        ?.filter { it.name.startsWith("staged_fd_") }
+        ?.forEach { stale ->
+          stale.listFiles()?.forEach { it.delete() }
+          stale.delete()
+        }
+    }
     try {
       NativeSync.init(applicationContext, applicationContext.dataDir.absolutePath)
     } catch (err: Throwable) {
@@ -741,9 +753,9 @@ class MainActivity : TauriActivity() {
               val uri = Uri.parse(raw)
               results[index] = when {
                 uri.scheme == "content" -> {
-                  val copied = copyToCache(uri, cacheDir, "staged_")
-                  if (copied != null) {
-                    copied.absolutePath
+                  val staged = stageContentUri(uri, cacheDir)
+                  if (staged != null) {
+                    staged
                   } else {
                     Log.w(TAG, "Could not stage content URI: $raw")
                     null
@@ -778,6 +790,30 @@ class MainActivity : TauriActivity() {
           if (path != null) resolved.put(path)
         }
         respondToResolver(callbackId, resolved)
+      }
+    }
+
+    /** Release retained picker descriptors when a staged selection is dropped. */
+    @JavascriptInterface
+    fun releaseContentUris(jsonArrayOfPaths: String) {
+      val paths = try {
+        JSONArray(jsonArrayOfPaths)
+      } catch (err: Exception) {
+        Log.w(TAG, "Invalid staged path list", err)
+        return
+      }
+      for (index in 0 until paths.length()) {
+        val path = paths.optString(index, "")
+        val descriptor = contentSources.remove(path) ?: continue
+        File(path).delete() // This is an app-owned symlink; delete only the link.
+        File(path).parentFile
+          ?.takeIf { it.name.startsWith("staged_fd_") }
+          ?.delete()
+        try {
+          descriptor.close()
+        } catch (err: Exception) {
+          Log.w(TAG, "Could not close selected document", err)
+        }
       }
     }
 
@@ -1836,6 +1872,44 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  /**
+   * Expose seekable picker files through a tiny app-owned symlink. Rust's blob
+   * store can then reference the open descriptor in place, avoiding a second
+   * source-sized cache copy. Providers that return pipes still use the existing
+   * streaming copy path because the blob importer needs random access.
+   */
+  private fun stageContentUri(uri: Uri, directory: File): String? {
+    var descriptor: ParcelFileDescriptor? = null
+    return try {
+      descriptor = contentResolver.openFileDescriptor(uri, "r") ?: return null
+      val stat = Os.fstat(descriptor.fileDescriptor)
+      if (!OsConstants.S_ISREG(stat.st_mode)) {
+        descriptor.close()
+        descriptor = null
+        return copyToCache(uri, directory, "staged_")?.absolutePath
+      }
+
+      val displayName = queryDisplayName(uri)?.takeIf { it.isNotBlank() }
+        ?: "file_${System.currentTimeMillis()}"
+      val linkDirectory = File(directory, "staged_fd_${java.util.UUID.randomUUID()}")
+      if (!linkDirectory.mkdirs()) return null
+      val link = File(linkDirectory, sanitizeFileName(displayName))
+      Os.symlink("/proc/self/fd/${descriptor.fd}", link.absolutePath)
+      contentSources[link.absolutePath] = descriptor
+      descriptor = null
+      link.absolutePath
+    } catch (err: Exception) {
+      Log.w(TAG, "Could not expose selected document directly: $uri", err)
+      null
+    } finally {
+      try {
+        descriptor?.close()
+      } catch (_: Exception) {
+        // Best effort cleanup of a descriptor not retained by contentSources.
+      }
+    }
+  }
+
   private fun copyStreamToCache(
     input: InputStream,
     directory: File,
@@ -1923,6 +1997,9 @@ class MainActivity : TauriActivity() {
   }
 
   companion object {
+    /** Keep document grants alive while Rust reads their in-place descriptors. */
+    private val contentSources = ConcurrentHashMap<String, ParcelFileDescriptor>()
+
     /** True while an OpenDrop activity is resumed; used to choose between the
      *  WebView path and headless Rust delivery. */
     @Volatile

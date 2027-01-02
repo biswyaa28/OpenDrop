@@ -9,11 +9,13 @@ import type { PhoneNotification } from "../types";
 
 export interface OpenDropAndroidBridge {
   /**
-   * Copy `content://` selections into the app cache. The native side does the
-   * copy off the JavaScript bridge thread and answers through
+   * Resolve `content://` selections to readable app-owned paths. Seekable
+   * documents use retained file descriptors; the native side answers through
    * `window.__opendropTransfers.resolve(id, json)`.
    */
   resolveContentUrisAsync(jsonArrayOfUris: string, callbackId: string): void;
+  /** Release retained direct document handles after a selection is no longer needed. */
+  releaseContentUris?(jsonArrayOfPaths: string): void;
   /** Drain files delivered through the Android Share Sheet. */
   consumePendingShare?(): string;
   /** Drain files delivered through the Android Share Sheet (legacy API). */
@@ -216,44 +218,64 @@ function installResolvers() {
 }
 
 /**
- * Convert Android `content://` URIs coming from the system picker into real
- * files in the app cache. Plain POSIX paths pass through untouched.
+ * Convert Android `content://` URIs into readable paths. Seekable documents
+ * are referenced in place; plain POSIX paths pass through untouched.
  *
- * The native copy runs off the bridge thread, so this resolves when the files
- * are staged rather than blocking the UI.
+ * Resolution runs off the bridge thread, so large documents do not block UI.
  */
 export async function resolveAndroidPaths(paths: string[]): Promise<string[]> {
   if (paths.length === 0) return paths;
 
-  const api = bridge();
-  if (!api?.resolveContentUrisAsync) return paths;
-
   // Avoid a bridge round-trip when the selection is already local.
   if (!paths.some((path) => path.startsWith("content://"))) return paths;
+
+  const api = bridge();
+  if (!api?.resolveContentUrisAsync) {
+    throw new Error("Android could not open the selected document.");
+  }
 
   installResolvers();
   resolveSeq += 1;
   const callbackId = `stage-${resolveSeq}`;
 
-  return new Promise<string[]>((resolve) => {
+  return new Promise<string[]>((resolve, reject) => {
     const finish = (resolved: string[]) => {
       pendingResolves.delete(callbackId);
       window.clearTimeout(timer);
-      // Every copy failed: keep the original selection so the failure is
-      // visible instead of silently dropping the user's files.
-      resolve(resolved.length > 0 ? resolved : paths);
+      if (resolved.length !== paths.length) {
+        releaseAndroidPaths(resolved);
+        reject(
+          new Error(
+            "Android could not open every selected document. Make sure the files are available locally and try again.",
+          ),
+        );
+        return;
+      }
+      resolve(resolved);
     };
 
-    const timer = window.setTimeout(() => finish([]), 120_000);
+    const timer = window.setTimeout(() => {
+      pendingResolves.delete(callbackId);
+      reject(new Error("Android took too long to open the selected document."));
+    }, 120_000);
     pendingResolves.set(callbackId, finish);
 
     try {
       api.resolveContentUrisAsync(JSON.stringify(paths), callbackId);
     } catch (err) {
       console.warn("opendrop: Android URI resolution failed", err);
-      finish([]);
+      pendingResolves.delete(callbackId);
+      window.clearTimeout(timer);
+      reject(err);
     }
   });
+}
+
+/** Close retained Android document descriptors for paths no longer in use. */
+export function releaseAndroidPaths(paths: string[]): void {
+  const directPaths = paths.filter((path) => path.includes("/staged_fd_"));
+  if (directPaths.length === 0) return;
+  bridge()?.releaseContentUris?.(JSON.stringify(directPaths));
 }
 
 /**

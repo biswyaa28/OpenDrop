@@ -75,6 +75,7 @@ import {
   isGalleryAutoSaveEnabled,
   mediaMimeForName,
   resolveAndroidPaths,
+  releaseAndroidPaths,
   saveMediaToGallery,
   setAndroidLiveClipboard,
   setSyncFeaturePreferences,
@@ -246,6 +247,8 @@ export default function App() {
   const pendingProgress = useRef(new Map<string, TransferProgressEvent>());
   /** How to resend each outgoing transfer, keyed by transfer id (Retry). */
   const retryActions = useRef(new Map<string, () => void>());
+  const transferContentPathsRef = useRef(new Map<string, string[]>());
+  const terminalSendStatusesRef = useRef(new Map<string, TransferProgressEvent["status"]>());
   const progressFrame = useRef<number | null>(null);
   const [phoneNotifications, setPhoneNotifications] = useState<PhoneNotification[]>([]);
   const [offers, setOffers] = useState<TransferOffer[]>([]);
@@ -677,9 +680,13 @@ export default function App() {
   const addPaths = useCallback(async (selection: string[], kind?: StagedKind) => {
     const clean = selection.map((path) => path.trim()).filter(Boolean);
     if (clean.length === 0) return;
-    // Android hands the picker back content:// URIs. The native bridge copies
-    // each stream into the cache and returns real POSIX paths.
-    const paths = await resolveAndroidPaths(clean);
+    let paths: string[];
+    try {
+      paths = await resolveAndroidPaths(clean);
+    } catch (err) {
+      pushToast("Could not open selected files", humanizeError(String(err)), "danger");
+      return;
+    }
     if (paths.length === 0) return;
 
     // OpenDrop's P2P protocol transfers folders natively with zero-copy
@@ -732,19 +739,25 @@ export default function App() {
       .finally(() => {
         setMeasuringCount((count) => Math.max(0, count - drafts.length));
       });
-  }, []);
+  }, [pushToast]);
 
   const removeStaged = useCallback((path: string) => {
     setStaged((current) => current.filter((item) => item.path !== path));
     // Android staging copies only exist for the transfer; drop the cache copy
     // too, otherwise it stays behind on the device forever.
     void invoke("cleanup_staged_paths", { paths: [path] }).catch(() => undefined);
+    const inUse = [...transferContentPathsRef.current.values()].some((paths) =>
+      paths.includes(path),
+    );
+    if (!inUse) releaseAndroidPaths([path]);
   }, []);
 
   const clearStaged = useCallback(() => {
     const paths = stagedRef.current.map((item) => item.path);
     if (paths.length > 0) {
       void invoke("cleanup_staged_paths", { paths }).catch(() => undefined);
+      const inUse = new Set([...transferContentPathsRef.current.values()].flat());
+      releaseAndroidPaths(paths.filter((path) => !inUse.has(path)));
     }
     setStaged([]);
   }, []);
@@ -859,6 +872,16 @@ export default function App() {
           paths,
           peer_id: peer.endpoint_id,
         });
+        const directPaths = paths.filter((path) => path.includes("/staged_fd_"));
+        if (directPaths.length > 0) {
+          transferContentPathsRef.current.set(transferId, directPaths);
+          const terminalStatus = terminalSendStatusesRef.current.get(transferId);
+          if (terminalStatus && terminalStatus !== "failed") {
+            transferContentPathsRef.current.delete(transferId);
+            terminalSendStatusesRef.current.delete(transferId);
+            releaseAndroidPaths(directPaths);
+          }
+        }
         // Remember how to resend this exact transfer for the Retry button.
         retryActions.current.set(transferId, () => void sendToPeerRef.current?.(peer, paths));
         pushToast("Offer sent", `Waiting for ${peer.name} to accept.`);
@@ -891,6 +914,16 @@ export default function App() {
           paths,
           text: text ?? null,
         });
+        const directPaths = paths.filter((path) => path.includes("/staged_fd_"));
+        if (directPaths.length > 0) {
+          transferContentPathsRef.current.set(transferId, directPaths);
+          const terminalStatus = terminalSendStatusesRef.current.get(transferId);
+          if (terminalStatus && terminalStatus !== "failed") {
+            transferContentPathsRef.current.delete(transferId);
+            terminalSendStatusesRef.current.delete(transferId);
+            releaseAndroidPaths(directPaths);
+          }
+        }
         retryActions.current.set(transferId, () =>
           void sendToQuickShareRef.current?.(peer, paths, text),
         );
@@ -936,7 +969,10 @@ export default function App() {
           title: `Send to ${peer.name}`,
         });
         const paths = await resolveAndroidPaths(normalizeSelection(selection));
-        if (paths.length > 0) await sendToQuickShare(peer, paths);
+        if (paths.length > 0) {
+          const sent = await sendToQuickShare(peer, paths);
+          if (!sent) releaseAndroidPaths(paths);
+        }
       } catch (err) {
         pushToast(
           "Could not open the file picker",
@@ -1132,6 +1168,8 @@ export default function App() {
     (transferId: string) => {
       const retry = retryActions.current.get(transferId);
       retryActions.current.delete(transferId);
+      transferContentPathsRef.current.delete(transferId);
+      terminalSendStatusesRef.current.delete(transferId);
       setTransfers((current) =>
         current.filter((item) => item.transfer_id !== transferId),
       );
@@ -1163,10 +1201,13 @@ export default function App() {
           multiple: true,
           title: `Send to ${peer.name}`,
         });
-        // Android returns content:// URIs; stage them before handing the list
-        // to the backend, which can only read real filesystem paths.
+        // Android exposes seekable picker documents through retained file
+        // descriptors, so they need no source-sized cache copy.
         const paths = await resolveAndroidPaths(normalizeSelection(selection));
-        if (paths.length > 0) await sendToPeer(peer, paths);
+        if (paths.length > 0) {
+          const sent = await sendToPeer(peer, paths);
+          if (!sent) releaseAndroidPaths(paths);
+        }
       } catch (err) {
         pushToast("Could not open the file picker", humanizeError(String(err)), "danger");
       } finally {
@@ -1512,6 +1553,19 @@ export default function App() {
       const queued = [...pendingProgress.current.values()];
       pendingProgress.current.clear();
       applyProgress([...queued, event]);
+
+      const sourcePaths = transferContentPathsRef.current.get(event.transfer_id);
+      if (event.direction === "send") {
+        terminalSendStatusesRef.current.set(event.transfer_id, event.status);
+      }
+      if (sourcePaths && event.status !== "failed") {
+        transferContentPathsRef.current.delete(event.transfer_id);
+        terminalSendStatusesRef.current.delete(event.transfer_id);
+        const stillInUse = new Set(
+          [...transferContentPathsRef.current.values()].flat(),
+        );
+        releaseAndroidPaths(sourcePaths.filter((path) => !stillInUse.has(path)));
+      }
 
       // The PIN was only needed while Android waited for the user; once the
       // transfer resolves there is nothing left to compare.
