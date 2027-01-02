@@ -4591,6 +4591,9 @@ pub async fn prewarm_paths(state: &AppState, paths: &[String]) -> Result<usize> 
 /// store both still match. A stale cache entry just falls through to a normal
 /// import and overwrites the entry.
 async fn import_selected_file(state: &AppState, file: &SelectedFile) -> Result<TempTag> {
+    #[cfg(target_os = "android")]
+    register_android_document_descriptor(state, file)?;
+
     if let Some(tag) = take_warm_tag(state, file) {
         return Ok(tag);
     }
@@ -4627,6 +4630,42 @@ async fn import_selected_file(state: &AppState, file: &SelectedFile) -> Result<T
         .hash_cache
         .record(&file.absolute, file.size, file.mtime_ns, tag.hash());
     Ok(tag)
+}
+
+/// Register the descriptor encoded by Android's app-cache link directory.
+///
+/// Scoped storage allows opening the picker URI in Kotlin, but reopening its
+/// backing path from Rust can fail with EACCES. iroh-blobs uses this registered
+/// file handle for both hashing and later reads while keeping the ordinary path
+/// as the stable key for the transfer.
+#[cfg(target_os = "android")]
+fn register_android_document_descriptor(state: &AppState, file: &SelectedFile) -> Result<()> {
+    use std::os::fd::FromRawFd;
+
+    let Some(fd) = file
+        .absolute
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("staged_fd_"))
+        .and_then(|raw| raw.parse::<i32>().ok())
+    else {
+        return Ok(());
+    };
+
+    // The Rust blob store owns its duplicate; Kotlin keeps the original
+    // ParcelFileDescriptor alive until this staged source is released.
+    let duplicated = unsafe { libc::dup(fd) };
+    if duplicated < 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("duplicating Android document descriptor {fd}"));
+    }
+    let source = unsafe { std::fs::File::from_raw_fd(duplicated) };
+    state
+        .store
+        .blobs()
+        .register_external_file(&file.absolute, source)
+        .with_context(|| format!("registering Android document {}", file.absolute.display()))
 }
 
 fn collect_files(paths: &[String]) -> Result<Vec<SelectedFile>> {
@@ -4788,6 +4827,23 @@ fn staged_cache_path(cache_dir: &Path, raw: &str) -> Option<PathBuf> {
     // could otherwise point at a real user file outside it, and the result of
     // this function is deleted.
     let cache_dir = std::fs::canonicalize(cache_dir).ok()?;
+    let raw_path = Path::new(raw);
+    if raw_path.is_absolute()
+        && let Some(parent) = raw_path.parent()
+        && let Ok(parent) = std::fs::canonicalize(parent)
+        && parent.parent() == Some(cache_dir.as_path())
+        && parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("staged_fd_"))
+        && std::fs::symlink_metadata(raw_path)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        // This is an app-owned link in one direct cache child. Deleting the
+        // link cannot reach its /proc/self/fd target or the user's source file.
+        return Some(raw_path.to_owned());
+    }
+
     let path = std::fs::canonicalize(raw).ok()?;
     if !path.starts_with(&cache_dir) || !path.is_file() {
         return None;
@@ -4881,11 +4937,27 @@ fn cleanup_staged_cache(state: &AppState, paths: &[String], release_active: bool
     }
 
     for path in doomed {
+        let is_android_descriptor = path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("staged_fd_"));
+        if is_android_descriptor {
+            if let Err(err) = state.store.blobs().unregister_external_file(&path) {
+                eprintln!(
+                    "opendrop: could not release Android document {}: {err}",
+                    path.display()
+                );
+            }
+        }
         if let Err(err) = std::fs::remove_file(&path) {
             eprintln!(
                 "opendrop: could not remove staged file {}: {err}",
                 path.display()
             );
+        }
+        if is_android_descriptor && let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir(parent);
         }
     }
 }

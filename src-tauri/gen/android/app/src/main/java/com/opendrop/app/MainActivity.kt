@@ -1891,7 +1891,7 @@ class MainActivity : TauriActivity() {
 
       val displayName = queryDisplayName(uri)?.takeIf { it.isNotBlank() }
         ?: "file_${System.currentTimeMillis()}"
-      val linkDirectory = File(directory, "staged_fd_${java.util.UUID.randomUUID()}")
+      val linkDirectory = File(directory, "staged_fd_${descriptor.fd}")
       if (!linkDirectory.mkdirs()) return null
       val link = File(linkDirectory, sanitizeFileName(displayName))
       Os.symlink("/proc/self/fd/${descriptor.fd}", link.absolutePath)

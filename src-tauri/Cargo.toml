@@ -1,6 +1,6 @@
 [package]
 name = "opendrop"
-version = "0.4.1"
+version = "0.4.2"
 description = "Zero-infrastructure, cross-network P2P file and folder transfer"
 authors = ["Biswajeet Rout <207063796+biswyaa28@users.noreply.github.com>"]
 license = "AGPL-3.0-only"
@@ -137,6 +137,11 @@ sha2 = "0.11"
 # Direct JNI entry points let the Kotlin background service and notification
 # listener hand work to the Rust engine without a WebView.
 jni = "0.21"
+
+# Android picker grants can be descriptor-only under scoped storage. Keep the
+# granted descriptor available while iroh reads an external blob source.
+[patch.crates-io]
+iroh-blobs = { path = "vendor/iroh-blobs" }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

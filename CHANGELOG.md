@@ -6,6 +6,14 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] — 2027-01-02
+
+### Fixed
+
+- Android transfers now read seekable picker documents through their retained
+  file descriptors, including during iroh import and transfer reads, avoiding
+  scoped-storage permission failures without copying large files into cache.
+
 ## [0.4.1] — 2027-01-02
 
 ### Fixed
