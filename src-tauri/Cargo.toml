@@ -33,7 +33,7 @@ iroh = "1.4"
 # Only for the congestion-controller type used by `transport.rs`. This crate is
 # already in the tree through iroh, so it adds no new code to the binary.
 noq-proto = "1.4"
-iroh-blobs = { version = "0.104", features = ["fs-store"] }
+iroh-blobs = { version = "0.105", features = ["fs-store"] }
 iroh-tickets = "1"
 mdns-sd = "0.22"
 walkdir = "3"
