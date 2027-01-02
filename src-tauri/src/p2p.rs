@@ -4942,13 +4942,13 @@ fn cleanup_staged_cache(state: &AppState, paths: &[String], release_active: bool
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("staged_fd_"));
-        if is_android_descriptor {
-            if let Err(err) = state.store.blobs().unregister_external_file(&path) {
-                eprintln!(
-                    "opendrop: could not release Android document {}: {err}",
-                    path.display()
-                );
-            }
+        if is_android_descriptor
+            && let Err(err) = state.store.blobs().unregister_external_file(&path)
+        {
+            eprintln!(
+                "opendrop: could not release Android document {}: {err}",
+                path.display()
+            );
         }
         if let Err(err) = std::fs::remove_file(&path) {
             eprintln!(

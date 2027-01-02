@@ -97,10 +97,7 @@ fn clone_file(source: &Path, destination: &Path) -> bool {
     // FICLONE is unsupported on f2fs/ext4. `copy_file_range` still performs the
     // copy in the kernel and avoids bouncing every byte through user space.
     let _ = std::fs::remove_file(destination);
-    if copy_file_range(source, destination).is_ok() {
-        return true;
-    }
-    false
+    copy_file_range(source, destination).is_ok()
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
