@@ -35,7 +35,7 @@ iroh = "1.4"
 noq-proto = "1.4"
 iroh-blobs = { version = "0.104", features = ["fs-store"] }
 iroh-tickets = "1"
-mdns-sd = "0.22"
+mdns-sd = "0.23"
 walkdir = "3"
 dirs = "6"
 # Folders are packed into a temp archive before they reach a transport that
